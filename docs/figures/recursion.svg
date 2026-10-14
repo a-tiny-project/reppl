@@ -1,0 +1,223 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 498" role="img" aria-labelledby="t d">
+<title id="t">Recursion as a limit of approximations</title>
+<desc id="d">Two rows of six bar charts over the counts 1 to 6, on one scale with 1/2 marked. Top: recur f, flip half until heads, returning the count of flips, whose body maps mu to 1/2 delta 1 plus 1/2 times mu shifted by 1. Its approximations Phi^n(0) for n = 0 to 4 have bars of 1/2, 1/4, 1/8 and 1/16 at 1, 2, 3, 4, with masses 0, 1/2, 3/4, 7/8 and 15/16, and the limit, the supremum over n, has mass 1: a meaning at prob. Bottom: recur f, force f, whose body maps mu to mu, so every approximation and the limit are empty, mass 0: a meaning at sfin only.</desc>
+<style>
+.s{font:15px 'Century Supra','Century Schoolbook','New Century Schoolbook',Georgia,serif;fill:#564e44}
+.t{font:14px 'Century Supra','Century Schoolbook','New Century Schoolbook',Georgia,serif;fill:#564e44}
+.m{font:15px 'Century Supra','Century Schoolbook','New Century Schoolbook',Georgia,serif;fill:#1a1714}
+.i{font-style:italic}
+.c{font:14px ui-monospace,'SF Mono',Menlo,Consolas,monospace;fill:#1a1714}
+.ct{font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-size:14px}
+.b{font-weight:700}
+.ink{fill:#1a1714} .soft{fill:#564e44}
+.var{fill:#11767a} .acc{fill:#d2371f}
+.kw{font-weight:700;fill:#204a87} .ag{font-weight:700;fill:#6c3a8c}
+.wash{fill:#d2371f;fill-opacity:0.07;stroke:#d2371f;stroke-width:1}
+.frame{fill:none;stroke:rgba(26,23,20,0.3);stroke-width:1}
+.axis{stroke:#1a1714;stroke-width:1}
+.rule{stroke:rgba(26,23,20,0.3);stroke-width:1}
+.meas{fill:#e3ddcf;stroke:#1a1714;stroke-width:1.2}
+.other{fill:#f1ede5;stroke:#8c8275;stroke-width:1.2}
+.fill{fill:#e3ddcf}
+.curve{fill:none;stroke:#1a1714;stroke-width:1.6;stroke-linejoin:round}
+.before{fill:none;stroke:#564e44;stroke-width:1;stroke-dasharray:3 2}
+.part{fill:none;stroke:#d2371f;stroke-width:1.2;stroke-dasharray:4 2.5}
+.redfill{fill:#d2371f;fill-opacity:0.28}
+.redcurve{fill:none;stroke:#d2371f;stroke-width:1.6;stroke-linejoin:round}
+.stem{stroke:#1a1714;stroke-width:1.6} .dot{fill:#1a1714}
+.line{fill:none;stroke:#564e44;stroke-width:1.2} .head{fill:#564e44}
+.line.r{stroke:#d2371f} .head.r{fill:#d2371f}
+.box{fill:#ece8dd;stroke:#564e44;stroke-width:1}
+.box.r{stroke:#d2371f}
+@media (prefers-color-scheme: dark){
+.s,.t{fill:#b0a692} .m,.c{fill:#ece3d2}
+.ink{fill:#ece3d2} .soft{fill:#b0a692}
+.var{fill:#3fb8b8} .acc{fill:#fe5a44}
+.kw{fill:#93a9f5} .ag{fill:#c99ee6}
+.wash{fill:#fe5a44;fill-opacity:0.1;stroke:#fe5a44}
+.frame{stroke:rgba(236,227,210,0.28)}
+.axis{stroke:#ece3d2}
+.rule{stroke:rgba(236,227,210,0.28)}
+.meas{fill:#3a342a;stroke:#ece3d2}
+.other{fill:#1e1b15;stroke:#8c8275}
+.fill{fill:#3a342a}
+.curve{stroke:#ece3d2}
+.before{stroke:#b0a692}
+.part{stroke:#fe5a44}
+.redfill{fill:#fe5a44;fill-opacity:0.3}
+.redcurve{stroke:#fe5a44}
+.stem{stroke:#ece3d2} .dot{fill:#ece3d2}
+.line{stroke:#b0a692} .head{fill:#b0a692}
+.line.r{stroke:#fe5a44} .head.r{fill:#fe5a44}
+.box{fill:#1e1b15;stroke:#b0a692}
+.box.r{stroke:#fe5a44}
+}
+</style>
+<text class="c" xml:space="preserve" x="0" y="16"><tspan class="kw">recur</tspan> <tspan class="kw">fun</tspan> (<tspan class="var">f</tspan> : Thunk (Prob ℝ)) =&gt; <tspan class="kw">do</tspan></text>
+<text class="c" xml:space="preserve" x="0" y="34">  <tspan class="kw">let</tspan> <tspan class="var">b</tspan> ← flip half</text>
+<text class="c" xml:space="preserve" x="0" y="52">  <tspan class="kw">if</tspan> <tspan class="var">b</tspan> <tspan class="kw">then</tspan> <tspan class="kw">return</tspan> (1 : ℝ) <tspan class="kw">else</tspan> (<tspan class="kw">do</tspan> <tspan class="kw">let</tspan> <tspan class="var">k</tspan> ← <tspan class="kw">force</tspan> <tspan class="var">f</tspan>; <tspan class="kw">return</tspan> (<tspan class="var">k</tspan> + 1))</text>
+<text class="t" x="0" y="74">Φ(<tspan class="i">μ</tspan>) = ½ δ<tspan font-size="11" dy="4">1</tspan><tspan dy="-4">​</tspan> + ½ (<tspan class="i">μ</tspan> shifted by 1), with a bar at each count of flips <tspan class="i">k</tspan></text>
+<line class="rule" x1="36" y1="186" x2="36" y2="112"/>
+<line class="rule" x1="32" y1="186" x2="36" y2="186"/>
+<text class="t" x="28" y="191" text-anchor="end">0</text>
+<line class="rule" x1="32" y1="112" x2="36" y2="112"/>
+<text class="t" x="28" y="117" text-anchor="end">1/2</text>
+<text class="m" x="92" y="102" text-anchor="middle">Φ<tspan font-size="11" dy="-6">0</tspan><tspan dy="6">​</tspan>(0)</text>
+<line class="rule" x1="44" y1="190" x2="140" y2="190"/>
+<line class="rule" x1="58" y1="190" x2="58" y2="194"/>
+<line class="rule" x1="72" y1="190" x2="72" y2="194"/>
+<line class="rule" x1="86" y1="190" x2="86" y2="194"/>
+<line class="rule" x1="100" y1="190" x2="100" y2="194"/>
+<line class="rule" x1="114" y1="190" x2="114" y2="194"/>
+<line class="rule" x1="128" y1="190" x2="128" y2="194"/>
+<text class="t" x="58" y="210" text-anchor="middle">1</text>
+<text class="t" x="128" y="210" text-anchor="middle">6</text>
+<text class="t" x="92" y="230" text-anchor="middle">mass <tspan class="ink">0</tspan></text>
+<text class="m" x="204" y="102" text-anchor="middle">Φ<tspan font-size="11" dy="-6">1</tspan><tspan dy="6">​</tspan>(0)</text>
+<line class="rule" x1="156" y1="190" x2="252" y2="190"/>
+<line class="rule" x1="170" y1="190" x2="170" y2="194"/>
+<rect class="dot" x="165.5" y="112" width="9" height="74"/>
+<line class="rule" x1="184" y1="190" x2="184" y2="194"/>
+<line class="rule" x1="198" y1="190" x2="198" y2="194"/>
+<line class="rule" x1="212" y1="190" x2="212" y2="194"/>
+<line class="rule" x1="226" y1="190" x2="226" y2="194"/>
+<line class="rule" x1="240" y1="190" x2="240" y2="194"/>
+<text class="t" x="170" y="210" text-anchor="middle">1</text>
+<text class="t" x="240" y="210" text-anchor="middle">6</text>
+<text class="t" x="204" y="230" text-anchor="middle">mass <tspan class="ink">1/2</tspan></text>
+<text class="m" x="316" y="102" text-anchor="middle">Φ<tspan font-size="11" dy="-6">2</tspan><tspan dy="6">​</tspan>(0)</text>
+<line class="rule" x1="268" y1="190" x2="364" y2="190"/>
+<line class="rule" x1="282" y1="190" x2="282" y2="194"/>
+<rect class="dot" x="277.5" y="112" width="9" height="74"/>
+<line class="rule" x1="296" y1="190" x2="296" y2="194"/>
+<rect class="dot" x="291.5" y="149" width="9" height="37"/>
+<line class="rule" x1="310" y1="190" x2="310" y2="194"/>
+<line class="rule" x1="324" y1="190" x2="324" y2="194"/>
+<line class="rule" x1="338" y1="190" x2="338" y2="194"/>
+<line class="rule" x1="352" y1="190" x2="352" y2="194"/>
+<text class="t" x="282" y="210" text-anchor="middle">1</text>
+<text class="t" x="352" y="210" text-anchor="middle">6</text>
+<text class="t" x="316" y="230" text-anchor="middle">mass <tspan class="ink">3/4</tspan></text>
+<text class="m" x="428" y="102" text-anchor="middle">Φ<tspan font-size="11" dy="-6">3</tspan><tspan dy="6">​</tspan>(0)</text>
+<line class="rule" x1="380" y1="190" x2="476" y2="190"/>
+<line class="rule" x1="394" y1="190" x2="394" y2="194"/>
+<rect class="dot" x="389.5" y="112" width="9" height="74"/>
+<line class="rule" x1="408" y1="190" x2="408" y2="194"/>
+<rect class="dot" x="403.5" y="149" width="9" height="37"/>
+<line class="rule" x1="422" y1="190" x2="422" y2="194"/>
+<rect class="dot" x="417.5" y="167.5" width="9" height="18.5"/>
+<line class="rule" x1="436" y1="190" x2="436" y2="194"/>
+<line class="rule" x1="450" y1="190" x2="450" y2="194"/>
+<line class="rule" x1="464" y1="190" x2="464" y2="194"/>
+<text class="t" x="394" y="210" text-anchor="middle">1</text>
+<text class="t" x="464" y="210" text-anchor="middle">6</text>
+<text class="t" x="428" y="230" text-anchor="middle">mass <tspan class="ink">7/8</tspan></text>
+<text class="m" x="540" y="102" text-anchor="middle">Φ<tspan font-size="11" dy="-6">4</tspan><tspan dy="6">​</tspan>(0)</text>
+<line class="rule" x1="492" y1="190" x2="588" y2="190"/>
+<line class="rule" x1="506" y1="190" x2="506" y2="194"/>
+<rect class="dot" x="501.5" y="112" width="9" height="74"/>
+<line class="rule" x1="520" y1="190" x2="520" y2="194"/>
+<rect class="dot" x="515.5" y="149" width="9" height="37"/>
+<line class="rule" x1="534" y1="190" x2="534" y2="194"/>
+<rect class="dot" x="529.5" y="167.5" width="9" height="18.5"/>
+<line class="rule" x1="548" y1="190" x2="548" y2="194"/>
+<rect class="dot" x="543.5" y="176.75" width="9" height="9.25"/>
+<line class="rule" x1="562" y1="190" x2="562" y2="194"/>
+<line class="rule" x1="576" y1="190" x2="576" y2="194"/>
+<text class="t" x="506" y="210" text-anchor="middle">1</text>
+<text class="t" x="576" y="210" text-anchor="middle">6</text>
+<text class="t" x="540" y="230" text-anchor="middle">mass <tspan class="ink">15/16</tspan></text>
+<text class="m" x="652" y="102" text-anchor="middle">sup<tspan font-size="11" dy="4"><tspan class="i">n</tspan></tspan><tspan dy="-4">​</tspan> Φ<tspan font-size="11" dy="-6"><tspan class="i">n</tspan></tspan><tspan dy="6">​</tspan>(0)</text>
+<line class="rule" x1="604" y1="190" x2="700" y2="190"/>
+<line class="rule" x1="618" y1="190" x2="618" y2="194"/>
+<rect class="dot" x="613.5" y="112" width="9" height="74"/>
+<line class="rule" x1="632" y1="190" x2="632" y2="194"/>
+<rect class="dot" x="627.5" y="149" width="9" height="37"/>
+<line class="rule" x1="646" y1="190" x2="646" y2="194"/>
+<rect class="dot" x="641.5" y="167.5" width="9" height="18.5"/>
+<line class="rule" x1="660" y1="190" x2="660" y2="194"/>
+<rect class="dot" x="655.5" y="176.75" width="9" height="9.25"/>
+<line class="rule" x1="674" y1="190" x2="674" y2="194"/>
+<rect class="dot" x="669.5" y="181.38" width="9" height="4.62"/>
+<line class="rule" x1="688" y1="190" x2="688" y2="194"/>
+<rect class="dot" x="683.5" y="183.69" width="9" height="2.31"/>
+<text class="t" x="618" y="210" text-anchor="middle">1</text>
+<text class="t" x="688" y="210" text-anchor="middle">6</text>
+<text class="t" x="652" y="230" text-anchor="middle">mass <tspan class="ink">1</tspan></text>
+<text class="t" x="712" y="248" text-anchor="end">a meaning at prob</text>
+<text class="t" x="696.4" y="184">⋯</text>
+<text class="c" xml:space="preserve" x="0" y="294"><tspan class="kw">recur</tspan> <tspan class="kw">fun</tspan> <tspan class="var">f</tspan> =&gt; <tspan class="kw">force</tspan> <tspan class="var">f</tspan></text>
+<text class="t" x="0" y="316">Φ(<tspan class="i">μ</tspan>) = <tspan class="i">μ</tspan>, so every approximation is the zero measure</text>
+<line class="rule" x1="36" y1="428" x2="36" y2="354"/>
+<line class="rule" x1="32" y1="428" x2="36" y2="428"/>
+<text class="t" x="28" y="433" text-anchor="end">0</text>
+<line class="rule" x1="32" y1="354" x2="36" y2="354"/>
+<text class="t" x="28" y="359" text-anchor="end">1/2</text>
+<text class="m" x="92" y="344" text-anchor="middle">Φ<tspan font-size="11" dy="-6">0</tspan><tspan dy="6">​</tspan>(0)</text>
+<line class="rule" x1="44" y1="432" x2="140" y2="432"/>
+<line class="rule" x1="58" y1="432" x2="58" y2="436"/>
+<line class="rule" x1="72" y1="432" x2="72" y2="436"/>
+<line class="rule" x1="86" y1="432" x2="86" y2="436"/>
+<line class="rule" x1="100" y1="432" x2="100" y2="436"/>
+<line class="rule" x1="114" y1="432" x2="114" y2="436"/>
+<line class="rule" x1="128" y1="432" x2="128" y2="436"/>
+<text class="t" x="58" y="452" text-anchor="middle">1</text>
+<text class="t" x="128" y="452" text-anchor="middle">6</text>
+<text class="t" x="92" y="472" text-anchor="middle">mass <tspan class="ink">0</tspan></text>
+<text class="m" x="204" y="344" text-anchor="middle">Φ<tspan font-size="11" dy="-6">1</tspan><tspan dy="6">​</tspan>(0)</text>
+<line class="rule" x1="156" y1="432" x2="252" y2="432"/>
+<line class="rule" x1="170" y1="432" x2="170" y2="436"/>
+<line class="rule" x1="184" y1="432" x2="184" y2="436"/>
+<line class="rule" x1="198" y1="432" x2="198" y2="436"/>
+<line class="rule" x1="212" y1="432" x2="212" y2="436"/>
+<line class="rule" x1="226" y1="432" x2="226" y2="436"/>
+<line class="rule" x1="240" y1="432" x2="240" y2="436"/>
+<text class="t" x="170" y="452" text-anchor="middle">1</text>
+<text class="t" x="240" y="452" text-anchor="middle">6</text>
+<text class="t" x="204" y="472" text-anchor="middle">mass <tspan class="ink">0</tspan></text>
+<text class="m" x="316" y="344" text-anchor="middle">Φ<tspan font-size="11" dy="-6">2</tspan><tspan dy="6">​</tspan>(0)</text>
+<line class="rule" x1="268" y1="432" x2="364" y2="432"/>
+<line class="rule" x1="282" y1="432" x2="282" y2="436"/>
+<line class="rule" x1="296" y1="432" x2="296" y2="436"/>
+<line class="rule" x1="310" y1="432" x2="310" y2="436"/>
+<line class="rule" x1="324" y1="432" x2="324" y2="436"/>
+<line class="rule" x1="338" y1="432" x2="338" y2="436"/>
+<line class="rule" x1="352" y1="432" x2="352" y2="436"/>
+<text class="t" x="282" y="452" text-anchor="middle">1</text>
+<text class="t" x="352" y="452" text-anchor="middle">6</text>
+<text class="t" x="316" y="472" text-anchor="middle">mass <tspan class="ink">0</tspan></text>
+<text class="m" x="428" y="344" text-anchor="middle">Φ<tspan font-size="11" dy="-6">3</tspan><tspan dy="6">​</tspan>(0)</text>
+<line class="rule" x1="380" y1="432" x2="476" y2="432"/>
+<line class="rule" x1="394" y1="432" x2="394" y2="436"/>
+<line class="rule" x1="408" y1="432" x2="408" y2="436"/>
+<line class="rule" x1="422" y1="432" x2="422" y2="436"/>
+<line class="rule" x1="436" y1="432" x2="436" y2="436"/>
+<line class="rule" x1="450" y1="432" x2="450" y2="436"/>
+<line class="rule" x1="464" y1="432" x2="464" y2="436"/>
+<text class="t" x="394" y="452" text-anchor="middle">1</text>
+<text class="t" x="464" y="452" text-anchor="middle">6</text>
+<text class="t" x="428" y="472" text-anchor="middle">mass <tspan class="ink">0</tspan></text>
+<text class="m" x="540" y="344" text-anchor="middle">Φ<tspan font-size="11" dy="-6">4</tspan><tspan dy="6">​</tspan>(0)</text>
+<line class="rule" x1="492" y1="432" x2="588" y2="432"/>
+<line class="rule" x1="506" y1="432" x2="506" y2="436"/>
+<line class="rule" x1="520" y1="432" x2="520" y2="436"/>
+<line class="rule" x1="534" y1="432" x2="534" y2="436"/>
+<line class="rule" x1="548" y1="432" x2="548" y2="436"/>
+<line class="rule" x1="562" y1="432" x2="562" y2="436"/>
+<line class="rule" x1="576" y1="432" x2="576" y2="436"/>
+<text class="t" x="506" y="452" text-anchor="middle">1</text>
+<text class="t" x="576" y="452" text-anchor="middle">6</text>
+<text class="t" x="540" y="472" text-anchor="middle">mass <tspan class="ink">0</tspan></text>
+<text class="m" x="652" y="344" text-anchor="middle">sup<tspan font-size="11" dy="4"><tspan class="i">n</tspan></tspan><tspan dy="-4">​</tspan> Φ<tspan font-size="11" dy="-6"><tspan class="i">n</tspan></tspan><tspan dy="6">​</tspan>(0)</text>
+<line class="rule" x1="604" y1="432" x2="700" y2="432"/>
+<line class="rule" x1="618" y1="432" x2="618" y2="436"/>
+<line class="rule" x1="632" y1="432" x2="632" y2="436"/>
+<line class="rule" x1="646" y1="432" x2="646" y2="436"/>
+<line class="rule" x1="660" y1="432" x2="660" y2="436"/>
+<line class="rule" x1="674" y1="432" x2="674" y2="436"/>
+<line class="rule" x1="688" y1="432" x2="688" y2="436"/>
+<text class="t" x="618" y="452" text-anchor="middle">1</text>
+<text class="t" x="688" y="452" text-anchor="middle">6</text>
+<text class="t" x="652" y="472" text-anchor="middle">mass <tspan class="ink">0</tspan></text>
+<text class="t" x="712" y="490" text-anchor="end">a meaning at sfin only</text>
+</svg>

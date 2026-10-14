@@ -1,0 +1,13 @@
+name = "problib"
+defaultTargets = ["Problib"]
+testDriver = "Problib"
+
+[leanOptions]
+autoImplicit = false
+
+[[require]]
+name = "trust"
+path = "../../trust"
+
+[[lean_lib]]
+name = "Problib"

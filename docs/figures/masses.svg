@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 316" role="img" aria-labelledby="t d">
+<title id="t">Returning K's mass as the weight gives the posterior</title>
+<desc id="d">Two panels on the linkage example. In each, two columns of equal width, one per value of same, each with prior probability 1/2, whose heights are the expected weight returned with that value, split into the name pairs K enumerates; both samplers draw the names from K normalized. The panels have different vertical scales: the left one runs from 0 to 1/4, the right one from 0 to 1. Left, returning K's mass as the weight: segments are labeled in sixty-fourths; one patient has height 12 sixty-fourths, weight 3/16, and two patients 16 sixty-fourths, weight 1/4, so one patient holds 12 of 28 parts of the area, 3/7, the posterior. Right, returning weight 1: both columns have height 1, so one patient holds 1/2, the prior.</desc>
+<style>
+.h{font:15px 'Century Supra','Century Schoolbook','New Century Schoolbook',Georgia,serif;fill:#564e44}
+.s{font:15px 'Century Supra','Century Schoolbook','New Century Schoolbook',Georgia,serif;fill:#564e44}
+.p{font:italic 15px 'Century Supra','Century Schoolbook','New Century Schoolbook',Georgia,serif;fill:#564e44}
+.c{font:14px ui-monospace,'SF Mono',Menlo,Consolas,monospace;fill:#1a1714}
+.b{font-weight:700}
+.ink{fill:#1a1714} .soft{fill:#564e44}
+.var{fill:#11767a} .acc{fill:#d2371f;font-weight:600}
+.kw{font-weight:700;fill:#204a87} .tac{font-weight:700;fill:#6c3a8c}
+.decl{font-weight:700} .ctrl{font-weight:700;fill:#564e44} .str{fill:#7a7062}
+.goal{fill:#ece8dd} .goalrule{stroke:#564e44;stroke-width:1.5}
+.hole{fill:#f6e3dc;stroke:#d2371f;stroke-width:1}
+.dash{fill:none;stroke:#564e44;stroke-width:1;stroke-dasharray:3 2}
+.ok{fill:none;stroke:#1a1714;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.frame{fill:none;stroke:rgba(26,23,20,0.3);stroke-width:1}
+.rule{stroke:rgba(26,23,20,0.16);stroke-width:1} .rulebold{stroke:rgba(26,23,20,0.3);stroke-width:1}
+.line{fill:none;stroke:#564e44;stroke-width:1.2} .head{fill:#564e44}
+.line.r{stroke:#d2371f} .head.r{fill:#d2371f}
+.wash{fill:#d2371f;fill-opacity:0.07}
+@media (prefers-color-scheme: dark){
+.h,.s,.p{fill:#b0a692} .c{fill:#ece3d2}
+.ink{fill:#ece3d2} .soft,.ctrl{fill:#b0a692}
+.var{fill:#3fb8b8} .acc{fill:#fe5a44}
+.kw{fill:#93a9f5} .tac{fill:#c99ee6} .str{fill:#a59c8c}
+.goal{fill:#1e1b15} .goalrule{stroke:#b0a692}
+.hole{fill:#3a1f19;stroke:#fe5a44} .dash{stroke:#b0a692}
+.ok{stroke:#ece3d2} .frame{stroke:rgba(236,227,210,0.28)}
+.rule{stroke:rgba(236,227,210,0.14)} .rulebold{stroke:rgba(236,227,210,0.28)}
+.line{stroke:#b0a692} .head{fill:#b0a692}
+.line.r{stroke:#fe5a44} .head.r{fill:#fe5a44}
+.wash{fill:#fe5a44;fill-opacity:0.1}
+}
+
+.ct{font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-size:14px}
+.seg{stroke:#f4f1ea;stroke-width:1.5} .s0{fill:#e3ddcf} .s1{fill:#ece8dd}
+.axis{stroke:rgba(26,23,20,0.3);stroke-width:1}
+@media (prefers-color-scheme: dark){
+.seg{stroke:#16140f} .s0{fill:#2a261e} .s1{fill:#1e1b15}
+.axis{stroke:rgba(236,227,210,0.28)}
+}
+</style>
+<text class="s ink b" x="0.0" y="18.0">Return <tspan class="ct">K</tspan>’s mass as the weight</text>
+<rect class="seg s0" x="4.0" y="170.0" width="132.0" height="66.0"/>
+<text class="c" x="70.0" y="208.0" text-anchor="middle">Smith·Smith 6</text>
+<rect class="seg s1" x="4.0" y="104.0" width="132.0" height="66.0"/>
+<text class="c" x="70.0" y="142.0" text-anchor="middle">Smyth·Smyth 6</text>
+<rect class="seg s0" x="150.0" y="137.0" width="132.0" height="99.0"/>
+<text class="c" x="216.0" y="191.5" text-anchor="middle">Smith·Smyth 9</text>
+<rect class="seg s1" x="150.0" y="104.0" width="132.0" height="33.0"/>
+<text class="c" x="216.0" y="125.5" text-anchor="middle">Smith·Smith 3</text>
+<rect class="seg s0" x="150.0" y="71.0" width="132.0" height="33.0"/>
+<text class="c" x="216.0" y="92.5" text-anchor="middle">Smyth·Smyth 3</text>
+<rect class="seg s1" x="150.0" y="60.0" width="132.0" height="11.0"/>
+<text class="c soft" x="216.0" y="53.0" text-anchor="middle">Smyth·Smith 1</text>
+<line class="axis" x1="0.0" y1="236.0" x2="286.0" y2="236.0"/>
+<text class="c var" x="70.0" y="256.0" text-anchor="middle">same = true</text>
+<text class="c acc" x="70.0" y="276.0" text-anchor="middle">weight 3/16</text>
+<text class="c var" x="216.0" y="256.0" text-anchor="middle">same = false</text>
+<text class="c acc" x="216.0" y="276.0" text-anchor="middle">weight 1/4</text>
+<text class="s ink" x="0.0" y="306.0">One patient: 12/(12 + 16) = <tspan class="b">3/7</tspan>, the posterior.</text>
+<text class="s ink b" x="380.0" y="18.0">Return weight 1</text>
+<rect class="seg s0" x="384.0" y="148.0" width="132.0" height="88.0"/>
+<rect class="seg s1" x="384.0" y="60.0" width="132.0" height="88.0"/>
+<rect class="seg s0" x="530.0" y="137.0" width="132.0" height="99.0"/>
+<rect class="seg s1" x="530.0" y="104.0" width="132.0" height="33.0"/>
+<rect class="seg s0" x="530.0" y="71.0" width="132.0" height="33.0"/>
+<rect class="seg s1" x="530.0" y="60.0" width="132.0" height="11.0"/>
+<line class="axis" x1="380.0" y1="236.0" x2="666.0" y2="236.0"/>
+<text class="c var" x="450.0" y="256.0" text-anchor="middle">same = true</text>
+<text class="c soft" x="450.0" y="276.0" text-anchor="middle">weight 1</text>
+<text class="c var" x="596.0" y="256.0" text-anchor="middle">same = false</text>
+<text class="c soft" x="596.0" y="276.0" text-anchor="middle">weight 1</text>
+<text class="s ink" x="380.0" y="306.0">One patient: <tspan class="b">1/2</tspan>, the prior.</text>
+<line class="axis" x1="290.0" y1="60.0" x2="290.0" y2="236.0"/>
+<line class="axis" x1="290.0" y1="236.0" x2="295.0" y2="236.0"/>
+<text class="c soft" x="299.0" y="241.0">0</text>
+<line class="axis" x1="290.0" y1="148.0" x2="295.0" y2="148.0"/>
+<text class="c soft" x="299.0" y="153.0">1/8</text>
+<line class="axis" x1="290.0" y1="60.0" x2="295.0" y2="60.0"/>
+<text class="c soft" x="299.0" y="65.0">1/4</text>
+<line class="axis" x1="670.0" y1="60.0" x2="670.0" y2="236.0"/>
+<line class="axis" x1="670.0" y1="236.0" x2="675.0" y2="236.0"/>
+<text class="c soft" x="679.0" y="241.0">0</text>
+<line class="axis" x1="670.0" y1="148.0" x2="675.0" y2="148.0"/>
+<text class="c soft" x="679.0" y="153.0">1/2</text>
+<line class="axis" x1="670.0" y1="60.0" x2="675.0" y2="60.0"/>
+<text class="c soft" x="679.0" y="65.0">1</text>
+<text class="p" x="4.0" y="50.0">segments in 64ths</text>
+</svg>

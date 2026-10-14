@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 384" role="img" aria-labelledby="t d">
+<title id="t">λCh inside λAg</title>
+<desc id="d">Two panels. (a) The program do let u from uniform, return u &lt; 0.3, which is flip 0.3, drawn as a tree of the lambda Ag family Phrase. Each node shows its constructor over its context and judgment: bind, in the empty context, code prob Bool; its children prim uniform, empty context, code prob I, framed as P, and ret, in context [I], code prob Bool. Under ret, intervalLt, val Bool, with children var head, val I, the u just drawn, and interval 0.3. Everything under ret sits on a red wash labeled K, where the context grows by I. Below: lambda Ag takes the tree apart with match p with .bind P K. (b) An arrow labeled with the meaning brackets maps the tree to two bars, 0.3 at true and 0.7 at false, mass 1.</desc>
+<style>
+.s{font:15px 'Century Supra','Century Schoolbook','New Century Schoolbook',Georgia,serif;fill:#564e44}
+.t{font:14px 'Century Supra','Century Schoolbook','New Century Schoolbook',Georgia,serif;fill:#564e44}
+.m{font:15px 'Century Supra','Century Schoolbook','New Century Schoolbook',Georgia,serif;fill:#1a1714}
+.i{font-style:italic}
+.c{font:14px ui-monospace,'SF Mono',Menlo,Consolas,monospace;fill:#1a1714}
+.ct{font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-size:14px}
+.b{font-weight:700}
+.ink{fill:#1a1714} .soft{fill:#564e44}
+.var{fill:#11767a} .acc{fill:#d2371f}
+.kw{font-weight:700;fill:#204a87} .ag{font-weight:700;fill:#6c3a8c}
+.wash{fill:#d2371f;fill-opacity:0.07;stroke:#d2371f;stroke-width:1}
+.frame{fill:none;stroke:rgba(26,23,20,0.3);stroke-width:1}
+.axis{stroke:#1a1714;stroke-width:1}
+.rule{stroke:rgba(26,23,20,0.3);stroke-width:1}
+.meas{fill:#e3ddcf;stroke:#1a1714;stroke-width:1.2}
+.other{fill:#f1ede5;stroke:#8c8275;stroke-width:1.2}
+.fill{fill:#e3ddcf}
+.curve{fill:none;stroke:#1a1714;stroke-width:1.6;stroke-linejoin:round}
+.before{fill:none;stroke:#564e44;stroke-width:1;stroke-dasharray:3 2}
+.part{fill:none;stroke:#d2371f;stroke-width:1.2;stroke-dasharray:4 2.5}
+.redfill{fill:#d2371f;fill-opacity:0.28}
+.redcurve{fill:none;stroke:#d2371f;stroke-width:1.6;stroke-linejoin:round}
+.stem{stroke:#1a1714;stroke-width:1.6} .dot{fill:#1a1714}
+.line{fill:none;stroke:#564e44;stroke-width:1.2} .head{fill:#564e44}
+.line.r{stroke:#d2371f} .head.r{fill:#d2371f}
+.box{fill:#ece8dd;stroke:#564e44;stroke-width:1}
+.box.r{stroke:#d2371f}
+@media (prefers-color-scheme: dark){
+.s,.t{fill:#b0a692} .m,.c{fill:#ece3d2}
+.ink{fill:#ece3d2} .soft{fill:#b0a692}
+.var{fill:#3fb8b8} .acc{fill:#fe5a44}
+.kw{fill:#93a9f5} .ag{fill:#c99ee6}
+.wash{fill:#fe5a44;fill-opacity:0.1;stroke:#fe5a44}
+.frame{stroke:rgba(236,227,210,0.28)}
+.axis{stroke:#ece3d2}
+.rule{stroke:rgba(236,227,210,0.28)}
+.meas{fill:#3a342a;stroke:#ece3d2}
+.other{fill:#1e1b15;stroke:#8c8275}
+.fill{fill:#3a342a}
+.curve{stroke:#ece3d2}
+.before{stroke:#b0a692}
+.part{stroke:#fe5a44}
+.redfill{fill:#fe5a44;fill-opacity:0.3}
+.redcurve{stroke:#fe5a44}
+.stem{stroke:#ece3d2} .dot{fill:#ece3d2}
+.line{stroke:#b0a692} .head{fill:#b0a692}
+.line.r{stroke:#fe5a44} .head.r{fill:#fe5a44}
+.box{fill:#1e1b15;stroke:#b0a692}
+.box.r{stroke:#fe5a44}
+}
+</style>
+<text class="s" x="0" y="16">(a) <tspan class="ct">flip 0.3</tspan> as a <tspan class="ct">Phrase</tspan> tree, split at its first bind</text>
+<text class="s" x="574" y="16">(b) its meaning</text>
+<text class="c" xml:space="preserve" x="0" y="42"><tspan class="kw">do</tspan> <tspan class="kw">let</tspan> <tspan class="var">u</tspan> ← <tspan class="kw">uniform</tspan>; <tspan class="kw">return</tspan> (<tspan class="var">u</tspan> &lt; 0.3)</text>
+<rect class="frame" x="0" y="120" width="192" height="76" rx="3"/>
+<text class="c" xml:space="preserve" x="182" y="138" text-anchor="end"><tspan class="b">P</tspan></text>
+<rect class="wash" x="210" y="120" width="326" height="226" rx="3"/>
+<text class="c" xml:space="preserve" x="526" y="138" text-anchor="end"><tspan class="acc b">K</tspan></text>
+<rect class="box" x="187.34" y="58" width="161.31" height="44" rx="3"/>
+<text class="c" xml:space="preserve" x="268" y="76" text-anchor="middle">bind</text>
+<text class="c" xml:space="preserve" x="268" y="94" text-anchor="middle">[ ] ⊢ code prob 𝔹</text>
+<rect class="box" x="11.34" y="136" width="161.31" height="44" rx="3"/>
+<text class="c" xml:space="preserve" x="92" y="154" text-anchor="middle">prim uniform</text>
+<text class="c" xml:space="preserve" x="92" y="172" text-anchor="middle">[ ] ⊢ code prob 𝕀</text>
+<rect class="box" x="319.35" y="136" width="161.31" height="44" rx="3"/>
+<text class="c" xml:space="preserve" x="400" y="154" text-anchor="middle">ret</text>
+<text class="c" xml:space="preserve" x="400" y="172" text-anchor="middle">[𝕀] ⊢ code prob 𝔹</text>
+<rect class="box" x="344.63" y="206" width="110.73" height="44" rx="3"/>
+<text class="c" xml:space="preserve" x="400" y="224" text-anchor="middle">intervalLt</text>
+<text class="c" xml:space="preserve" x="400" y="242" text-anchor="middle">[𝕀] ⊢ val 𝔹</text>
+<rect class="box" x="260.63" y="276" width="110.73" height="44" rx="3"/>
+<text class="c" xml:space="preserve" x="316" y="294" text-anchor="middle">var head</text>
+<text class="c" xml:space="preserve" x="316" y="312" text-anchor="middle">[𝕀] ⊢ val 𝕀</text>
+<rect class="box" x="410.42" y="276" width="119.16" height="44" rx="3"/>
+<text class="c" xml:space="preserve" x="470" y="294" text-anchor="middle">interval 0.3</text>
+<text class="c" xml:space="preserve" x="470" y="312" text-anchor="middle">[𝕀] ⊢ val 𝕀</text>
+<line class="line" x1="268" y1="102" x2="92" y2="136"/>
+<line class="line" x1="268" y1="102" x2="400" y2="136"/>
+<line class="line" x1="400" y1="180" x2="400" y2="206"/>
+<line class="line" x1="400" y1="250" x2="316" y2="276"/>
+<line class="line" x1="400" y1="250" x2="470" y2="276"/>
+<text class="t" x="222" y="160">the context</text>
+<text class="t" x="222" y="178">grows by 𝕀</text>
+<text class="t" x="316" y="338" text-anchor="middle"><tspan class="ct var">u</tspan>, just drawn</text>
+<text class="t" x="0" y="374">λ<tspan font-size="11" dy="4">Ag</tspan><tspan dy="-4">​</tspan> takes the tree apart: <tspan class="ct ink" xml:space="preserve"><tspan class="ag">match</tspan> p <tspan class="ag">with</tspan> | .bind <tspan class="b">P</tspan> <tspan class="acc b">K</tspan> =&gt; …</tspan></text>
+<path class="line" d="M542 226 L573 226"/><path class="head" d="M580 226 L572.5 229.4 L572.5 222.6 Z"/>
+<text class="m" x="561" y="214" text-anchor="middle">⟦·⟧</text>
+<line class="axis" x1="588" y1="262" x2="720" y2="262"/>
+<rect class="meas" x="604" y="244" width="32" height="18"/>
+<text class="m" x="620" y="238" text-anchor="middle">0.3</text>
+<text class="c" x="620" y="280" text-anchor="middle">true</text>
+<rect class="other" x="664" y="220" width="32" height="42"/>
+<text class="m" x="680" y="214" text-anchor="middle">0.7</text>
+<text class="c" x="680" y="280" text-anchor="middle">false</text>
+<text class="s" x="588" y="300">mass 1</text>
+</svg>

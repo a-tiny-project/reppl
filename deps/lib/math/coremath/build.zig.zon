@@ -1,0 +1,19 @@
+.{
+    .name = .coremath,
+    .version = "26.10.0",
+    .fingerprint = 0xd9e3cb9b578431c4,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .build_api = .{ .path = "../../../build/api" },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "build",
+        "LICENSE",
+        "logo.svg",
+        "shim",
+        "src",
+        "vendor",
+    },
+}

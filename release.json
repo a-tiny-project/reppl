@@ -1,0 +1,49 @@
+{
+  "checks": [],
+  "examples": [
+    "Examples/Main.lean",
+    "Examples/Plots.lean"
+  ],
+  "executables": [],
+  "language": "lean",
+  "library": true,
+  "name": "reppl",
+  "native": {
+    "build": "church-lib",
+    "checks": []
+  },
+  "paper": false,
+  "root": ".",
+  "systems": [
+    "x86_64-linux"
+  ],
+  "targets": [
+    "RePPL"
+  ],
+  "tests": [],
+  "version": "v26.10.4",
+  "workspaces": [
+    {
+      "audits": [
+        "RePPL/Axioms.lean"
+      ],
+      "root": ".",
+      "targets": [
+        "RePPL.Axioms"
+      ]
+    },
+    {
+      "audits": [],
+      "root": "choir",
+      "targets": [
+        "Church"
+      ],
+      "tests": [
+        "churchSmoke"
+      ]
+    }
+  ],
+  "zig": "0.17.0",
+  "zig_claim_count": 0,
+  "zig_compiler": "zig"
+}

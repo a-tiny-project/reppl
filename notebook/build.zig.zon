@@ -1,0 +1,21 @@
+.{
+    .name = .reppl_notebook,
+    .version = "26.10.0",
+    .fingerprint = 0xe6619b7e99cc35ff,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .build_api = .{ .path = "../../../../build/api" },
+        .choir = .{ .path = "../../../compiler/choir" },
+        .coremath = .{ .path = "../../../math/coremath" },
+        .jsonrpc = .{ .path = "../../../net/jsonrpc" },
+        .reppl = .{ .path = ".." },
+        .sys = .{ .path = "../../../base/sys" },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "build",
+        "protocol",
+        "src",
+    },
+}

@@ -1,0 +1,9 @@
+name = "trust"
+defaultTargets = ["Trust"]
+testDriver = "Trust"
+
+[leanOptions]
+autoImplicit = false
+
+[[lean_lib]]
+name = "Trust"

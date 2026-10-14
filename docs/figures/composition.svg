@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 476" role="img" aria-labelledby="t d">
+<title id="t">A particle filter built from four inference tactics</title>
+<desc id="d">The compiler program filter, which asks for a properly weighted population sampler for the tracking model, with the goals each line opens, each named. cut_with prefixSMC opens first, a properly weighted sampler for start, which derive answers with start at weight 1; extend, a properly weighted sampler for the step at every image and state s; and refresh, an invariant sampler for each prefix followed by the step. Named for extend, importance with the drift as proposal is lifted through keepBlockWeighted and answers its sampler goal for the block step at every kept position k, opening an exact sampler for drift and a density estimate for the block step against drift's law, which derive answers with 1 times Z. In the tactic block named for refresh, refine .ofSteps asks derive for the meanings of start and of each step and leaves the refresh at each image, an invariant sampler for every earlier prefix prev followed by the step. cut_with mhBlock with proposal nudge and reference Lebesgue measure answers it, opening the block step's density, which derive answers with a Gaussian density times Z, and nudge's density, a Gaussian. No goals remain. Z, the frame's mass at the new position x, answers two subgoals.</desc>
+<style>
+.h{font:15px 'Century Supra','Century Schoolbook','New Century Schoolbook',Georgia,serif;fill:#564e44}
+.s{font:15px 'Century Supra','Century Schoolbook','New Century Schoolbook',Georgia,serif;fill:#564e44}
+.p{font:italic 15px 'Century Supra','Century Schoolbook','New Century Schoolbook',Georgia,serif;fill:#564e44}
+.c{font:14px ui-monospace,'SF Mono',Menlo,Consolas,monospace;fill:#1a1714}
+.b{font-weight:700}
+.ink{fill:#1a1714} .soft{fill:#564e44}
+.var{fill:#11767a} .acc{fill:#d2371f;font-weight:600}
+.kw{font-weight:700;fill:#204a87} .tac{font-weight:700;fill:#6c3a8c}
+.decl{font-weight:700} .ctrl{font-weight:700;fill:#564e44} .str{fill:#7a7062}
+.goal{fill:#ece8dd} .goalrule{stroke:#564e44;stroke-width:1.5}
+.hole{fill:#f6e3dc;stroke:#d2371f;stroke-width:1}
+.dash{fill:none;stroke:#564e44;stroke-width:1}
+.ok{fill:none;stroke:#1a1714;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.frame{fill:none;stroke:rgba(26,23,20,0.3);stroke-width:1}
+.rule{stroke:rgba(26,23,20,0.16);stroke-width:1} .rulebold{stroke:rgba(26,23,20,0.3);stroke-width:1}
+.line{fill:none;stroke:#564e44;stroke-width:1.2} .head{fill:#564e44}
+.line.r{stroke:#d2371f} .head.r{fill:#d2371f}
+.wash{fill:#d2371f;fill-opacity:0.07}
+@media (prefers-color-scheme: dark){
+.h,.s,.p{fill:#b0a692} .c{fill:#ece3d2}
+.ink{fill:#ece3d2} .soft,.ctrl{fill:#b0a692}
+.var{fill:#3fb8b8} .acc{fill:#fe5a44}
+.kw{fill:#93a9f5} .tac{fill:#c99ee6} .str{fill:#a59c8c}
+.goal{fill:#1e1b15} .goalrule{stroke:#b0a692}
+.hole{fill:#3a1f19;stroke:#fe5a44} .dash{stroke:#b0a692}
+.ok{stroke:#ece3d2} .frame{stroke:rgba(236,227,210,0.28)}
+.rule{stroke:rgba(236,227,210,0.14)} .rulebold{stroke:rgba(236,227,210,0.28)}
+.line{stroke:#b0a692} .head{fill:#b0a692}
+.line.r{stroke:#fe5a44} .head.r{fill:#fe5a44}
+.wash{fill:#fe5a44;fill-opacity:0.1}
+}
+
+.ct{font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-size:14px}
+</style>
+<text class="c" xml:space="preserve" x="8.0" y="26.0"><tspan class="decl">noncomputable</tspan> <tspan class="decl">def</tspan> filter :</text>
+<text class="c" xml:space="preserve" x="8.0" y="52.0">    WeightedSampler (track frames) (count := count) := <tspan class="ctrl">by</tspan></text>
+<text class="c" xml:space="preserve" x="8.0" y="78.0">  <tspan class="tac">cut_with</tspan> prefixSMC</text>
+<rect class="goal" x="2.0" y="88.5" width="688.0" height="21.0"/>
+<line class="goalrule" x1="2.8" y1="88.5" x2="2.8" y2="109.5"/>
+<rect class="dash" x="7.0" y="89.5" width="48.1" height="19" rx="3"/>
+<text class="c soft" x="10.0" y="104.0">first</text>
+<text class="c" xml:space="preserve" x="63.1" y="104.0">WeightedSampler start</text>
+<text class="c soft" xml:space="preserve" x="663.0" y="104.0" text-anchor="end">start, weight 1</text>
+<path class="ok" d="M673.0 99.0 l4.5 5 l8.5 -10"/>
+<rect class="goal" x="2.0" y="114.5" width="688.0" height="21.0"/>
+<line class="goalrule" x1="2.8" y1="114.5" x2="2.8" y2="135.5"/>
+<rect class="dash" x="7.0" y="115.5" width="56.6" height="19" rx="3"/>
+<text class="c soft" x="10.0" y="130.0">extend</text>
+<text class="c" xml:space="preserve" x="71.6" y="130.0">WeightedSampler (step image)  <tspan class="var">∀ image, s</tspan></text>
+<rect class="goal" x="2.0" y="140.5" width="688.0" height="21.0"/>
+<line class="goalrule" x1="2.8" y1="140.5" x2="2.8" y2="161.5"/>
+<rect class="dash" x="7.0" y="141.5" width="65.0" height="19" rx="3"/>
+<text class="c soft" x="10.0" y="156.0">refresh</text>
+<text class="c" xml:space="preserve" x="80.0" y="156.0">InvariantSampler (do let s ← prev; step image s)  <tspan class="var">∀ image, prev</tspan></text>
+<text class="c" xml:space="preserve" x="8.0" y="182.0">    (extend := importance (proposal := drift))</text>
+<rect class="goal" x="26.0" y="192.5" width="664.0" height="21.0"/>
+<line class="goalrule" x1="26.8" y1="192.5" x2="26.8" y2="213.5"/>
+<rect class="dash" x="31.0" y="193.5" width="65.0" height="19" rx="3"/>
+<text class="c soft" x="34.0" y="208.0">sampler</text>
+<text class="c" xml:space="preserve" x="104.0" y="208.0">WeightedSampler (blockStep image)  <tspan class="var">∀ k</tspan></text>
+<text class="p" x="663.0" y="208.0" text-anchor="end">lifted through keepBlockWeighted</text>
+<rect class="goal" x="50.0" y="218.5" width="640.0" height="21.0"/>
+<line class="goalrule" x1="50.8" y1="218.5" x2="50.8" y2="239.5"/>
+<rect class="dash" x="55.0" y="219.5" width="65.0" height="19" rx="3"/>
+<text class="c soft" x="58.0" y="234.0">sampler</text>
+<text class="c" xml:space="preserve" x="128.0" y="234.0">ExactSampler drift</text>
+<text class="c soft" xml:space="preserve" x="663.0" y="234.0" text-anchor="end">drift</text>
+<path class="ok" d="M673.0 229.0 l4.5 5 l8.5 -10"/>
+<rect class="goal" x="50.0" y="244.5" width="640.0" height="21.0"/>
+<line class="goalrule" x1="50.8" y1="244.5" x2="50.8" y2="265.5"/>
+<rect class="dash" x="55.0" y="245.5" width="65.0" height="19" rx="3"/>
+<text class="c soft" x="58.0" y="260.0">density</text>
+<text class="c" xml:space="preserve" x="128.0" y="260.0">DensityEstimate (blockStep image) (law drift)</text>
+<text class="c soft" xml:space="preserve" x="663.0" y="260.0" text-anchor="end">1 · <tspan class="acc">Z</tspan></text>
+<path class="ok" d="M673.0 255.0 l4.5 5 l8.5 -10"/>
+<text class="c" xml:space="preserve" x="8.0" y="286.0">    (refresh := <tspan class="ctrl">by</tspan></text>
+<text class="c" xml:space="preserve" x="8.0" y="312.0">      <tspan class="ctrl">refine</tspan> .ofSteps ⟨<tspan class="ctrl">by</tspan> <tspan class="tac">derive</tspan>⟩ (<tspan class="ctrl">fun</tspan> _ =&gt; ⟨<tspan class="ctrl">by</tspan> <tspan class="tac">derive</tspan>⟩) <tspan class="ctrl">fun</tspan> image =&gt; ?_</text>
+<rect class="goal" x="26.0" y="322.5" width="664.0" height="21.0"/>
+<line class="goalrule" x1="26.8" y1="322.5" x2="26.8" y2="343.5"/>
+<text class="c" xml:space="preserve" x="34.0" y="338.0">InvariantSampler (do let s ← prev; step image s)  <tspan class="var">∀ prev</tspan></text>
+<text class="c" xml:space="preserve" x="8.0" y="364.0">      <tspan class="tac">cut_with</tspan> mhBlock (proposal := nudge) (reference := lebesgue))</text>
+<rect class="goal" x="26.0" y="374.5" width="664.0" height="21.0"/>
+<line class="goalrule" x1="26.8" y1="374.5" x2="26.8" y2="395.5"/>
+<rect class="dash" x="31.0" y="375.5" width="115.6" height="19" rx="3"/>
+<text class="c soft" x="34.0" y="390.0">targetDensity</text>
+<text class="c" xml:space="preserve" x="154.6" y="390.0">Density (blockStep image) lebesgue</text>
+<text class="c soft" xml:space="preserve" x="663.0" y="390.0" text-anchor="end">N(x | k, 1/4) · <tspan class="acc">Z</tspan></text>
+<path class="ok" d="M673.0 385.0 l4.5 5 l8.5 -10"/>
+<rect class="goal" x="26.0" y="400.5" width="664.0" height="21.0"/>
+<line class="goalrule" x1="26.8" y1="400.5" x2="26.8" y2="421.5"/>
+<rect class="dash" x="31.0" y="401.5" width="132.4" height="19" rx="3"/>
+<text class="c soft" x="34.0" y="416.0">proposalDensity</text>
+<text class="c" xml:space="preserve" x="171.4" y="416.0">Density nudge lebesgue</text>
+<text class="c soft" xml:space="preserve" x="663.0" y="416.0" text-anchor="end">N(x′ | x, 1/20)</text>
+<path class="ok" d="M673.0 411.0 l4.5 5 l8.5 -10"/>
+<rect class="goal" x="2.0" y="426.5" width="688.0" height="21.0"/>
+<line class="goalrule" x1="2.8" y1="426.5" x2="2.8" y2="447.5"/>
+<path class="ok" d="M11.0 437.0 l4.5 5 l8.5 -10"/>
+<text class="h ink" x="32.0" y="442.0">no goals remain</text>
+<path class="line r" d="M692.0 255.0 L702.0 255.0 L702.0 385.0 L692.0 385.0"/>
+<text class="s" x="2.0" y="470.0"><tspan class="acc ct">Z</tspan> is the frame’s mass at the new position <tspan class="ct">x</tspan>: one exact answer serves two subgoals.</text>
+</svg>

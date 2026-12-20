@@ -1,6 +1,6 @@
 # RePPL
 
-RePPL is a probabilistic programming system for verified inference in Lean.
+RePPL is a probabilistic programming system with verified inference in Lean.
 
 It supports *interactive inference proving*. Users write an *inference script*
 (a tactic script in Lean 4) which synthesizes both an inference algorithm

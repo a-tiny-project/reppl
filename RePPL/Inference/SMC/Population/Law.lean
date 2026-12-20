@@ -80,20 +80,15 @@ noncomputable def pickedLaneLaw (count : Nat) [NeZero count] (result : Ty)
         (lanes count result)))
     population
 
-/-- Law-level request specification for a properly weighted particle population
-of size `count > 0` at the environments reached by `encode`: asks for
-normalized `Prob` λCh code returning a tensor of `count` `(value, weight)`
-lanes whose uniformly picked lane is a weighted sampler for the target
-(equivalently, whose expected weighted empirical measure equals the target's
-unnormalized `Measure` law).
+/-- `request pop : WeightedSampler target (count := n) := ...` asks for a
+probability program returning `n > 0` pairs of values and weights. Picking a
+pair uniformly from the population must give a properly weighted draw from the
+target.
 
-Satisfaction requires safe `Prob` realization of the population program and
-exact equality between its expected empirical law and the target at every
-encoded parameter, preserving absolute scale and zero mass.
-
-Underlying request behind `request pop : WeightedSampler target (count := n) := ...`
-(and `Encoded.WeightedPopulationAnswer`). Surface users write `WeightedSampler`
-with `(count := n)` rather than calling `weightedPopulationAt` directly. -/
+Equivalently, at each input represented by `encode`, the expected weighted
+empirical measure must equal the target measure, including its scale. This
+condition also applies to a target of mass zero. The answer proves the program
+safe and establishes the identity for its law. -/
 @[api requests]
 noncomputable def weightedPopulationAt (encode : Hom X (environment context)) (result : Ty)
     (count : Nat) [NeZero count] :

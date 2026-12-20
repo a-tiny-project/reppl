@@ -4,27 +4,25 @@ public import RePPL.Choir.Dialect
 
 @[expose] public section
 
-/-! A run's parameters: named slots of its program's Church context.
+/-! # Connecting notebook controls to program inputs
 
-`#run draws := inference.exhibit with keep ∈ [0, 1] := 3/4` says that the
-program's context has one slot, that a control moves its value over `[0, 1]`,
-and that a run starts at `3/4`. The name labels the slot. It rebinds no Lean
-constant: the delivered program is one piece of code with an input variable,
-and a value reaches it only as the argument of a call.
+Consider `#run draws := inference.exhibit with keep ∈ [0, 1] := 3/4`. The
+program has one input. A slider labeled `keep` starts at `3/4` and can vary
+over the unit interval. Moving the slider supplies a new argument to the same
+compiled program. The name identifies the control and leaves the Lean
+definitions in scope unchanged.
 
-Clauses are written in Church's source order, outermost first, while a context
-lists its innermost variable first. So of `n` clauses, clause `i` labels context
-index `n - 1 - i`, and that slot's type must be the clause's carrier. A call's
-argument packs the context head first (`RePPL.Choir.Run.Packed.pack`), so its words hold
-slot `0`, then slot `1`, and so on: the last clause's value comes first.
+We write the parameters in source order, starting with the outermost variable.
+A Church context lists the innermost variable first. With `n` parameters,
+clause `i` therefore specifies context slot `n - 1 - i`. The compiled program
+takes its argument in context order, so the value of the last clause occupies
+the first word.
 
-A carrier is one of the four real types, and its range must lie inside the
-carrier's values: `unitInterval` within `[0, 1]`, `nnreal` at or above `0`,
-`positive` above `0`, and `real` anywhere. Bounds and defaults are finite
-doubles, and negative zero is stored as zero, so equal values have equal bits.
-A value a client asks for is admitted by `Parameter.admit`: it must be finite
-(refusing `nan` and `infinite`), canonicalized so `-0.0` becomes `0.0`, and
-within `[lower, upper]` (refusing `below` and `above`). -/
+The interval must lie in the domain of the corresponding Church type. A
+`unitInterval` input takes values in `[0, 1]`, an `nnreal` input takes
+nonnegative values, and a `positive` input excludes zero. A `real` input can
+take any finite double. We check the bounds, default and subsequent inputs for
+finiteness, and store both signs of zero as `0.0`. -/
 
 set_option autoImplicit false
 
@@ -36,8 +34,8 @@ open RePPL.Ch RePPL.Ch.Syntax.Core RePPL.Ch.Syntax.Type
 equal bits. -/
 def canonical (value : Float) : Float := if value == 0 then 0 else value
 
-/-- Whether `ty` is a real carrier a control can move, and the least value it
-admits, with whether that value is itself admitted. -/
+/-- For a real type supported by the controls, return its lower bound and
+whether the bound belongs to the domain. -/
 def realCarrier? : Ty → Option (Float × Bool)
   | .real domain =>
       if domain = .all then some (-(1 : Float) / 0, false)
@@ -47,14 +45,14 @@ def realCarrier? : Ty → Option (Float × Bool)
       else none
   | _ => none
 
-/-- The greatest value a real carrier admits. -/
+/-- The upper bound is one for the unit interval and positive infinity for the
+other supported domains. -/
 def carrierUpper : Ty → Float
   | .real domain => if domain = .unitInterval then 1 else (1 : Float) / 0
   | _ => (1 : Float) / 0
 
-/-- How a client moves a parameter. Every parameter has one control, a slider
-over its range, which the protocol's manifest names `interval`
-(`Control.key`). -/
+/-- A slider over a parameter's range. The manifest identifies this control as
+`interval`. -/
 inductive Control where
   | interval
   deriving DecidableEq, Repr, Inhabited
@@ -63,8 +61,8 @@ inductive Control where
 def Control.key : Control → String
   | .interval => "interval"
 
-/-- One `with name ∈ [lower, upper] := default` clause, checked: the slot it
-labels, the slot's carrier, its control, its range and its default. -/
+/-- A checked parameter with its context slot, type, control, interval and
+default value. -/
 structure Parameter where
   name : String
   carrier : Ty
@@ -78,7 +76,7 @@ structure Parameter where
   /-- The context index this clause labels, innermost first. -/
   slot : Nat
 
-/-- Why a value was not admitted to a parameter. -/
+/-- The reason a control rejected an input value. -/
 inductive Admission.Refusal where
   | nan
   | infinite
@@ -86,8 +84,8 @@ inductive Admission.Refusal where
   | above
   deriving DecidableEq, Repr
 
-/-- Admit a value asked of `parameter`: finite, within its range, with negative
-zero stored as zero. -/
+/-- Check that the value is finite and in range. Store negative zero as zero.
+-/
 def Parameter.admit (parameter : Parameter) (value : Float) : Except Admission.Refusal Float := do
   if value.isNaN then throw .nan
   if value.isInf then throw .infinite
@@ -96,8 +94,8 @@ def Parameter.admit (parameter : Parameter) (value : Float) : Except Admission.R
   if value > parameter.upper then throw .above
   return value
 
-/-- A clause as written: its name, bounds and default, each already rounded to
-a double, and the default's spelling. -/
+/-- A parameter name, its rounded bounds and default, and the original
+spelling of the default. -/
 structure Clause where
   name : String
   lower : Float
@@ -105,9 +103,9 @@ structure Clause where
   upper : Float
   sourceText : String
 
-/-- Check `clauses` against the context they label, as the module comment
-states, and give the parameters in clause order. No clauses is the empty
-schema, whatever the context: such a run passes zeros. -/
+/-- Match each clause to a distinct input and check its range and default.
+Return parameters in source order. An empty list of clauses requests no
+controls, even for a program with inputs. -/
 def check (context : Ctx) (clauses : Array Clause) : Except String (Array Parameter) := do
   if clauses.isEmpty then return #[]
   if context.isEmpty then throw "the program is closed, so it has no slot a parameter could label"
@@ -135,8 +133,8 @@ def check (context : Ctx) (clauses : Array Clause) : Except String (Array Parame
         sourceText := clause.sourceText, slot }
   return parameters
 
-/-- The words of a call's argument holding `values`, one per parameter in
-clause order: slot `0` first, as the context packs. -/
+/-- Pack the values supplied in clause order into the argument of a call.
+Write one word per parameter, starting with context slot zero. -/
 def words (parameters : Array Parameter) (values : Array Float) : ByteArray := Id.run do
   let mut bytes := ByteArray.emptyWithCapacity (8 * parameters.size)
   for slot in [0 : parameters.size] do

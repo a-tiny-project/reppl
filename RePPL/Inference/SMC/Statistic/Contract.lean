@@ -1053,9 +1053,6 @@ prefix is the guarded step pushed through `x' ↦ (stat (k+1) x', x')`. -/
   obtain ⟨laneK, laneBind, lanePoint⟩ := witness.lane_factor laneI r
     (terms.stat.eval base witness.statP (visited.length, x, ρ), x) ρ
   obtain ⟨imageK, imageBind, imagePoint⟩ := witness.image_factor imageI ρ visited r rest x position reached
-  -- The two kernels agree at almost every choice: P2 matches the weights and
-  -- P3 the statistic where the label fits, and both weigh zero where it does
-  -- not.
   have agree :
       (witness.proposeI.kernel
             (r, terms.stat.eval base witness.statP (visited.length, x, ρ), ρ)).AEEq

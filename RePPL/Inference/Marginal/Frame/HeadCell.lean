@@ -114,7 +114,7 @@ theorem carried_images {W param : Ty} : ∀ {ty : Ty} (boundVar : Var (param :: 
 abbrev carry {W : Ty} (cell : Cell Δ L T) (extra : Val Δ W) : Cell Δ L T :=
   ⟨cell.stat, cell.family, .product cell.param W, .pair cell.place extra, cell.statistic.subst (carried W)⟩
 
-/-- CARRY. A head cell's place may carry a further residual value. -/
+/-- Carry one more residual value in the place of the head cell. -/
 theorem carries {W : Ty} {cell : Cell Δ L T} {rest : Cells Δ L} {reads : Reads Δ (T :: L) Γ}
     (extra : Val Δ W) (extraSafe : Safe extra Measure.Set.univ) :
     Frame.Same (⟨T :: L, .cons cell rest, reads⟩ : Frame Δ Γ) ⟨T :: L, .cons (carry cell extra) rest, reads⟩ :=
@@ -141,8 +141,9 @@ theorem carries {W : Ty} {cell : Cell Δ L T} {rest : Cells Δ L} {reads : Reads
       refine Eq.trans ?_ (Cell.kernel_apply (carry cell extra) placeSafe' statisticSafe' residual latent).symm
       exact congrArg (fun point => law cell.family.draw cell.family.drawSafe (point, ())) moved.symm
 
-/-- SPLIT. A head cell whose law is a draw from a child cell followed by a
-head cell that reads the child is restated with the child held after it. -/
+/-- Suppose we can draw the head cell by first drawing a child and then
+reading that child. We can represent the same law with the child held just
+after the head. -/
 theorem same_of_split {cell : Cell Δ L T} {rest : Cells Δ L} {reads : Reads Δ (T :: L) Γ}
     {child : Cell Δ L V} {cell' : Cell Δ (V :: L) T}
     (defined : Safe cell.place Measure.Set.univ → Safe cell.statistic Measure.Set.univ →
@@ -184,8 +185,9 @@ theorem same_of_split {cell : Cell Δ L T} {rest : Cells Δ L} {reads : Reads Δ
     ((table, latent) : (environment (T :: L)).Carrier) residual
     (fun boundVar => lookup_insertSecond residual boundVar _) (fun _ => rfl) reads safe.reads safe'.reads).symm
 
-/-- FORCE. A head cell whose law, at every draw of the cells before it, is a
-residual draw followed by a head cell at a new place, is forced by that draw. -/
+/-- For each draw of the preceding cells, suppose the head cell's law factors
+into a residual draw followed by a cell at a new place. We can force the head
+by making that residual draw. -/
 theorem forces_of_mixture {h₀ : Grade} {cell : Cell Δ L T} {cell' : Cell (V :: Δ) L T} {rest : Cells Δ L}
     {reads : Reads Δ (T :: L) Γ} {R₀ : Code Δ h₀ V}
     (drawSafe : Safe cell.place Measure.Set.univ → Safe cell.statistic Measure.Set.univ →

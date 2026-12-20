@@ -25,57 +25,43 @@ public import RePPL.Inference.Weighted.Request
 
 set_option compiler.relaxedMetaCheck true
 
-/-! A run declaration's source record and its candidate artifact.
+/-! # Preparing a program before its proof has checked
 
-A run declaration gives a program and the slots of its context that controls
-move. Before anything checks it, Lean can elaborate the program, expose it,
-evaluate it, pack it, lower it and write it. That is the *candidate*: a source
-record (`Source`) and the artifact it produced (`Manifest`), exact bytes
-included. A candidate is evidence of nothing. Whether its source's certificate
-holds and whether its bytes come from that source is a verdict, which only a
-clean checker or ordinary terminal elaboration computes
-(`RePPLRun.Verdict`). This module does not import that one, so a lane
-that builds candidates cannot compute a verdict.
+When we change an inference script in a notebook, we would like to try the
+resulting program as soon as Lean elaborates it. The program we can run at
+this point is a *candidate*. We keep the original term, the program we
+prepared for the compiler, and its encoding so that a separate process can
+check which program we ran.
 
-The candidate is prepared in four steps, none of which waits for a kernel
-check.
+`prepare?` constructs a candidate in four steps.
 
-1. *Elaboration.* The term is elaborated as a `Delivered` program. If it
-   selects the exhibit of an answer that certifies its Church code a weighted
-   sampler for its target at every input of the target's context, the claim
-   records the request and the target, and the source records the answer,
-   read before exposure erases them (`claimOf`). Any other term claims only
-   its checked code.
-2. *Exposure.* The answer around the exhibit is taken away, as `#deliver` takes
-   it away (`RePPL.Choir.Deliver`), and every constant from the current file is
-   unfolded, because its compiled code exists only after the checks before it.
-3. *Evaluation.* The exposed program's context and packed form are compiled and
-   evaluated in the environment as it stood just after the imports, where
-   nothing waits. Proofs from the current file that remain are declared there
-   as unchecked axioms: the compiler reads only their types, to erase them.
-   That environment is discarded afterwards, and nothing from it reaches the
-   file.
-4. *Lowering and writing.* The parameters are checked against the evaluated
-   context (`RePPL.Choir.Run.Schema.check`). The packed program is lowered with its
-   guarded loops capped at the attempt budget, checked against the limits the
-   caller names, and written once (`RePPL.Choir.Writer.Written`). A program whose
-   result is a function is refused before it is lowered, because a call cannot
-   answer a function.
+1. Elaborate the term as a `Delivered` program. Before extracting the code,
+   record the definitions it depends on. For a weighted sampler, `claimOf` can
+   also recover the request, the target distribution and the answer that
+   contains the proof.
+2. Extract the program using the same procedure as `#deliver`. Unfold
+   definitions from this file so we can compile the program before Lean has
+   finished checking them.
+3. Evaluate the program's context and packed representation in a temporary
+   copy of the environment just after the imports. The compiler needs the
+   types of any remaining local proofs so it can erase them. We supply these
+   types as unchecked axioms in the temporary environment and discard that
+   environment after evaluation.
+4. Check the parameter declarations against the context. Reject a closed
+   program that returns a function. Lower the packed program to a Choir
+   module, bounding each guarded loop by the attempt budget. Check the module
+   against the caller's limits and write its bytes once.
 
-A process states its lane once (`Lane`). Ordinary elaboration and a clean
-checker are the `clean` lane. A notebook's reactive lane enters `reactive`
-before it elaborates anything, and may then only build candidates: `#run` and
-every function that computes a verdict refuse in it.
+The manifest records the parameters, limits on execution, bytes and identity
+of the code that produced them. We identify the *producer* by the Lake build
+trace of `RePPLRun.Candidate`, which depends on the source, options, toolchain
+and imported modules. Two processes using the same build agree on the producer
+even if they import different additional modules. A change to the producer can
+leave the bytes unchanged.
 
-An artifact names its *producer*: the Lean code that elaborated, exposed,
-evaluated, lowered and wrote it. That code is this module's import closure,
-Lean itself included, and the producer is the Lake build identity of this
-module (`buildIdentity`): the hash its build trace records, into which Lake
-mixes the module's source, options and arguments, the toolchain, and the
-traces of every module it imports. A change to any of that code changes it,
-declarations, attributes and compiled code alike, even where the bytes
-written are equal. Two processes that load the same build state the same
-producer whatever else they import. -/
+A notebook can prepare candidates using unchecked declarations. It calls
+`enterReactive` before elaboration. Only a process with a checked environment
+can confirm a candidate, using the separate module `RePPLRun.Verdict`. -/
 
 set_option autoImplicit false
 
@@ -109,27 +95,25 @@ namespace RePPLRun.Candidate
 
 open RePPL.Ch RePPL.Ch.Syntax.Core
 
-/-- The process's lane: `clean` for ordinary elaboration and a clean checker,
-whose every constant passed the kernel, and `reactive` for a notebook lane that
-may hold constants added unchecked and only builds candidates. A process enters
-`reactive` once and never leaves it. -/
+/-- A `clean` process can issue a verdict after kernel checking. A `reactive`
+notebook process may contain unchecked declarations, so it can only prepare
+candidates. The transition to `reactive` is permanent for the process. -/
 inductive Lane where
   | clean
   | reactive
   deriving DecidableEq, Repr, Inhabited
 
-/- The reference is private: the module exports only the read and the one-way
-entry, so no caller returns a process to `clean`. -/
 private initialize laneRef : IO.Ref Lane ← IO.mkRef .clean
 
-/-- Enter the reactive lane, for good. -/
+/-- Allow unchecked notebook declarations and disable verdicts for the rest of
+this process. -/
 @[no_expose] def enterReactive : BaseIO Unit := laneRef.set .reactive
 
-/-- This process's lane. -/
+/-- The current process's checking mode. -/
 @[no_expose] def lane : BaseIO Lane := laneRef.get
 
-/-- The value of `digits` in `base`, or none when a character is not a digit
-of it. -/
+/-- Parse a nonempty string of digits in `base`. Recognize `0` through `9` and
+lowercase `a` through `f`. Return `none` for an invalid digit. -/
 def digitsValue? (base : Nat) (digits : String) : Option Nat :=
   if digits.isEmpty then none
   else digits.foldl (init := some 0) fun value character => do
@@ -138,9 +122,9 @@ def digitsValue? (base : Nat) (digits : String) : Option Nat :=
     else none
     if digit < base then some ((← value) * base + digit) else none
 
-/-- The Lake build identity of `module`: the hash its build trace records
-beside its `.olean` as `depHash`, in hexadecimal since Lake versioned its trace
-schema, in decimal before. -/
+/-- Read `depHash` from the Lake trace next to the module's `.olean` file.
+Versioned traces store strings in hexadecimal and older traces use decimal.
+Both formats can also store the hash as a nonnegative integer. -/
 def buildIdentity (module : Name) : IO UInt64 := do
   let olean ← findOLean module
   let trace := olean.withExtension "trace"
@@ -162,7 +146,7 @@ def buildIdentity (module : Name) : IO UInt64 := do
 
 initialize producerRef : IO.Ref (Option UInt64) ← IO.mkRef none
 
-/-- This process's producer, the build identity of this module, read once. -/
+/-- Read the build identity of `RePPLRun.Candidate` once per process. -/
 def producer : IO UInt64 := do
   if let some known ← producerRef.get then return known
   let identity ← try buildIdentity `RePPLRun.Candidate catch error =>
@@ -170,7 +154,7 @@ def producer : IO UInt64 := do
   producerRef.set (some identity)
   return identity
 
-/-- The wall-clock instants at which each step finished, in nanoseconds. -/
+/-- Starting time and completion time of each phase, in nanoseconds. -/
 structure Phases where
   start : Nat
   elaborated : Nat
@@ -178,8 +162,9 @@ structure Phases where
   evaluated : Nat
   written : Nat
 
-/-- A run declaration's candidate: its source, the packed program lowered from
-it, the module, the written bytes and their manifest. -/
+/-- The source of a run, the packed program passed to the compiler, the
+resulting module and bytes, their manifest, and the time taken to prepare
+them. -/
 structure _root_.RePPLRun.Candidate where
   source : RePPL.Choir.Run.Source
   packed : RePPL.Choir.Run.Packed
@@ -188,7 +173,8 @@ structure _root_.RePPLRun.Candidate where
   manifest : RePPL.Choir.Run.Manifest
   phases : Phases
 
-/-- The value of `term` as a `Delivered`, elaborated. -/
+/-- Elaborate `term` as a `Delivered` program, inferring its context and
+result type. -/
 def elabDelivered (term : Term) : TermElabM Expr := do
   let value ← Term.elabTermEnsuringType (← `((⟨_, _, $term⟩ : RePPL.Choir.Run.Packed.Delivered)))
     (mkConst ``RePPL.Choir.Run.Packed.Delivered)
@@ -198,11 +184,10 @@ def elabDelivered (term : Term) : TermElabM Expr := do
 /-- The request whose answers are weighted samplers. -/
 def weightedRequest : Name := ``RePPL.Inference.Exact.Law.weightedSamplerAt
 
-/-- Every constant a claim is recognized by, with the module that declares it.
-A claim reads meaning from these names, so this module imports each owner:
-any environment that prepares a candidate holds the library's declarations
-under them, and a source can neither declare another under one of these names
-nor import another module of the owner's name. -/
+/-- Constants that identify a weighted sampler and the modules that define
+them. Importing these modules fixes the meanings of the names that `claimOf`
+matches. A file supplying the sampler cannot redefine the request under the
+same name. -/
 def recognized : Array (Name × Name) := #[
   (``RePPL.Inference.Core.Answer.exhibit, `RePPL.Inference.Core.Answer),
   (``RePPL.Inference.Core.Law.churchLawSubject, `RePPL.Inference.Core.Law),
@@ -213,10 +198,9 @@ def recognized : Array (Name × Name) := #[
   (``RePPL.Inference.Exact.Encoded.Encoding.closed, `RePPL.Inference.Exact.Encoded),
   (``RePPL.Inference.Exact.Encoded.Encoding.extend, `RePPL.Inference.Exact.Encoded)]
 
-/-- The arguments of `expression` at the binders named `binders`, when it
-applies `constant` to at most the arguments its type binds, and to every one
-of `binders`. A constant whose value is a function, such as a view, binds the
-function's argument too, which its applications leave unapplied. -/
+/-- Extract the arguments supplied for the named binders of `constant`. A
+partial application suffices if it supplies every requested binder. Reject
+extra arguments beyond the binders in the constant's type. -/
 def arguments? (expression : Expr) (constant : Name) (binders : Array Name) :
     MetaM (Option (Array Expr)) := do
   let expression := expression.consumeMData
@@ -228,9 +212,9 @@ def arguments? (expression : Expr) (constant : Name) (binders : Array Name) :
   let arguments := expression.getAppArgs
   return binders.mapM fun binder => (names.findIdx? (· == binder)).bind (arguments[·]?)
 
-/-- Whether `encoding`, an `Encoding` the library builds, reaches every
-environment: it is `closed`, the identity, or `extend` of one that does, which
-pairs each further value with the inner encoding's environment. -/
+/-- Recognize encodings built by starting with `Encoding.closed` and
+repeatedly pairing a new parameter with the environment (`Encoding.extend`).
+Each such encoding can represent every environment of its context. -/
 partial def reachesAll (encoding : Expr) : MetaM Bool := do
   let encoding := encoding.consumeMData
   if encoding.isAppOf ``RePPL.Inference.Exact.Encoded.Encoding.closed then return true
@@ -248,25 +232,23 @@ def covers (encode : Expr) : MetaM Bool := do
   | .lam _ _ (.bvar 0) _ => return true
   | _ => return false
 
-/-- What `delivered`'s code claims, with the request and the answer of a
-weighted-sampler claim.
+/-- Recover the mathematical claim that accompanies a program.
 
-The claim is a weighted sampler only where the answer certifies the code it
-exhibits. The code is `Answer.exhibit` of a constant `answer` about a constant
-`target`, at the Church law subject (`churchLawSubject Γ g τ`). The request is
-`weightedSamplerAt` at the context `Γ` and the result type `τ`, which states
-the weighted law of the exhibited code against the target's own law and reads
-no interface or view a source could supply. Its environments are those an
-encoding of parameters reaches (`lawEncoding`), and the encoding reaches every
-environment of `Γ` (`covers`), so the certificate holds at every input a
-control can give. That is asked of an empty `Γ` too. Each of these is the
-library's own constant, whose owner this module imports (`recognized`), so no
-source can supply a weaker one under its name. An encoding is recognized
-by how the library builds it, so an encoding that reaches every environment by
-another construction leaves the claim raw. Any other term, including an answer
-to another request, at environments read another way, or through an encoding
-that reaches only part of the environments, claims its checked code.
--/
+For example, when we run `answer.exhibit`, the answer may certify that the
+program is a weighted sampler for a particular model. To record this claim we
+check that the answer and target have named definitions, the subject is
+`churchLawSubject Γ g τ`, and the request is `weightedSamplerAt` with the same
+context `Γ` and result type `τ`.
+
+A notebook control can supply any input in `Γ`. The proof must therefore cover
+every environment, including the single environment of an empty context. We
+check that the request uses `lawEncoding` and that `covers` recognizes its
+parameter map. The constants in `recognized` fix the interpretation of the
+request.
+
+Return the request and answer name with a recognized sampler. For any other
+term, including a sampler whose encoding we cannot recognize, record only
+`checkedCode`. -/
 def claimOf (delivered : Expr) :
     MetaM (RePPL.Choir.Run.Manifest.Claim × Option Expr × Option Name) := do
   let raw := (RePPL.Choir.Run.Manifest.Claim.checkedCode, none, none)
@@ -287,8 +269,8 @@ def claimOf (delivered : Expr) :
   unless ← covers encode do return raw
   return (.weightedSampler target weightedRequest, some request, some answer)
 
-/-- Declare `constants` from the current file, and those their types name, in
-`target` as unchecked axioms, types first. -/
+/-- Add the types of the current file's constants to the temporary environment
+as unchecked axioms. Add the constants mentioned in those types first. -/
 partial def declareCurrent (source : Environment) (constants : Array Name) (target : Environment) :
     Except Kernel.Exception Environment := do
   let mut target := target
@@ -303,17 +285,15 @@ partial def declareCurrent (source : Environment) (constants : Array Name) (targ
     target ← target.addDeclCore 0 0 (.axiomDecl axiomVal) none (doCheck := false)
   return target
 
-/-- The name the evaluated program is declared under, in the discarded
-environment only. It is private to `env`'s file, as the declaration `#eval`
-evaluates is. Lean's meta check holds a public `meta` declaration to modules the
-file imports publicly, and a file that imports `RePPLRun` privately runs too. -/
+/-- A private name for the program in the temporary environment. Like `#eval`,
+we use a private declaration so the file can import `RePPLRun` privately. Lean
+restricts public meta declarations to publicly imported dependencies. -/
 def evaluatedName (env : Environment) : Name := mkPrivateName env `_church_run_packed
 
-/-- Compile and evaluate `delivered`, an exposed `Delivered`, as its context
-and packed program, in the imported environment, without waiting on the
-current file's checks. A compiler error names the kernel terms `delivered`
-retains (`compileRefusal`). The file's environment is restored before this
-returns, whatever happens. -/
+/-- Compile and evaluate an exposed program in the environment just after the
+imports. Return its context and packed representation. If compilation fails,
+`compileRefusal` identifies any remaining kernel terms. Restore the file's
+environment even if evaluation raises an exception. -/
 def evaluate (delivered : Expr) : MetaM RePPL.Choir.Run.Packed.Evaluated := do
   let value := mkApp (mkConst ``RePPL.Choir.Run.Packed.Delivered.evaluated) delivered
   let saved ← getEnv
@@ -338,7 +318,7 @@ def contractOf (packed : RePPL.Choir.Run.Packed) (module : RePPL.Choir.Dialect.M
   attemptBounded := module.signature.answer != module.parts.2
   normalizationPresent := (toExpr packed.code).getUsedConstants.contains ``Phrase.normalizeTotal
 
-/-- The step of preparation at which a failure stops it. -/
+/-- The phase in which preparation stopped. -/
 inductive Preparation.Phase where
   /-- Reading the run's parameter clauses. -/
   | clauses
@@ -354,10 +334,9 @@ inductive Preparation.Phase where
   | producer
   deriving DecidableEq, Repr
 
-/-- Why a run's source cannot be prepared. Each case is a fact of the source
-and the stated limits, so a clean checker that meets one can say so. An
-interrupt, or an exception raised while exposing or evaluating the program,
-is not a failure of this kind and stays an exception. -/
+/-- Failures that a checker can attribute to the source and the specified
+limits. Interrupts and exceptions during exposure or evaluation propagate to
+the caller. -/
 inductive Preparation.Failure where
   /-- A parameter clause does not parse. -/
   | clauses (message : String)
@@ -379,7 +358,7 @@ inductive Preparation.Failure where
 
 namespace Preparation.Failure
 
-/-- The step at which `failure` stops preparation. -/
+/-- Identify the phase that reported `failure`. -/
 def phase : Preparation.Failure → Preparation.Phase
   | .clauses .. => .clauses
   | .unelaborated .. => .elaboration
@@ -388,7 +367,7 @@ def phase : Preparation.Failure → Preparation.Phase
   | .refused .. => .writing
   | .producerUnknown .. => .producer
 
-/-- What `failure` says of the run, after its label. -/
+/-- Explain a failed run after its label. -/
 def describe : Preparation.Failure → MessageData
   | .clauses message | .parameters message => message
   | .unelaborated _ true => "the term's elaboration stopped at a resource limit"
@@ -401,17 +380,16 @@ def describe : Preparation.Failure → MessageData
 
 end Preparation.Failure
 
-/-- Whether `message` is a resource limit's, as Lean's own predicates read
-one (`Exception.isRuntime`). -/
+/-- Recognize a resource limit using the same predicates as
+`Exception.isRuntime`. -/
 def isResourceLimit (message : MessageData) : Bool :=
   let kind := message.stripNestedTags.kind
   kind == `runtime.maxHeartbeats || kind == `runtime.maxRecDepth
 
-/-- Elaborate `term` as a `Delivered`, or say why it does not elaborate. The
-errors it logs stay in the log, and an error it raises is logged too. An abort
-(`abortTerm`, `abortCommand`, `abortTactic`) stops it as an error would, its
-own errors already logged; any other internal exception, an interrupt
-included, is rethrown. -/
+/-- Elaborate `term` as a `Delivered` program and retain its diagnostics. Log
+any user error that elaboration raises. Lean has already logged the errors
+associated with `abortTerm`, `abortCommand` and `abortTactic`. Propagate all
+other internal exceptions, including interrupts. -/
 def elabSource (term : Term) : TermElabM (Except Preparation.Failure Expr) := do
   let saved ← Core.getMessageLog
   Core.resetMessageLog
@@ -435,10 +413,10 @@ def elabSource (term : Term) : TermElabM (Except Preparation.Failure Expr) := do
     return unelaborated #[m!"the term holds a `sorry` or a metavariable"]
   return .ok delivered
 
-/-- Prepare the candidate of a run named `label` of `term`, whose parameters
-are `clauses`, lowering its loops within `budget` attempts and checking it
-against `limits`, or say why the source cannot be prepared
-(`Preparation.Failure`). -/
+/-- Prepare the run named `label`. Check `clauses` against the program's
+inputs, allow up to `budget` attempts per guarded loop and check the resulting
+module against `limits`. Return the candidate or the reason preparation
+failed. -/
 def prepare? (label : Name) (range : Option Syntax.Range) (term : Term)
     (clauses : Array RePPL.Choir.Run.Schema.Clause) (budget : Nat)
     (limits : RePPL.Choir.Dialect.Limits := .executing) (producer? : Option UInt64 := none)
@@ -483,7 +461,7 @@ def prepare? (label : Name) (range : Option Syntax.Range) (term : Term)
   return .ok { source, packed, module, written, manifest,
                phases := ⟨start, elaborated, exposure, evaluated, finished⟩ }
 
-/-- `prepare?`, throwing a failure as a message that names the run. -/
+/-- Prepare the candidate and report a failure as an error naming the run. -/
 def prepare (label : Name) (range : Option Syntax.Range) (term : Term)
     (clauses : Array RePPL.Choir.Run.Schema.Clause) (budget : Nat)
     (limits : RePPL.Choir.Dialect.Limits := .executing) (producer? : Option UInt64 := none)
@@ -492,8 +470,8 @@ def prepare (label : Name) (range : Option Syntax.Range) (term : Term)
   | .ok candidate => return candidate
   | .error failure => throwError "{label}: {failure.describe}"
 
-/-- Prepare the candidate of a `#run` command, under the options in scope, or
-say why its source cannot be prepared. -/
+/-- Prepare a `#run` command using the options in scope. Return the candidate
+or a description of the failure. -/
 def ofSyntax? (stx : Syntax) : CommandElabM (Except Preparation.Failure Candidate) := do
   let label := stx[1].getId.eraseMacroScopes
   let term : Term := ⟨stx[3]⟩
@@ -512,8 +490,8 @@ def ofSyntax? (stx : Syntax) : CommandElabM (Except Preparation.Failure Candidat
     else some { words, inputWords := if inputWords == 0 then none else some inputWords }
   liftTermElabM (prepare? label stx.getRange? term clauses budget (data := data))
 
-/-- `ofSyntax?`, throwing a failure as a message that names the run, at the
-clauses when they are at fault. -/
+/-- Prepare a `#run` command and report any error at the run it concerns.
+Highlight the parameter clauses when they caused the error. -/
 def ofSyntax (stx : Syntax) : CommandElabM Candidate := do
   let label := stx[1].getId.eraseMacroScopes
   match ← ofSyntax? stx with

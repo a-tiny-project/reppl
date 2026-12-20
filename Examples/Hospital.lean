@@ -14,19 +14,21 @@ meta import RePPL.Inference.Derive
 meta import RePPL.Inference.Exact.Enumerated
 meta import RePPL.Inference.SMC.Prefixes
 
-/-! Two hospital records, ordered, each carrying one of two names: `false` for
-the first and `true` for the second. The records either share one patient, who
-has one name drawn from a fair prior, or belong to two patients, who have one
-each. A record shows its patient's name with probability 3/4 and the other name
-with probability 1/4. The first record shows `false` and the second `true`, so
-each program scores the first against `false` and the second against `true`.
+/-! Do two hospital records refer to the same patient? Suppose the prior odds
+are even. Each patient has one of two equally likely names, encoded as `false`
+and `true`. A record gives the correct name with probability `3/4`. The first
+record says `false` and the second says `true`.
 
-`model` keeps whether the records share a patient and the names behind them, so
-`inference` delivers the whole joint state. `redrawnNames` keeps the same prior
-on sharing and draws two names however the sharing fell. It is the program that
-loses the distinction: its posterior on sharing stays at 1/2, where the model's
-falls to 3/7. `Tests/Examples/Hospital.lean` checks these numbers, and `reppl-figures`
-draws them. -/
+If the records refer to one patient, we draw a name once and score both
+records against it. The probability of this ordered pair of observations is
+`3/16`. For two patients we draw the names independently and the probability
+is `1/4`. Thus the posterior probability of a shared patient is `3/7`.
+`inference` returns a weighted draw of the sharing decision and the underlying
+names.
+
+What if we draw a fresh name for each record even when the patient is the
+same? In `redrawnNames` the observations give us no information about sharing.
+Its posterior probability stays at `1/2`. -/
 
 set_option reppl.derive.production true
 

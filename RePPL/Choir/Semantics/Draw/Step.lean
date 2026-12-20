@@ -24,23 +24,25 @@ open Probability.Real Probability.Measure.Real Probability.Real.Construction
 
 variable {budget : Dialect.Loops}
 
-/-! ### The draw fragment: bands and decision trees
+/-! ### Integrating a uniform draw with a decision tree
 
-A `church.uniform` operation opens a live draw, and the block that closes it at
-the next `church.ret` is run symbolically: every operation runs at every leaf of
-a decision tree, and the one operation that can read the draw -- a comparison
-against a stored threshold -- splits the leaf it runs at. `integrate` turns that
-tree into the table of its leaves, weighted by the width of the band each leaf
-covers.
+After `church.uniform` we run the block symbolically up to the next
+`church.ret`. Each leaf of a decision tree represents an interval of possible
+draws. We evaluate each operation at every leaf. A comparison with a stored
+threshold is the only operation that can inspect the draw, and it splits the
+interval at that threshold. `integrate` assigns each leaf a weight equal to
+its interval's width.
 
-The graph answers the same bind with `uniformValueTable?`, which refines
-`[lower, upper]` by the same `min?` and `max?` and stops at the same empty-band
-check. The two do not produce the same rows. A lowered `ite` evaluates both arms,
-so an arm that compares the draw again splits a band the graph covers in one
-piece. They produce the same mass at the same values. `mass` is that mass, read
-over the reals the endpoints and thresholds denote: a tree's shape is invisible
-to an integrand that does not vary across its leaves, and the width of a band is
-the sum of the widths of the two a threshold cuts it into. -/
+`uniformValueTable?` uses the same `min?` and `max?` operations to refine
+`[lower, upper]` and the same test for an empty interval. The tables can have
+different rows. A lowered `ite` evaluates both branches, so an additional
+comparison in one branch may split an interval the graph represents in a
+single row.
+
+The tables assign the same total mass to each value. `mass` interprets the
+thresholds and endpoints as real numbers. Splitting an interval on which the
+integrand is constant preserves the integral because the widths of the two
+parts sum to the original width. -/
 
 export Carrier.UniformPartition (smaller larger smaller_left smaller_right larger_left larger_right
   le_smaller_iff lt_smaller_iff larger_le_iff smaller_le_left left_le_larger

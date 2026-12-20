@@ -3,9 +3,9 @@ module
 public import RePPL
 meta import RePPL
 
-/-! A likelihood over a runtime list of Boolean observations, by `foldr`. One program
-accepts lists of every finite length. `Tests/Examples/Observations/Laws.lean` evaluates it and
-proves its interpretation. -/
+/-! The number of observations can change between calls to the same program.
+Here we pass a list of Booleans and multiply a factor of `hit` for each `true`
+and `miss` for each `false`. The empty list has likelihood one. -/
 
 set_option reppl.derive.production true
 

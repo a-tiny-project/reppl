@@ -3,10 +3,11 @@ module
 public import RePPL
 meta import RePPL
 
-/-! The one import: `import RePPL` loads the whole library, and this example imports
-nothing else. A coin and a noisy alarm draw from the Prelude's `bernoulli`. `derive`
-answers the coin's sampler request and `apply_rule` the alarm's weighted sampler, each
-from the library's full rule set, and `#deliver` writes each answer as a program. -/
+/-! With `import RePPL` we can write a model, ask for an inference algorithm
+and extract the resulting program. For the coin we let `derive` choose how to
+construct an exact sampler. For the noisy alarm we use `apply_rule` to choose
+a rule for weighted sampling. In each case `#deliver` gives the program a name
+we can use in Lean. -/
 
 set_option reppl.derive.production true
 

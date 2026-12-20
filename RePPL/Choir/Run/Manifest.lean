@@ -12,26 +12,29 @@ meta import RePPL.Meta.CoreSpecialization
 
 @[expose] public section
 
-/-! What a run hands its executor, and what a checker reproduces.
+/-! # Identifying a compiled program
 
-A candidate's manifest holds the exact written module and everything needed
-to read its words: its signature, its table of atoms, its list policy, its
-parameters, the attempt budget its lowering wrote into it, what its source
-claims, and which build produced it. A changed atom table, list policy,
-parameter schema or budget is a different artifact even where some bytes
-match.
+To reproduce a run we need both the module bytes and an interpretation of
+those bytes. For example, two runs can assign different meanings to the same
+word if they use different tables of atoms. `Manifest.mismatch?` compares
+every field, including the module byte for byte and the floating-point values
+bit for bit.
 
-Its wire schema carries those fields under the names `argument` (optional type
-key, none for closed code), `atoms` (sorted distinct strings), `claim`
-(`checked_code` or `weighted_sampler` with `target` and `request`), `contract`
-(`attempt_bounded`, `normalization_present`), `data` (optional policy with
-`words < 2^63` and optional `input_words ≤ words`), `lowering_budget`,
-`parameters` (clause-ordered controls with distinct names and context slot
-`n - 1 - i`, empty when `argument` is none), `producer`, `signature`
-(`argument`, `answer`), and non-empty `written` module bytes.
+The serialized manifest contains the following fields.
 
-Two manifests agree when every field is equal: the bytes byte for byte and the
-doubles bit for bit, never a digest alone (`Manifest.mismatch?`). -/
+* `written` holds the nonempty module bytes. `signature` describes the
+  argument and answer. `argument` gives the type of the packed context, or
+  `none` for closed code.
+* `atoms` lists distinct strings in sorted order. The optional `data` policy
+  gives the capacity in words (`words < 2^63`) and can bound the size of the
+  input (`input_words ≤ words`).
+* `parameters` lists the controls in source order. Each name is distinct and
+  clause `i` refers to slot `n - 1 - i`. A closed program has no controls.
+* `claim` records `checked_code` or identifies a `weighted_sampler` by its
+  `target` and `request`.
+* `contract` records `attempt_bounded` and `normalization_present`.
+  `lowering_budget` bounds the attempts in guarded loops.
+* `producer` identifies the build that produced the module. -/
 
 set_option autoImplicit false
 

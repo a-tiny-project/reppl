@@ -226,10 +226,10 @@ pure λCh score whose coordinates are exact `Stein.HasPartialDerivative`s of `lo
   · exact primalFirst point.val
   · exact (scoreValOfStaged_eval staged.exhibit primalPure point.val).symm
 
-/-- Unnormalized density score bridge: whenever `logVal` evaluates to `log p̃`
-(for ANY positive unnormalized density `p̃` — with zero normalizing constant `Z`
-required!), a score extracted via `ADEV/Reverse` satisfies
-`HasPartialDerivative (fun w => logIntegral (pTilde w)) z i (scoreCoord z i)`. -/
+/-- Suppose `logVal` computes `logIntegral (pTilde w)` at every point `w` and
+we know its partial derivatives. Substituting this equality gives the same
+partial derivatives for the log density. We need no value for the normalizing
+constant. -/
 @[trust_claim] theorem scoreCoords_hasPartialDerivative_of_log_eq {ty : Ty}
     (euclidean : Euclidean ty)
     {logVal : Val [ty] (.real .all)} (logPure : Pure logVal)
@@ -248,9 +248,9 @@ required!), a score extracted via `ADEV/Reverse` satisfies
   have hd := hDiff z i
   rwa [eqF] at hd
 
-/-- Raw evaluation of a closed `PositiveLogDensity` exhibit (`Val [ty] ℝ`) at
-any Euclidean point `euclidean.unflatten w` equals the exact logarithm of the
-unnormalized density witness at that point (requiring zero normalizing constant `Z`). -/
+/-- At every Euclidean point, the program delivered by `PositiveLogDensity`
+evaluates to the logarithm of the strictly positive density in the answer. We
+can evaluate this log density without normalizing it. -/
 @[trust_claim] theorem positiveLogDensity_eval_eq_log {ty : Ty} {grade : Grade}
     {X : RePPL.Inference.Core.Law.QSpace}
     {encode : Probability.QuasiBorel.Hom X (Ch.Meaning.Space.Types.environment [])}
@@ -273,13 +273,12 @@ unnormalized density witness at that point (requiring zero normalizing constant 
   rw [← hAt, hEnv]
   exact RePPL.Inference.Density.Log.pos_eval_eq_log answer x _
 
-/-- End-to-end `PositiveLogDensity` + `ADEV/Reverse` score extraction bridge:
-given any closed `PositiveLogDensity` answer (`RePPL.Inference.Density.Log`) for an
-unnormalized target program `target : Code [] grade ty` and a deterministic
-`ADEV/Reverse` `StagedAnswer` differentiating `answer.exhibit.value`, the extracted
-pure λCh score `scoreValOfStaged` satisfies `Stein.HasPartialDerivative` for
-`log p̃` of the exact semantic unnormalized density witness (with strict positivity
-everywhere and zero normalizing constant `Z`). -/
+/-- How can we compute the score of a target whose normalizing constant is
+unknown? An answer to `PositiveLogDensity` gives us code for the log of a
+positive, possibly unnormalized density. Given a staged reverse derivative of
+that code with a pure primal pass, `scoreValOfStaged` computes its partial
+derivatives. Each coordinate agrees with the corresponding partial derivative
+of the log density in the answer. -/
 @[trust_claim] theorem scoreValOfStaged_hasPartialDerivative_of_positiveLogDensity {ty : Ty}
     {grade : Grade} {X : RePPL.Inference.Core.Law.QSpace}
     {encode : Probability.QuasiBorel.Hom X (Ch.Meaning.Space.Types.environment [])}

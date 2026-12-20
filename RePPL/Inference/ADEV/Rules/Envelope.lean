@@ -391,7 +391,6 @@ theorem product (left : Enclosed context reading size value slope)
   obtain ⟨rightBounded, rightIncrement⟩ := right.2 curve dual step controlled controlledZero
   have otherStart := (right.2 curve dual zero controlledZero controlledZero).1
   refine ⟨abs_mul_le_of_le leftBounded rightBounded, ?_⟩
-  -- f(t)g(t) - f(0)g(0) = f(t)·(g(t) - g(0)) + g(0)·(f(t) - f(0))
   have split : sub (mul (reading (curve step)) (other (curve step)))
         (mul (reading (curve zero)) (other (curve zero))) =
       add (mul (reading (curve step)) (sub (other (curve step)) (other (curve zero))))

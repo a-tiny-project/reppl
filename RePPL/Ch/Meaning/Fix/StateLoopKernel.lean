@@ -26,8 +26,8 @@ open Probability Probability.QuasiBorel
 variable {Γ : Syntax.Core.Ctx} {τ : Syntax.Type.Ty} {e : Carrier.Space.FirstOrderContext Γ}
   {o : Syntax.FirstOrder τ}
 
-/-- KERNEL DETERMINES LAW. Two first-order programs of one kernel have one
-embedded law at every environment, whatever their grades. -/
+/-- Two first-order programs with the same kernel have the same embedded law
+at every environment, even when their grades differ. -/
 @[trust_claim] theorem
     _root_.RePPL.Ch.Meaning.Safe.FirstOrder.FirstOrderInterpretation.embed_eq_of_kernel_eq
     {first second : Syntax.Type.Grade} {p : Syntax.Core.Code Γ first τ}
@@ -77,8 +77,8 @@ safe initial state. -/
         (Meaning.Safe.FirstOrder.FirstOrderInterpretation.stateStep_safe (e := e) (o := o) (s := s)
           a))⟩
 
-/-- STATE-LOOP CONGRUENCE ON THE CARRIERS. Two steps first order from every
-state, of one kernel, make state loops of one kernel from one initial state. -/
+/-- If two first-order steps have the same kernel at every state, their loops
+have the same kernel when started from the same initial state. -/
 @[trust_claim] theorem
     _root_.RePPL.Ch.Meaning.Safe.FirstOrder.FirstOrderInterpretation.kernel_stateFix_congr
     {state : Syntax.Type.Ty} {first second : Syntax.Type.Grade} (s : Syntax.FirstOrder state)

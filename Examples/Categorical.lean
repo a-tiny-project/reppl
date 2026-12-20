@@ -4,9 +4,10 @@ import RePPL.Inference.Derive
 public import RePPL.Ch.Surface
 meta import RePPL.Inference.Derive
 
-/-! One three-category model. Categories are the reals 0, 1 and 2, the prior
-weighs them 1/4, 1/4 and 1/2, and the likelihood 1, 2 and 3.
-`Tests/Examples/Categorical/Requests.lean` asks every exact request of it. -/
+/-! How does scoring change the distribution of a categorical variable? The
+prior probabilities of `0`, `1` and `2` are `1/4`, `1/4` and `1/2`. Scoring by
+`1`, `2` and `3` gives weights proportional to `1`, `2` and `6`. After
+normalization the probability of category `2` is `2/3`. -/
 
 set_option reppl.derive.production true
 

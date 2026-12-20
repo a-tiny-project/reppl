@@ -10,10 +10,10 @@ public import RePPL.Ch.Surface
 public meta import RePPL.Inference.Exact.Enumerated
 meta import RePPL.Inference.Derive.Command
 
-/-! Alarms observed at the leaves of a runtime tree. The tree is declared with
-`ch data`, the likelihood folds over it, and one delivered program accepts trees
-of every shape. `Tests/Examples/TreeObservations.lean` checks the delivered draws against
-the model's exact posterior at two trees. -/
+/-! Suppose we record whether an alarm rang at each leaf of a tree. We declare
+the tree with `ch data` and fold over the readings to compute the likelihood
+of a fault. The tree is an argument to the weighted sampler, so we can change
+its shape between calls. -/
 
 set_option reppl.derive.production true
 

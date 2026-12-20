@@ -55,7 +55,8 @@ theorem Agree.env : {Γ : Ctx} → {reads reads' : Reads Δ L Γ} → Agree read
   | _, _, _, .cons _ same rest, safe, safe', point =>
       Prod.ext (same safe.1 safe'.1 point.1 point.2) (rest.env safe.2 safe'.2 point)
 
-/-- READS. A frame is the same under reads that agree with its own. -/
+/-- Replacing a frame's reads with reads that agree with them preserves the
+frame. -/
 theorem same_of_reads {cells : Cells Δ L} {reads reads' : Reads Δ L Γ} (agree : Agree reads reads') :
     Frame.Same (⟨L, cells, reads⟩ : Frame Δ Γ) ⟨L, cells, reads'⟩ := by
   intro safe
@@ -128,8 +129,8 @@ theorem meaning_settled {point : Val (L ++ Δ) T} (pointSafe : Safe point Measur
     | .head => rfl
     | .tail _ => Safe.Values.var_apply _ _ _
 
-/-- RETURN, restated. A head cell that returns a value of its statistic is
-removed, and the reads are any that agree with the reads at that value. -/
+/-- If the head cell returns a function of its statistic, remove it and use
+any reads that agree with the original reads at that value. -/
 theorem same_of_ret_reads {cell : Cell Δ L T} {rest : Cells Δ L} {reads : Reads Δ (T :: L) Γ}
     (result : Val [cell.stat] T) (resultSafe : Safe result Measure.Set.univ)
     (returns : cell.family.draw = Phrase.ret result) {reads' : Reads Δ L Γ}

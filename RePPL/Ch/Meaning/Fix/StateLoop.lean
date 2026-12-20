@@ -679,8 +679,8 @@ noncomputable def stateStep
         (Safe.meaningOn step invariant safe ⟨(current, environment), member⟩) :=
   SFinite.extendZero_inside (invariant.states_measurable measurable environment) _ current member
 
-/-- STATE-LOOP. A state loop is safe on a region when its initial states lie in
-an invariant on which the step is safe and which the step never leaves. -/
+/-- To prove a state loop safe, give an invariant containing the initial
+states and show that each step is safe on the invariant and preserves it. -/
 @[trust_claim] theorem stateFix_safe (init : Syntax.Core.Phrase context (.val state))
     (step : Syntax.Core.Phrase (state :: context) (.code grade (.sum state ty)))
     {region : Safe.Region context} (initSafe : Safe init region)
@@ -702,8 +702,8 @@ an invariant on which the step is safe and which the step never leaves. -/
         fixChild_opened_dom_of (Safe.FixScope.root state ty context) _ (stateBody_omits step)
           (stateBody_reading step measurable stepSafe stays)⟩
 
-/-- STATE-LOOP, reflected. A safe state loop has a safe initial state, which
-lies in an invariant on which the step is safe. -/
+/-- A safe state loop has a safe initial state lying in an invariant on which
+the step is safe. -/
 @[trust_claim] theorem stateFix_step_safe (init : Syntax.Core.Phrase context (.val state))
     (step : Syntax.Core.Phrase (state :: context) (.code grade (.sum state ty)))
     {region : Safe.Region context} (safe : Safe (Syntax.Core.Code.stateFix init step) region) :
@@ -721,9 +721,10 @@ lies in an invariant on which the step is safe. -/
             (Syntax.Core.Code.stateSource step) (stateSource_omits step)
             (Safe.fixRead_bind_source reading))⟩
 
-/-- STATE-LOOP, read. At each environment a state loop means the least law of
-Probability's state loop at its initial state, for every step family that agrees
-with the step on that environment's states. -/
+/-- Fix an environment. A state loop has the least law of the corresponding
+loop in Probability, starting at the given initial state. We may use any
+family of steps that agrees with the program's step on the states in this
+environment. -/
 @[trust_claim] theorem stateFix_get (init : Syntax.Core.Phrase context (.val state))
     (step : Syntax.Core.Phrase (state :: context) (.code grade (.sum state ty)))
     {region : Safe.Region context} (safe : Safe (Syntax.Core.Code.stateFix init step) region)
@@ -774,7 +775,7 @@ with the step on that environment's states. -/
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj related
       rfl
 
-/-- STATE-LOOP, read through the canonical step family. -/
+/-- Compute the law of a state loop using the canonical family of steps. -/
 @[trust_claim] theorem stateFix_get_stateStep (init : Syntax.Core.Phrase context (.val state))
     (step : Syntax.Core.Phrase (state :: context) (.code grade (.sum state ty)))
     {region : Safe.Region context} (safe : Safe (Syntax.Core.Code.stateFix init step) region)
@@ -794,9 +795,8 @@ with the step on that environment's states. -/
     (fun point => stateStep step measurable stepSafe point.val)
     (fun point => stateStep_apply step measurable stepSafe point.val) point
 
-/-- STATE-LOOP, read from its safety. At each environment a safe state loop
-whose step is safe everywhere means the least law of Probability's state loop
-whose step is the step's law at that environment. -/
+/-- If the loop is safe and its step is safe everywhere, we can use the step's
+law at each environment to characterize the loop by its least law. -/
 @[trust_claim] theorem stateFix_get_of_safe (init : Syntax.Core.Phrase context (.val state))
     (step : Syntax.Core.Phrase (state :: context) (.code grade (.sum state ty)))
     {region : Safe.Region context} (safe : Safe (Syntax.Core.Code.stateFix init step) region)
@@ -878,8 +878,8 @@ environment's states when the step has mass one there: it never leaves them. -/
     rw [escape]
     exact stays ⟨(current, environment), member⟩
 
-/-- STATE-LOOP, promoted. The promoted loop is safe wherever its least law has
-mass one at every environment. -/
+/-- We can promote a safe loop when its least law has mass one in every
+environment in the region. -/
 @[trust_claim] theorem stateLoop_safe (init : Syntax.Core.Phrase context (.val state))
     (step : Syntax.Core.Phrase (state :: context) (.code grade (.sum state ty)))
     {region : Safe.Region context} (initSafe : Safe init region)
@@ -907,8 +907,8 @@ mass one at every environment. -/
           point]
       exact probability point
 
-/-- STATE-LOOP, promoted through the running mass: a step of mass one whose
-mass still running from the root falls to zero. -/
+/-- Suppose each step has mass one. If the mass of executions still running
+from the initial state tends to zero, we can promote the loop. -/
 @[trust_claim] theorem stateLoop_safe_of_running (init : Syntax.Core.Phrase context (.val state))
     (step : Syntax.Core.Phrase (state :: context) (.code grade (.sum state ty)))
     {region : Safe.Region context} (initSafe : Safe init region)
@@ -942,9 +942,9 @@ mass still running from the root falls to zero. -/
           _ (roots point)).mpr
         (vanishes point)
 
-/-- STATE-LOOP, promoted through a pointwise bound: a step of mass one that
-continues with mass at most the bound, only to states of no higher bound, from
-a root whose bound is below one. -/
+/-- Suppose each step has mass one and the probability of continuing is
+bounded by a function of the state. If this bound starts below one and never
+increases on continuation, we can promote the loop. -/
 @[trust_claim] theorem stateLoop_safe_of_bound (init : Syntax.Core.Phrase context (.val state))
     (step : Syntax.Core.Phrase (state :: context) (.code grade (.sum state ty)))
     {region : Safe.Region context} (initSafe : Safe init region)
@@ -985,8 +985,9 @@ a root whose bound is below one. -/
         (stateStep_invariant step stepSafe stays massOne point.val (stepAt point) (agrees point))
         (settles point) (continues point) _ (roots point) (below point)
 
-/-- STATE-LOOP, promoted through drift: a step of mass one that lowers a
-potential, finite at the root, by a nonzero rate in expectation. -/
+/-- We can promote a loop whose steps have mass one if a potential finite at
+the initial state decreases in expectation by at least a fixed positive amount
+per step. -/
 @[trust_claim] theorem stateLoop_safe_of_drift (init : Syntax.Core.Phrase context (.val state))
     (step : Syntax.Core.Phrase (state :: context) (.code grade (.sum state ty)))
     {region : Safe.Region context} (initSafe : Safe init region)
@@ -1054,8 +1055,9 @@ potential, finite at the root, by a nonzero rate in expectation. -/
   rw [← composite]
   exact stays point
 
-/-- STATE-LOOP CONGRUENCE. Two steps whose laws agree on an invariant the first
-keeps make loops of one law, whatever their grades or syntax. -/
+/-- If two steps agree in law on an invariant preserved by the first, their
+loops agree in law there. The steps may have different grades and
+implementations. -/
 @[trust_claim] theorem meaningOn_stateFix_congr {first second : Syntax.Type.Grade}
     (init : Syntax.Core.Phrase context (.val state))
     (firstStep : Syntax.Core.Phrase (state :: context) (.code first (.sum state ty)))
@@ -1089,9 +1091,8 @@ keeps make loops of one law, whatever their grades or syntax. -/
               (same _))
           point).symm
 
-/-- STATE-LOOP CONGRUENCE, promoted. A loop whose step agrees with a promoted
-loop's step on an invariant that step keeps is safe wherever the promoted loop
-is. -/
+/-- Suppose a step agrees with the step of a promoted loop on an invariant the
+latter preserves. The new loop is safe wherever the promoted loop is safe. -/
 @[trust_claim] theorem stateLoop_congr_safe {first second : Syntax.Type.Grade}
     (init : Syntax.Core.Phrase context (.val state))
     (firstStep : Syntax.Core.Phrase (state :: context) (.code first (.sum state ty)))

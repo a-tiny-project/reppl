@@ -15,18 +15,15 @@ namespace RePPL.Inference.Core.Tactic.SiteFold
 
 open Lean Elab Tactic Meta
 
-/-- Goal-directed inference search tactic that constructs `Answer` exhibits and
-discharges registered semantic, density, measurability, and safety obligations
-across λCh programs by applying registered inference rules in rank order.
+/-- Use `derive` to construct an inference algorithm and a proof that it
+answers the current request. The tactic tries registered rules in rank order.
+It can leave mathematical premises, e.g. finiteness and positivity of a
+normalizing constant, for us to prove. If it cannot construct an answer to a
+subrequest it reports where search failed.
 
-Leaves unresolved mathematical premises (such as analytic bounds or positive
-finite mass) as open Lean goals, and refuses with a diagnostic if a required
-`Answer` subgoal cannot be constructed (search failure does not imply no answer
-exists).
-
-Surface syntax inside `request ... := by`: `derive`, `derive using [r₁, r₂]`
-(pin preferred rules), or `derive only using [r₁, r₂]` (restrict library search
-to the listed rules while keeping structural steps and local hypotheses). -/
+To give particular rules priority, write `derive using [r₁, r₂]`. With `derive
+only using [r₁, r₂]` the tactic restricts its library search to those rules.
+It can still take structural steps and use local hypotheses. -/
 @[api commands]
 syntax (name := derive) "derive" (&" only")? (" using " "[" term,* "]")? : tactic
 

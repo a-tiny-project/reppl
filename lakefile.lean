@@ -3,16 +3,14 @@ open Lake DSL
 package reppl where
   testDriver := "RePPLExamples"
   leanOptions := #[⟨`autoImplicit, false⟩]
-  -- Lake's pool uses LEAN_NUM_THREADS. Module workers are independent, and
-  -- weak arguments keep a scheduling change out of the artifact trace.
-  -- A build checks a module's `#show` and writes no file beside the package.
   weakLeanArgs := #["-Dweak.reppl.show.write=false"] ++
     match get_config? repplThreads with
     | some threads => #["--threads=" ++ threads]
     | none => #[]
 require trust from "proofs/trust"
 require probability from "proofs/probability"
-/-- Prefixes under `Tests` owned by another library or executable. -/
+/-- Test modules built by separate Lake targets. Omit these prefixes when
+generating the imports for `RePPLTests`. -/
 def testExceptions (pkg : Package) : Array Lean.Name := Id.run do
   let mut prefixes : Array Lean.Name := #[]
   for decl in pkg.targetDecls do
@@ -25,9 +23,10 @@ def testExceptions (pkg : Package) : Array Lean.Name := Id.run do
     if let some config := decl.leanExeConfig? then
       prefixes := prefixes.push config.root
   return prefixes.filter fun name => (`Tests : Lean.Name).isPrefixOf name
-/-- The arguments of `trust-aggregate` from `aggregates.json`: its source directories,
-and each library aggregate with its root, which defaults to the aggregate, and its
-exceptions, which `"lake"` takes from the package's other targets. -/
+/-- Translate `aggregates.json` into arguments for `trust-aggregate`. Each
+entry names a library and, optionally, a different root module. Set
+`exceptions` to `"lake"` to exclude the test modules built by other targets.
+-/
 def aggregateArguments (pkg : Package) (declared : Lean.Json) : Except String (Array String) := do
   let tests := ",".intercalate ((testExceptions pkg).map fun (name : Lean.Name) => name.toString).toList
   let mut arguments := #["--write"]
@@ -43,9 +42,10 @@ def aggregateArguments (pkg : Package) (declared : Lean.Json) : Except String (A
       | .ok _ => throw s!"aggregates.json: {module}'s exceptions are \"lake\" or absent"
     arguments := arguments ++ #["--library", spec]
   return arguments
-/-- Runs Trust's `trust-aggregate`, which writes `M.Aggregated` for each aggregate `M`
-from the modules on disk: the libraries `aggregates.json` declares, and every package
-audit. -/
+/-- Generate the imports for each library listed in `aggregates.json`. For
+example, `import RePPL` loads `RePPL.Aggregated`, which lists the modules
+under `RePPL/`. `Examples` has its own list. `RePPLRun` imports its modules
+explicitly so the evaluator stays separate from the proofs. -/
 target umbrella pkg : Unit := do
   let some generator ← findLeanExe? `«trust-aggregate»
     | error "the trust package's `trust-aggregate` is missing"
@@ -57,8 +57,9 @@ target umbrella pkg : Unit := do
     | .error message => error message
   (← generator.exe.fetch).mapM fun file => do
     proc {cmd := file.toString, cwd := pkg.dir, args := arguments}
-/-- A library's Lean artifacts, built once its `needs` have run, so its written root is on disk.
-Lake keys a library facet by name across the workspace, so its name carries the package. -/
+/-- Build a library's Lean artifacts after Lake has generated the files it
+imports. Lake identifies a library facet by name across the workspace, so we
+include the package name in `repplAfterNeeds`. -/
 library_facet repplAfterNeeds lib : Unit := do
   discard (← lib.extraDep.fetch).await
   lib.leanArts.fetch

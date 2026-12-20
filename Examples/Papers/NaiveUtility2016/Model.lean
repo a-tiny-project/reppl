@@ -39,7 +39,6 @@ namespace Examples.Papers.NaiveUtility2016.Model
 open scoped RePPL
 open RePPL.Ch Examples.Domains.Cognition
 
--- ANCHOR: utility-calculus
 ch def utilities {p t r : Nat} (costs : ℝ≥0^[t]) (rewards : ℝ≥0^[r])
     (actionCounts : (ℝ≥0^[t])^[p]) (outcomeCounts : (ℝ≥0^[r])^[p])
     ⊢ ℝ^[p] :=
@@ -62,6 +61,5 @@ ch def model {p t r : Nat} [NeZero p]
     (utilities parameters.1 parameters.2 actionCounts outcomeCounts)
   score (if compatible[plan] then 1 else 0)
   return parameters
--- ANCHOR_END: utility-calculus
 
 end Examples.Papers.NaiveUtility2016.Model

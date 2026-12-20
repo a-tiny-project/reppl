@@ -60,17 +60,14 @@ enumeration. `result` supplies the first-order interpretation of the outcomes. -
     Encoded.MassAnswer parameters environment block encoding :=
   Blocks.TableBlock.tableMass (emission.property.certificate result result.total)
 
-/-- Exact nonnegative integral rule from a certified finite enumeration: folds
-`weight · test(outcome)` over the emitted rows to deliver a pure finite scalar
-answering `Encoded.IntegralAnswer` against `block`'s unnormalized law.
+/-- Compute a nonnegative integral by summing `weight * test(outcome)` over
+the rows of a certified finite enumeration. The weights retain the total mass
+of `block`.
 
-Requires a pure nonnegative λCh expression `test`, measurability of the
-semantic `integrand`, `reads` equating `test`'s evaluation with `integrand`,
-and a certified `Walk.tableOf` emission.
-
-Surface usage: underlying rule for `enumeratedExpectationAt`. Surface users
-write `request m : Integral block obs := derive` rather than supplying
-semantic `integrand` and `reads` proofs directly. -/
+The rule uses a `Walk.tableOf` certificate, a pure nonnegative test and a
+proof (`reads`) that the test computes the measurable integrand.
+`enumeratedExpectationAt` uses this rule to answer requests such as `request m
+: Integral block obs := derive`. -/
 @[api rules, trust_claim] noncomputable def enumeratedIntegral
     {integrand : (Ch.Meaning.Space.Types.space ty).Carrier → ENNReal}
     (test : Val (ty :: context) (.real .nonneg)) (testPure : Core.Pure test := by rfl)

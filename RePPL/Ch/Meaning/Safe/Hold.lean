@@ -75,8 +75,8 @@ variable {judgment : Syntax.Core.Judgment} {phrase : Syntax.Core.Phrase context 
     Safe phrase Measure.Set.univ :=
   held.restores ▸ Safe.subst held.body _ (close_images held.literals) safe
 
-/-- HOLDING. A phrase means its body at the environment extended by the point
-of each held literal. -/
+/-- Holding literals separately preserves the meaning of the phrase when we
+extend the environment by the values of the held literals. -/
 @[trust_claim] theorem held_meaning (held : Held phrase) (safe : Safe held.body Measure.Set.univ)
     (input : (Space.Types.environment context).Carrier) :
     Meaning.meaning phrase (restored held safe) input =
@@ -222,9 +222,9 @@ theorem unpack_images (L Δ : Syntax.Core.Ctx) :
     Safe held.packed Measure.Set.univ :=
   Safe.subst held.body _ (unpack_images _ _) safe
 
-/-- HOLDING IN ONE ARGUMENT. The packed body, at an argument whose first
-component is the held literals' points and whose second tuples an environment,
-means the phrase at that environment. -/
+/-- Pack the held values and the original environment into one pair.
+Evaluating the packed body on this argument gives the meaning of the original
+phrase in that environment. -/
 @[trust_claim] theorem packed_meaning (held : Held phrase)
     (safe : Safe held.body Measure.Set.univ) (input : (Space.Types.environment context).Carrier)
     (argument : (Space.Types.environment

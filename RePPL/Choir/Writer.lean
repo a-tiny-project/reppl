@@ -357,23 +357,26 @@ def bitLength (n : Nat) : Nat :=
     let high := grow 64 1
     narrow 64 (high / 2) high
 
-/-- The bits of the binary64 nearest `value`, ties to even, or `none` when
-that is past the largest finite double. `den` is positive. -/
+/-- Round a rational number with positive denominator to binary64 and return
+its bits. Break ties toward an even significand and return `none` on overflow.
+
+Let `e` be the difference between the bit lengths of the absolute numerator
+and denominator. The magnitude of a nonzero quotient lies between `2^(e-1)`
+and `2^(e+1)`, so a normal result needs a shift of `52 - e` or one more for a
+53-bit significand. For a subnormal result we count units of `2^-1074`.
+Rounding up to `2^52` such units gives the smallest normal number, whose bit
+pattern is precisely `2^52`. -/
 def doubleBits (num : Int) (den : Nat) : Option UInt64 :=
   let n := num.natAbs
   let d := den
   let sign : Nat := if num < 0 then 2 ^ 63 else 0
   if n = 0 then some 0
   else
-    -- `n / d` lies in `(2^(e-1), 2^(e+1))` for `e` the difference of their bit lengths, so the
-    -- 53-bit significand needs a shift of `52 - e` or one more.
     let estimate : Int := (bitLength n : Int) - (bitLength d : Int)
     let first := 52 - estimate
     let shift := if (scaledDiv n d first).1 < 2 ^ 52 then first + 1 else first
     let exponent := 52 - shift
     if exponent < -1022 then
-      -- Subnormal: the significand counts units of 2^-1074. A carry into 2^52
-      -- is the least normal double, whose bits are that same number.
       let (quotient, remainder) := scaledDiv n d 1074
       some (UInt64.ofNat (sign + roundEven quotient remainder d))
     else

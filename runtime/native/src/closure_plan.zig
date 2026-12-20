@@ -8,10 +8,10 @@ const ir = choir.ir;
 
 pub const Error = signature.Error || error{OutOfMemory};
 
-/// A value a closure reads from outside its body, at `offset` in its record.
-/// A value that bears a tensor is `pointed`: its one word in the record is
-/// the workspace offset of the value's words, which lie in the program
-/// argument's home or the closure heap. Any other value is its words.
+/// A closure stores a captured value at `offset` in its record. When the value
+/// contains a tensor, `pointed` is true and the record holds a single word
+/// giving the workspace offset of the value in the argument buffer or closure
+/// heap. Otherwise the record holds the value itself.
 pub const Capture = struct {
     source: *ir.Value,
     key: []const u8,
@@ -46,13 +46,10 @@ pub fn needed(body: *ir.Block) Error!bool {
     return try firstArrow(body, false) != null;
 }
 
-/// The first operation whose function no inlining knows: one that answers a
-/// function and is not a `lam`, a pair or projection of them, an
-/// application, a tabulate of them or the read of one entry. An application
-/// answers what its function's body yields, and an entry of a tabulate what
-/// its body yields at the entry's coordinates, so where no other operation
-/// answers a function every function applied is a `lam` the conversion can
-/// find, and a route with no closures in memory can inline them all.
+/// Find the first operation that produces a function we cannot trace back to a
+/// lambda. We can follow pairs and projections, the result of an application
+/// and an entry of a tabulated tensor. If we can account for every function
+/// this way, a backend can inline the calls without allocating closures.
 pub fn firstUnknown(body: *ir.Block) Error!?*ir.Operation {
     return firstArrow(body, true);
 }

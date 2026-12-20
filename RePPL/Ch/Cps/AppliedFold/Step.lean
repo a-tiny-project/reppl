@@ -171,9 +171,9 @@ single-sort folds. -/
   | .matched k list alg tree arg eq => applyFold k accept list alg tree arg eq
   | .other _ => none
 
-/-- THE LAW. Whenever `apply` rewrites an applied arrow-returning fold into a
-top-down explicit-stack loop (or promoted `fix`), the rewritten phrase refines
-the original. -/
+/-- When `apply` rewrites an application of a fold that returns a function,
+the resulting loop or promoted `fix` with an explicit stack refines the
+original phrase. -/
 @[trust_claim] theorem apply_lawRefines (accept : Safe.Accept) {context : Ctx}
     {judgment : Judgment} (phrase rewritten : Phrase context judgment)
     (found : apply accept phrase = some rewritten) :

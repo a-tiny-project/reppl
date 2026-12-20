@@ -226,12 +226,16 @@ def sameHead (left right : Expr) : Bool :=
   | .fvar leftId, .fvar rightId => leftId == rightId
   | _, _ => false
 
-/-- The first place `stated` and `found` disagree. Returns `none` when the walk
-reaches a metavariable of the statement, whose assignment unification decides,
-or runs past `matchDepthLimit`. A proof argument is a side condition and is
-never where the two disagree. An argument that disagrees only in the
-statement's grades or proofs is entered only when no other argument disagrees,
-since matching the others may decide them. -/
+/-- Find the first disagreement between `stated` and `found`. We compare
+explicit arguments first because unifying them can determine the implicit
+arguments and grades. If the explicit arguments agree individually we may
+still find a difference in an implicit argument. We treat proofs as side
+conditions and ignore eta expansion of implicit lambdas.
+
+We leave statement metavariables to unification. Reaching one, or exceeding
+`matchDepthLimit`, returns `none`. If we descend through a projection we
+record that we cannot replace its structure independently of the result type.
+-/
 def firstMismatch (stated found : Expr) : MetaM (Option Mismatch) := do
   let mut stated ← instantiateMVars stated
   let mut found := found
@@ -239,16 +243,9 @@ def firstMismatch (stated found : Expr) : MetaM (Option Mismatch) := do
   let mut refind : Expr → Expr := id
   let mut replaceable := true
   for _ in [0:matchDepthLimit] do
-    -- Lean's implicit lambda writes a constant `c` given where `∀ {x}, …` is
-    -- expected as `fun {x} => c x`. Up to eta that is `c`, as unification
-    -- already reads it, so its head is compared and its spellings looked up.
     stated := (← whnfR stated).eta
     found := (← whnfR found).eta
     if stated.getAppFn.isMVar then return none
-    -- A reducible definition may unfold to a structure's projection. The two
-    -- disagree there only if its arguments do; otherwise its structure is
-    -- entered, and since a projection's type follows its structure's, the path
-    -- is not replaceable.
     if let (.proj statedName statedIndex statedStructure,
         .proj foundName foundIndex foundStructure) := (stated.getAppFn, found.getAppFn) then
       let statedArguments := stated.getAppArgs
@@ -284,8 +281,6 @@ def firstMismatch (stated found : Expr) : MetaM (Option Mismatch) := do
     let foundArguments := found.getAppArgs
     unless sameHead statedHead foundHead && statedArguments.size == foundArguments.size do
       return some { stated, found, restate, refind, replaceable }
-    -- Unification settles implicit arguments after the explicit ones, so an
-    -- explicit argument is where the two disagree whenever one does.
     let parameters := (← getFunInfoNArgs statedHead statedArguments.size).paramInfo
     let mut disagreeing : Option Nat := none
     let mut deferredOnly : Option Nat := none
@@ -299,10 +294,6 @@ def firstMismatch (stated found : Expr) : MetaM (Option Mismatch) := do
         continue
       disagreeing := some index
       break
-    -- When every explicit argument agrees alone, an implicit one is where the
-    -- two disagree: a statement whose explicit term is typed at another
-    -- spelling of the implicit one, as a plan's interpretation of a named
-    -- program is.
     if disagreeing.isNone && deferredOnly.isNone then
       for index in [0:statedArguments.size] do
         unless parameters[index]?.any (!·.isExplicit) do continue
@@ -346,19 +337,20 @@ structure Restated where
   proof : Expr
   definitional : Bool
 
-/-- Match a rule's statement against a term by syntax. On success the
-statement's metavariables are assigned, and the result is `none` when the two
-unified directly, or the term restated when a spelling was taken. -/
+/-- Match a rule's statement against a term, assigning the statement's
+metavariables on success. Direct unification gives `none`. If we have to
+restate a term to make it match, return the new term.
+
+At a disagreement we try changing the spelling in the goal, then in the rule,
+then in both. When a later argument's type depends on the subterm, the
+replacement must hold by definitional equality and apply to all the
+occurrences in the dependent types. On failure we report the first applicable
+spelling and where the terms still disagree. -/
 def matchTerms (rule : Name) (stated found : Expr) : MetaM (Except Miss (Option Restated)) := do
   if ← unifyDeferred stated found then return .ok none
   let some mismatch ← firstMismatch stated found
     | return .error
         { rule, stated := (← whnfR stated).eta.getAppFn, found := (← whnfR found).eta.getAppFn }
-  -- A path through an argument that later types depend on cannot be rebuilt
-  -- around another spelling's node with a proof, so only a spelling that holds
-  -- by definition crosses it. It restates every occurrence of the node, which
-  -- the dependent types repeat, and the rebuilt term is the original up to
-  -- unfolding.
   let spellingsAt (node : Expr) : MetaM (Array Name) := do
     let .const head _ := node.getAppFn | return #[]
     let spellings := Ch.Registry.Spelling.spellingsAt (← getEnv) head
@@ -371,15 +363,12 @@ def matchTerms (rule : Name) (stated found : Expr) : MetaM (Except Miss (Option 
     return (rebuilt, ← mkExpectedTypeHint (← mkEqRefl term) (← mkEq term rebuilt))
   let foundSide ← spellingsAt mismatch.found
   let statedSide ← spellingsAt mismatch.stated
-  -- The goal's spelling alone, then the statement's alone, then one of each.
   let mut attempts : Array (Option Name × Option Name) := #[]
   for spelling in foundSide do attempts := attempts.push (some spelling, none)
   for spelling in statedSide do attempts := attempts.push (none, some spelling)
   for goalSpelling in foundSide do
     for ruleSpelling in statedSide do
       attempts := attempts.push (some goalSpelling, some ruleSpelling)
-  -- The miss names the first spelling that applied, and where the terms it
-  -- restated still disagree.
   let mut miss := Miss.mk rule mismatch.stated.getAppFn mismatch.found.getAppFn none
   for (goalSpelling, ruleSpelling) in attempts do
     let attempt ← saveState
@@ -460,13 +449,16 @@ partial def takeProofs (stated found : Expr) (fuel : Nat := matchDepthLimit) : M
   for statedArgument in stated.getAppArgs, foundArgument in found.getAppArgs do
     takeProofs statedArgument foundArgument (fuel - 1)
 
-/-- Apply a term to a goal when its conclusion matches by syntax: `MVarId.apply`
-with the conclusion decided by `matchRule`, a miss naming `rule`. The term takes
-as many arguments as its conclusion has binders beyond the goal's, both counted
-through reducible definitions. Instance arguments are synthesized, and every
-argument left open becomes a goal, in the term's order and tagged as `apply`
-tags it: by its binder under the goal's tag, or by the goal's tag when it is the
-only one. A hole the term already held follows them, as `apply` leaves it. -/
+/-- Apply a rule using `matchRule` to compare its conclusion with the goal. We
+unfold reducible definitions when counting binders and supply enough arguments
+to account for the extra binders in the rule.
+
+Proof irrelevance can let a match succeed while leaving a proof metavariable
+in the goal. After matching we unify the types as `exact` would, so the type
+can determine that proof. We then synthesize instances and make a goal for
+each remaining argument, in binder order. As with `apply`, we tag the goals
+with the binder names unless there is just one. Holes already present in the
+supplied term follow these goals. -/
 def applyMatchedTerm (goal : MVarId) (rule : Name) (ruleTerm : Expr) :
     MetaM (Except Miss (List MVarId)) := goal.withContext do
   let type ← inferType ruleTerm
@@ -481,11 +473,6 @@ def applyMatchedTerm (goal : MVarId) (rule : Name) (ruleTerm : Expr) :
       synthAppInstances `apply goal arguments infos true false
       let term ← instantiateMVars (mkAppN ruleTerm arguments)
       goal.assignChecked term
-      -- The match compares proofs by irrelevance, so a proof hole in the goal,
-      -- such as a template's `FirstOrder` binder, can match and stay open. When
-      -- one is left, the term's type is unified with the goal's, as `exact`
-      -- checks it, so the hole takes the value only that type settles. The
-      -- match has decided; this decides nothing.
       let target ← instantiateMVars (← goal.getType)
       let proofHoles ← (target.collectMVars {}).result.anyM
         fun hole => do return !(← hole.isAssigned) && (← isProp (← hole.getType))

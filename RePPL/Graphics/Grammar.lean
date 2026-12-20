@@ -11,40 +11,38 @@ meta import RePPL.Meta.CoreSpecialization
 
 @[expose] public section
 
-/-! A small data grammar for offline figures. Data preparation stays in ordinary
-Lean functions. Aesthetic mappings erase the row type only at the layer boundary. -/
+/-! Suppose we want to compare samples from two inference algorithms. We can
+keep each sample in the form the algorithm returns it and give `Layer.from` a
+function for each coordinate we want to plot. We can then superimpose the two
+layers on the same axes, put the plots side by side, or vary a parameter of
+the model and plot the result for each setting. -/
 
 set_option autoImplicit false
 
 namespace RePPL.Graphics.Grammar
 
-/-- One coordinate value plotted on an axis: either a continuous floating-point
-number (`.number`) or a named discrete category (`.category`). -/
+/-- A coordinate is either a number (e.g. a log likelihood) or a category
+(e.g. the name of an inference algorithm). -/
 inductive Value where
   | number (value : Float)
   | category (label : String)
   deriving Inhabited, Repr
 
-/-- Explicit numeric endpoints `[low, high]` fixing the visible range of a
-quantitative or logarithmic plot axis. -/
+/-- The range of values to display on a numeric axis. Both endpoints must be
+finite and `low < high`. -/
 structure Domain where
   low : Float
   high : Float
   deriving Inhabited, Repr
 
-/-- How raw data values are placed along a plot axis: linearly for continuous
-quantities (`quantitative`), logarithmically for positive scales spanning orders
-of magnitude (`log`), or as evenly spaced slots for discrete labels
-(`categorical`).
+/-- How to place values along an axis. A quantitative scale spaces numbers
+linearly. A logarithmic scale spaces powers of `base` evenly. Its domain must
+be positive and its base finite and greater than one. For either scale we can
+specify the domain or infer it from the data.
 
-**Obligations.** Any explicit `Domain` in `.quantitative (some d)` must satisfy
-finite `low < high`. In `.log (some d) base`, `base` must be finite and greater
-than `1` with `0 < low < high`. In `.categorical order`, listed categories
-appear in the given order before any unlisted labels encountered in the data.
-
-**Surface spelling.** `{ label := "Evidence", scale := .log }`,
-`{ label := "Count", scale := .quantitative none true }`, or
-`{ label := "Model", scale := .categorical #["exact", "bootstrap"] }`. -/
+A categorical scale gives each label the same amount of space. For example,
+`.categorical #["exact", "bootstrap"]` puts these two labels first, followed
+by any others in the data. -/
 @[api execution]
 inductive Scale where
   | quantitative (domain : Option Domain := none) (includeZero : Bool := false)
@@ -52,24 +50,17 @@ inductive Scale where
   | categorical (order : Array String := #[])
   deriving Inhabited, Repr
 
-/-- Display settings for one coordinate axis of a `Plot`, pairing a human-facing
-axis `label` with its `Scale` mapping.
-
-**Obligations.** Every datum projected onto this axis must match the scale kind
-(`Value.number` for quantitative or logarithmic scales, `Value.category` for
-categorical scales) and carry finite numbers.
-
-**Surface spelling.** `x := { label := "Run" }` or
-`y := { label := "Evidence", scale := .quantitative none true }`. -/
+/-- An axis pairs a label with a scale. For example, `{ label := "Evidence",
+scale := .log }` takes positive, finite numbers. A categorical axis takes
+labels. -/
 @[api execution]
 structure Axis where
   label : String := ""
   scale : Scale := .quantitative
   deriving Inhabited, Repr
 
-/-- One erased plot row ready for rendering, holding primary coordinates
-(`x`, `y`), optional secondary endpoints (`x2`, `y2`) for intervals, rules, and
-bands, plus optional text `label`, `opacity`, and `size` overrides. -/
+/-- The coordinates and appearance of one observation after applying `Aes`.
+Rows from different types of data can now appear in the same plot. -/
 structure Datum where
   x : Value
   y : Value
@@ -80,21 +71,13 @@ structure Datum where
   size : Option Float := none
   deriving Inhabited, Repr
 
-/-- Recipe mapping each typed simulation or data record `α` onto visual plot
-channels: primary coordinates (`x`, `y`), optional interval endpoints
-(`x2`, `y2`), optional text `label`, and optional per-point `opacity` and
-`size`.
+/-- Which functions of a row to plot. For example, given pairs of floats we
+can take `x := fun r => .number r.1` and `y := fun r => .number r.2`. We can
+also choose a label, opacity and size as functions of the row.
 
-Separating data preparation from `Aes` lets you keep simulation outputs in
-ordinary Lean structures and map them to geometry only at the `Layer.from`
-boundary.
-
-**Obligations.** `x2` and `y2` must return `some _` on every row when paired
-with `Mark.rule`, `Mark.rect`, or `Mark.band`. Numeric coordinates must be
-finite `Float`s, `opacity` must lie in `[0, 1]`, and `size` must be positive.
-
-**Surface spelling.**
-`{ x := fun row => .number row.1.toFloat, y := fun row => .number row.2 }`. -/
+A rule, rectangle or band requires a second pair of coordinates on every row.
+Each numeric coordinate must be finite, opacity must lie in `[0, 1]` and size
+must be positive. -/
 @[api execution]
 structure Aes (α : Type) where
   x : α → Value
@@ -105,32 +88,20 @@ structure Aes (α : Type) where
   opacity : α → Option Float := fun _ => none
   size : α → Option Float := fun _ => none
 
-/-- Theme-aware series color distinguishing data layers (such as observed
-samples, exact reference curves, and confidence bands) across both light and
-dark notebook themes.
-
-**Obligations.** Choose from the five palette constructors (`.blue`, `.orange`,
-`.green`, `.purple`, `.gray`). External CSS color strings are not accepted.
-
-**Surface spelling.** Passed to `Layer.from`, for example `.point .blue
-"Bootstrap"` or `.rule .orange "Derived filter"`. -/
+/-- The color of a layer. The notebook supplies light and dark variants of
+each of the five colors. -/
 @[api execution]
 inductive Color where
   | blue | orange | green | purple | gray
   deriving Inhabited, Repr, BEq
 
-/-- Visual shape drawn for each row of a `Layer`: scatter `point`, connected
-`path`, vertical `bar`, interval `rect` (such as histogram bins), straight
-segment `rule`, shaded confidence ribbon `band`, or closed `polygon` (such as
-covariance ellipses).
+/-- How to draw a sequence of observations. For example, we can plot samples
+as points, connect evaluations of a density with a path, and shade the region
+between two quantile curves with a band. A rule, rectangle or band uses both
+pairs of coordinates on each row.
 
-**Obligations.** `Mark.rule`, `Mark.rect`, and `Mark.band` require both `x2`
-and `y2` endpoints on every datum in the layer. Radii, widths, strokes, and
-gaps must be finite and nonnegative (`point`, `path`, `rule`, and `bar` widths
-must be strictly positive), and `polygon` `fillOpacity` must lie in `[0, 1]`.
-
-**Surface spelling.** Passed to `Layer.from`, for example `.point`, `.path 2`,
-`.bar 0 24`, `.rect 2`, `.rule`, `.band 0`, or `.polygon 1.5 0.18`. -/
+Radii and widths must be positive. Gaps and stroke widths may also be zero.
+All must be finite. A polygon's fill opacity lies in `[0, 1]`. -/
 @[api execution]
 inductive Mark where
   | point (radius : Float := 4)
@@ -142,17 +113,12 @@ inductive Mark where
   | polygon (stroke : Float := 1.5) (fillOpacity : Float := 0.18)
   deriving Inhabited, Repr
 
-/-- One visual series overlaid inside a `Plot` (such as posterior draws, a true
-reference curve, or a shaded credible band), pairing a geometric `Mark` with
-projected `Datum` rows, a palette `Color`, an optional `legend` entry, `opacity`
-in `[0, 1]`, and an optional stroke `dash` pattern.
+/-- A set of observations drawn with the same mark. A plot can contain several
+layers, e.g. posterior samples and a reference density. Each row must supply
+the coordinates the mark requires on the plot's scales.
 
-**Obligations.** Every datum must supply coordinates compatible with the plot's
-axis scales and any endpoints required by `mark`. `opacity` must lie in
-`[0, 1]` and every entry of `dash` must be finite and nonnegative.
-
-**Surface spelling.** Usually built with `Layer.from rows aes mark color legend`
-inside a `Plot`'s `layers := #[...]` array. -/
+Opacity ranges from zero to one. Each length in a dash pattern must be finite
+and nonnegative. -/
 @[api execution]
 structure Layer where
   mark : Mark := .point
@@ -163,16 +129,15 @@ structure Layer where
   dash : Array Float := #[]
   deriving Inhabited, Repr
 
-/-- Turn an array of typed records `rows : Array α` into a plot `Layer` by
-projecting each row through aesthetic mapping `aes` and styling the result with
-`mark`, `color`, optional `legend`, `opacity`, and stroke `dash` pattern.
+/-- Apply `aes` to each row and collect the resulting observations in a layer.
+For example, if `rows` is an array of pairs of floats, we can draw a
+scatterplot with
 
-**Obligations.** All coordinates emitted by `aes` must be finite and satisfy
-the endpoint requirements of `mark`. `opacity` must lie in `[0, 1]` and `dash`
-entries must be finite and nonnegative.
-
-**Surface spelling.**
-`Layer.from rows { x := fun r => .number r.1, y := fun r => .number r.2 } .point .blue "Samples"`. -/
+```lean
+Layer.from rows
+  { x := fun r => .number r.1, y := fun r => .number r.2 }
+  .point .blue "Samples"
+``` -/
 @[api execution]
 def Layer.from {α : Type} (rows : Array α) (aes : Aes α) (mark : Mark := .point)
     (color : Color := .blue) (legend : String := "")
@@ -191,16 +156,8 @@ def Layer.from {α : Type} (rows : Array α) (aes : Aes α) (mark : Mark := .poi
         opacity := aes.opacity row,
         size := aes.size row } }
 
-/-- One coordinate chart panel displaying one or more overlaid data `layers` on
-shared `x` and `y` axes, with optional `title` and `subtitle`. Setting `problem`
-to a non-empty message halts rendering and displays that diagnostic instead of
-drawing a misleading chart.
-
-**Obligations.** Every layer's data must conform to the `x` and `y` scales with
-finite numeric values, and `problem` must be empty for rendering to succeed.
-
-**Surface spelling.** Constructed as a record inside `Figure.plots := #[{ ... }]`
-or coerced directly to a single-panel `Figure` inside `#show`. -/
+/-- A set of layers drawn on the same pair of axes. A plot occupies one panel
+of a `Figure`. We can also give a single plot directly to `#show`. -/
 @[api execution]
 structure Plot where
   title : String := ""
@@ -208,20 +165,14 @@ structure Plot where
   x : Axis := {}
   y : Axis := {}
   layers : Array Layer := #[]
-  /-- Why the plot could not be made. A plot with a problem is not drawn:
-  rendering fails with this text. -/
+  /-- If the plot could not be constructed, supply the reason here. The
+  renderer reports the error and leaves the plot undrawn. -/
   problem : String := ""
   deriving Inhabited, Repr
 
-/-- A multi-panel visual figure arranging one or more `plots` in a `columns`-wide
-grid with an optional shared `title`, accessible `description`, and panel size
-(`panelWidth`, `panelHeight`).
-
-**Obligations.** `columns`, `panelWidth`, and `panelHeight` must be positive,
-and every panel in `plots` must render without errors.
-
-**Surface spelling.** Returned from `#show` or `Figure.sweepM`:
-`{ title := "Evidence of eight observations", plots := #[...] }`. -/
+/-- A grid of plots with a common title and description. `columns` gives the
+number of plots in each full row. The column count and both panel dimensions
+must be positive. -/
 @[api execution]
 structure Figure where
   title : String := ""
@@ -232,14 +183,9 @@ structure Figure where
   panelHeight : Nat := 380
   deriving Inhabited, Repr
 
-/-- One interactive slider or selector attached to a `Family` of figures,
-showing the parameter `name`, ordered choice labels `values`, and the `initial`
-selected position so readers can scrub across parameter settings in the browser.
-
-**Obligations.** `values` must be non-empty and `initial < values.size`.
-
-**Surface spelling.** Constructed automatically by `Figure.sweep`,
-`Figure.sweepM`, `Family.over`, and `Family.overM`. -/
+/-- One parameter we can vary in a `Family` of figures. `values` gives the
+labels in order. There must be at least one label and `initial` must index one
+of them, starting at zero. -/
 @[api execution]
 structure Control where
   name : String
@@ -247,20 +193,13 @@ structure Control where
   initial : Nat := 0
   deriving Inhabited, Repr
 
-/-- An interactive figure family holding precomputed `Figure` frames indexed by
-zero or more slider `controls`, so readers can explore how posteriors,
-predictions, or diagnostics change across parameter settings without waiting for
-re-simulation.
+/-- A figure for each combination of parameter values. Moving a slider selects
+a precomputed figure, so we can inspect the effect of changing a parameter
+without rerunning inference.
 
-Frames are stored in row-major order across `controls` (the last control varies
-fastest). A static `Figure` coerces automatically to a single-frame `Family`
-with no controls.
-
-**Obligations.** `frames.size` must equal the product of `c.values.size` over
-all `c` in `controls`, and every frame must render cleanly.
-
-**Surface spelling.** Built with `Figure.sweep`, `Figure.sweepM`, `Family.over`,
-or `Family.overM`, and displayed with `#show (name := "...") ...`. -/
+There is one frame for each choice of a value from each control. The last
+control varies fastest. A single `Figure` coerces to a family with one frame
+and no controls. -/
 @[api execution]
 structure Family where
   controls : Array Control := #[]
@@ -288,19 +227,14 @@ instance : Label Nat := ⟨toString⟩
 instance : Label Int := ⟨toString⟩
 instance : Label Bool := ⟨toString⟩
 
-/-- Add an outer interactive slider `name` over `values` around an effectful
-figure-family builder `body` (such as one calling compiled samplers in `IO`),
-letting you build multi-control interactive sweeps.
+/-- Add an outer parameter to a family of figures. For example, if `body`
+varies the number of particles, `Family.overM "noise" noiseLevels body` lets
+us vary both the noise level and the number of particles.
 
-Executes `body` once per setting in `values` order and flattens the resulting
-sub-families in row-major order.
-
-**Obligations.** `α` must have a `Label` instance, `values` must be non-empty,
-and every call to `body` must produce the same inner `controls` shape so the
-total frame count equals the product of all control sizes.
-
-**Surface spelling.**
-`Family.overM "noise" #[0.1, 0.5, 1.0] (initial := 1) fun r => do ...`. -/
+We run `body` once per value, in order. Supply a nonempty array of values with
+a `Label` instance and a valid initial index. Each call must return the same
+inner controls. We take these controls from the first family and concatenate
+the frames of all the families. -/
 @[api execution]
 def Family.overM {m : Type → Type} [Monad m] {α : Type} [Label α] (name : String)
     (values : Array α) (body : α → m Family) (initial : Nat := 0) : m Family := do
@@ -311,60 +245,37 @@ def Family.overM {m : Type → Type} [Monad m] {α : Type} [Label α] (name : St
         (parts[0]?.map (·.controls)).getD #[]
     frames := parts.flatMap (·.frames) }
 
-/-- Add an outer interactive slider `name` over `values` around a pure
-figure-family builder `body`, tabulating a multi-control interactive sweep
-without `IO` effects.
-
-Pure counterpart of `Family.overM`.
-
-**Obligations.** `α` must have a `Label` instance and every call to `body` must
-share the same inner `controls` shape.
-
-**Surface spelling.**
-`Family.over "prior" #[1, 2, 4] (initial := 0) fun k => ...`. -/
+/-- Add a parameter to a family computed by a pure function. As in
+`Family.overM`, supply a nonempty array of labeled values and return the same
+inner controls for every setting. -/
 @[api execution]
 def Family.over {α : Type} [Label α] (name : String) (values : Array α) (body : α → Family)
     (initial : Nat := 0) : Family :=
   Id.run (Family.overM name values (fun value => pure (body value)) initial)
 
-/-- Sweep a parameter `name` across `values` by running an effectful simulation
-and plotting function (`α → m Figure`) at each setting, producing a one-slider
-interactive `Family` you can inspect with `#show`.
+/-- Run `figure` once for each parameter value, in order, and give the reader
+a slider to choose among the results. For example, `figure` can simulate
+observations at each noise level in `IO` and plot the resulting posterior.
 
-**Obligations.** `α` must have a `Label` instance, `values` must be non-empty,
-and `initial < values.size`. Effects execute once per setting in `values` order.
-
-**Surface spelling.**
-`Figure.sweepM "observation noise" #[0.1, 0.25, 0.5, 1, 2] (initial := 2) fun r => do ...`. -/
+Supply a nonempty array of values with a `Label` instance and an initial index
+less than `values.size`. -/
 @[api execution]
 def Figure.sweepM {m : Type → Type} [Monad m] {α : Type} [Label α] (name : String)
     (values : Array α) (figure : α → m Figure) (initial : Nat := 0) : m Family :=
   Family.overM name values (fun value => return (← figure value).family) initial
 
-/-- Sweep a parameter `name` across `values` using a pure plotting function
-(`α → Figure`), producing a one-slider interactive `Family` without `IO`
-effects.
-
-Pure counterpart of `Figure.sweepM`.
-
-**Obligations.** `α` must have a `Label` instance, `values` must be non-empty,
-and `initial < values.size`.
-
-**Surface spelling.**
-`Figure.sweep "sigma" #[0.5, 1.0, 2.0] (initial := 1) fun s => ...`. -/
+/-- Plot a pure function of one parameter at each of a nonempty array of
+labeled values. For example, `Figure.sweep "sigma" #[0.5, 1.0, 2.0] plot
+(initial := 1)` first displays `plot 1.0`. -/
 @[api execution]
 def Figure.sweep {α : Type} [Label α] (name : String) (values : Array α) (figure : α → Figure)
     (initial : Nat := 0) : Family :=
   Family.over name values (fun value => (figure value).family) initial
 
-/-- Generate `count + 1` evenly spaced numbers from `low` through `high`
-inclusive (or `#[low]` when `count == 0`), useful for evaluating smooth density
-curves, reference functions, or parameter grids.
-
-**Obligations.** `low` and `high` must be finite `Float` values.
-
-**Surface spelling.** `for x in grid (-3) 3 120 do ...` or
-`Layer.from (grid 0 1 100) { x := ..., y := ... } .path`. -/
+/-- Divide the interval from `low` to `high` into `count` equal parts and
+return the `count + 1` endpoints. For example, `grid 0 1 100` gives 101 inputs
+at which to evaluate a density. Supply finite endpoints. If `count` is zero
+the result is `#[low]`. -/
 @[api execution]
 def grid (low high : Float) (count : Nat) : Array Float :=
   if count == 0 then #[low]
@@ -398,20 +309,15 @@ def poolLogDomain (values : Array Float) (base : Float) : Option Domain :=
 def finiteDisplay (x : Float) : Bool :=
   !x.isNaN && !x.isInf && x.abs ≤ 1000000000000
 
-/-- Lock axis ranges across every frame of an interactive `Family` so moving a
-slider lets you compare distribution shifts directly on fixed coordinates
-instead of having axes rescale on each frame.
+/-- Use the same numeric ranges in corresponding panels across all frames.
+This lets us see how far a distribution moves as we vary a parameter. Each
+panel should plot the same quantities on the same kinds of scales across
+frames.
 
-Pools quantitative and logarithmic domains across all frames for every panel
-position when `panels` is `none`, or only for the zero-based panel indices
-listed in `some indices`.
-
-**Obligations.** Every frame in the family should share the same panel layout.
-Existing explicit domains, `includeZero` settings, and log bases are preserved
-in the pooled bounds.
-
-**Surface spelling.** `family.withSharedScales` or
-`family.withSharedScales (panels := some #[0, 1])`. -/
+We pool the data and any explicit bounds for each axis, accounting for
+`includeZero` and the base of a log scale. By default we do this for every
+panel. Pass `panels := some #[0, 1]` to share ranges only for the first two
+panels. -/
 @[api execution]
 def Family.withSharedScales (family : Family) (panels : Option (Array Nat) := none) : Family := Id.run do
   let maxPlots := family.frames.foldl (fun n frame => max n frame.plots.size) 0

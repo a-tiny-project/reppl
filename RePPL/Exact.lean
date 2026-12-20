@@ -30,12 +30,20 @@ public import RePPL.Inference.Exact.Rows.Enumerate
 public import RePPL.Inference.Exact.Sampling.LiteralBoolean
 public import RePPL.Inference.Exact.Table
 
-/-! # RePPL.Exact
+/-! # Exact inference
 
-Exact probabilistic inference library: derive exact samplers (`ExactSampler`),
-total model evidence (`Mass`), exact expectations (`Integral`), and exact
-densities (`Density`) via finite enumeration, runtime lookup tables, and
-closed-form delivery laws. -/
+Consider a model with finitely many outcomes. We can sum their weights to
+compute the total mass (`Mass`). If this mass is positive and finite, dividing
+each weight by the total gives the probabilities of the normalized model.
+
+`ExactSampler p` asks for a sampler with the same law as a probability program
+`p`. For an unnormalized measure we can ask for a `NormalizedSampler`. We
+supply the total mass as an extra argument to this sampler. Its guarantee
+holds when we supply the correct, finite, positive mass.
+
+We can also ask for an integral (`Integral`) or a density (`Density`). A
+closed-form identity or a table of precomputed values can save us the cost of
+enumerating the outcomes at each call. -/
 
 @[expose] public section
 

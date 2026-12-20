@@ -152,21 +152,14 @@ def decoder [NeZero count] {context : Ctx} :
     let state := start
     counted (count := count)
 
-/-- Picks one discrete category out of `count` alternatives, choosing each
-alternative with probability proportional to its nonnegative weight in
-`weights`.
+/-- Select an index of a nonempty tensor using one uniform draw. With a
+positive total weight, the probability of each index is its weight divided by
+the total. When the total is zero the distribution is uniform.
 
-Canonical categorical sampler on a static-length tensor
-`Val context (.tensor [count] (.real .nonneg))`, returning a probability
-computation over `Fin [count]` (`.index [count]`) using a single uniform draw.
-When the weights sum to zero, falls back uniformly over all `count` lanes.
-
-**Obligations.** Requires `[NeZero count]` so the category set is nonempty.
-`Categorical.Law.code_law` establishes the probability law under semantic
-safety premises.
-
-**Surface spelling.** Written in surface code as `let k ← categorical weights`
-(reading `count` from the weights tensor type) or `categorical count weights`. -/
+`[NeZero count]` ensures that the tensor has at least one entry. Write
+`categorical count weights` or let the elaborator infer `count` from
+`weights`. See `Categorical.Law.code_law` for the law and its safety
+hypotheses. -/
 @[api programs, surface_draw categorical] def code {context : Ctx} (count : Nat) [NeZero count]
     (weights : Val context (.tensor [count] (.real .nonneg))) :
     Code context .prob (.index [count]) :=

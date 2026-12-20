@@ -116,12 +116,12 @@ fn lgamma(value: f64) callconv(.c) f64 {
 
 pub const Native = *const fn ([*]const u64, [*]u64, [*]u64, *[4]u64) callconv(.c) void;
 pub const HybridNative = *const fn ([*]const u64, [*]u64, [*]u64, *[4]u64, u64) callconv(.c) void;
-/// The entry of a program that holds the first part of its argument: `Native`
-/// and then that part's words.
+/// An entry point with the same arguments as `Native` followed by a pointer to
+/// the words of the bound argument.
 pub const Holding = *const fn ([*]const u64, [*]u64, [*]u64, *[4]u64, [*]const u64) callconv(.c) void;
 pub const HybridHolding = *const fn ([*]const u64, [*]u64, [*]u64, *[4]u64, [*]const u64, u64) callconv(.c) void;
-/// The function a binding runs once: the held part's words at the boundary
-/// and then the words memory holds it in.
+/// Run once when binding an argument. The first pointer gives the input words
+/// and the second points to the storage for the bound value.
 pub const Staging = *const fn ([*]const u64, [*]u64) callconv(.c) void;
 pub const HybridStaging = *const fn ([*]const u64, [*]u64, u64) callconv(.c) void;
 

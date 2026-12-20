@@ -46,7 +46,8 @@ def exposeFields (measure : Expr) : MetaM Expr :=
         return .visit field
       return .continue)
 
-/-- Keep an available coordinate-volume name when it is the same stock by definition. -/
+/-- Use the name for coordinate volume when the vector module is present and
+its definition agrees with the selected reference measure. -/
 def coordinateVolume (ty measure : Expr) : MetaM Expr := do
   let (``RePPL.Ch.Syntax.Type.Ty.tensor, #[shape, element]) := (← whnf ty).getAppFnArgs
     | return measure
@@ -54,8 +55,6 @@ def coordinateVolume (ty measure : Expr) : MetaM Expr := do
   let (``List.cons, #[_, extent, tail]) := (← whnf shape).getAppFnArgs
     | return measure
   unless (← whnf tail).isAppOfArity ``List.nil 1 do return measure
-  -- The vector module imports this helper through Plan, so its name is read
-  -- only when that module is present. Selection still comes from the stock.
   let volumeName := `RePPL.Inference.Density.Densities.Vmap.vectorVolume
   unless (← getEnv).contains volumeName do return measure
   let volume ← mkAppM volumeName #[extent]
@@ -64,20 +63,19 @@ def coordinateVolume (ty measure : Expr) : MetaM Expr := do
     return candidate
   return measure
 
-/-- Read the result data type before requesting any fallback carrier evidence. -/
+/-- Read the result type before looking for evidence about its carrier.
+Keeping the Church carrier lets us match existing templates. For a scalar we
+expose the selected record so the reducer sees the underlying measure. -/
 def reference (source ty : Expr) : MetaM Expr := do
   let selected ← whnf (← mkAppM ``RePPL.Ch.Carrier.Stock.infer #[ty])
   let (``Option.some, #[_, data]) := selected.getAppFnArgs
     | throwError "density: no stock reference for result type `{← RePPL.Ch.Surface.Core.ppTy ty}`"
-  -- Expose the selected record so a scalar stock is its existing measure
-  -- at the reducer's usual transparency, rather than an opaque selector.
   let result ← whnf (← mkAppM ``RePPL.Ch.Carrier.Stock.Reference.result #[data])
   let carrier ← mkAppM ``RePPL.Ch.Syntax.FirstOrder.space #[result]
   let stock ← whnf (← mkAppM ``RePPL.Ch.Carrier.Stock.Reference.stock #[data])
   let measure ← exposeFields (← withReducible
     (whnf (← mkAppM ``RePPL.Ch.Carrier.Stock.Discrete.MeasureData.measure #[stock])))
   let measure ← coordinateVolume ty measure
-  -- Preserve the Church carrier so existing template instances match it.
   mkAppOptM ``Probability.Measure.Kernel.const #[none, none, some carrier, some source, some measure]
 
 syntax (name := stockReferenceDefault) "stock_reference" : tactic

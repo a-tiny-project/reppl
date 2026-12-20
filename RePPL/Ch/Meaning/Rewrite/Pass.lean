@@ -193,7 +193,7 @@ def normalize (steps : List Step) (accept : Accept) :
       | some rewritten => normalize steps accept fuel rewritten
       | none => children
 
-/-- THE LAW. The pass refines every phrase. -/
+/-- The pass refines every phrase. -/
 @[trust_claim] theorem normalize_lawRefines (steps : List Step) (accept : Accept) :
     (fuel : Nat) → ∀ {context : Ctx} {judgment : Judgment} (phrase : Phrase context judgment),
       LawRefines phrase (normalize steps accept fuel phrase)

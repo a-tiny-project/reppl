@@ -11,27 +11,18 @@ namespace Church.Lists
 
 open RePPL.Ch RePPL.Ch.Syntax.Type
 
-/-- Number of 64-bit words that encode a `λCh` list's own records in a
-declared-data input. The nil tag costs one word. Each cons cell costs
-`2 + element.lanes` words.
+/-- How many 64-bit words does a list contribute to the input? The empty list
+takes one word. Each cons cell adds `2 + element.lanes` words. Count any
+records inside the elements separately when setting `DataPolicy.inputWords`.
 
-**Obligations.** Include the records of nested data separately when sizing
-`DataPolicy.inputWords`. The arena size `DataPolicy.words` must cover both
-the imported data and allocations during the call. The runtime can store
-numeric fields in wider records than their input encoding.
-
-**Surface spelling.** `let inputWords := Church.Lists.listWords (.real .all) ys.length`. -/
+The arena budget `DataPolicy.words` must also cover allocations during the
+call. Numeric fields can occupy more space in the arena than in the input. -/
 def listWords (element : Ty) (length : Nat) : Nat := 1 + length * (2 + element.lanes)
 
-/-- Encode a Lean `List` into the native declared-data representation of a
-`λCh` list (`(Ty.list element).Native`) for passing as an argument to a
-compiled sampler.
-
-**Obligations.** Inverse to `Church.Lists.toList` (`toList_ofList`). When
-passing a list to a compiled program, allow `listWords element values.length`
-in `DataPolicy.inputWords` plus the records of any nested data.
-
-**Surface spelling.** `prog.call (Church.Lists.ofList [0.4, 0.9, 1.1])`. -/
+/-- Encode a Lean list as an argument to a compiled program. For example,
+`prog.call (Church.Lists.ofList [0.4, 0.9, 1.1])` passes three observations.
+Use `listWords` to budget for the list and count any nested data separately.
+-/
 def ofList {element : Ty} : List element.Native → (Ty.list element).Native
   | [] =>
       .node (signature := Children.signature Syntax.List.Declaration.children) ⟨0,
@@ -47,13 +38,9 @@ def ofList {element : Ty} : List element.Native → (Ty.list element).Native
                     change index + 1 < 1 at bound
                     omega
 
-/-- Decode the native declared-data value of a `λCh` list
-(`(Ty.list element).Native`) back into an ordinary Lean `List`.
-
-**Obligations.** Total on well-typed native list trees; left-inverse to
-`Church.Lists.ofList`.
-
-**Surface spelling.** `let xs := Church.Lists.toList answer`. -/
+/-- Read the list returned by a compiled program as a Lean `List`. The theorem
+`toList_ofList` shows that encoding a list and then reading it gives us the
+original list. -/
 def toList {element : Ty} (values : (Ty.list element).Native) : List element.Native :=
   Probability.Tree.fold (Result := fun _ => List element.Native) (fun sort layer =>
       match sort, layer with

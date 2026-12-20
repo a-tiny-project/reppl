@@ -23,23 +23,21 @@ meta import RePPL.Meta.CoreSpecialization
 
 set_option compiler.relaxedMetaCheck true
 
-/-! # Request descriptors
+/-! # Reading a request
 
-The decomposition layer reads the request of an answer goal into a descriptor:
-the formers it passes through from the outside in, and the base request beneath
-them with its schema. A cell of the layer is keyed by a construct and one field
-of a descriptor (`Registry`).
+To choose a decomposition rule we need to know which request we are answering.
+A descriptor records the request constructors we encounter from the outside
+in, the base request and its schema. The registry indexes a rule by a program
+construct and a field of this descriptor.
 
-The reader runs `whnfR` only, so a named request stays at its name. A name with
-a reading is read through it. A reading is either an equality between the name
-and its program, or the name's own body when the name is defined as its program.
-Both are registered with `@[decompose_reading]` beside the name. A name with no
-reading and no schema ends the read with no schema, and the layer reports it as
-"no reading".
+We reduce with `whnfR` so we can recognize named requests.
+`@[decompose_reading]` tells us how to interpret a name. It can register an
+equation relating the name to its program, or use the body of a name defined
+as the program itself. If a name has neither a reading nor a schema,
+decomposition reports “no reading”.
 
-The formers and base requests are named, not imported. That way the modules that
-define them can import this one and register their readings where they are
-defined. `Tests.Inference.Core.Decompose` checks that every name here is a declaration. -/
+We refer to the constructors and base requests by name so the modules defining
+them can import this module and register their own readings. -/
 
 set_option autoImplicit false
 

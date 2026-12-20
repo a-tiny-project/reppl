@@ -63,19 +63,14 @@ candidate. -/
         ∀ defined : Measure.IsNormalizable (target point),
           sampler point = Measure.normalize (target point) defined
 
-/-- Surface request name for a conditional exact normalized sampler of an
-unnormalized λCh `Measure` program: delivers normalized `Prob` code taking one
-extra nonnegative-real input for a candidate total mass `z`, whose law equals
-`program` rescaled by `1 / z` whenever `z` equals the program's finite nonzero
-total mass.
+/-- `NormalizedSampler p` asks for a sampler for the normalization of a
+measure program `p`. The sampler takes one extra nonnegative real argument
+`z`. Whenever `z` is the finite, positive total mass of `p`, the sampler has
+the law of `p` scaled by `1 / z`.
 
-Imposes no law guarantee when `z = 0`, when the target has infinite mass, or
-when `z` disagrees with the true mass, so callers must pair the exhibit with a
-certified `Mass` value (or discharge positive finite mass when composing).
-
-Surface syntax: `request s : NormalizedSampler p := derive` (elaborating to
-`Encoded.NormalizedAnswer`), with the extra normalizer parameter retained in
-`#deliver s`. -/
+The guarantee places no constraint on the law at an incorrect value of `z` or
+when the mass is zero or infinite. We can compute `z` with an answer to `Mass
+p` and prove positivity separately. -/
 @[api requests]
 def NormalizedSampler : Core.RequestMetadata.State.Algorithms.Command.RequestName := {}
 
@@ -101,19 +96,16 @@ abbrev Encoded.ChurchNormalizedAnswer {ty : Ty} (parameters : Space α)
         (Encoding.extend (.real .nonneg) (inner := encoding)).measurable))
     (program.weaken (.real .nonneg))
 
-/-- Encoded `Answer` type alias behind `NormalizedSampler program`: wraps
-`Requests.Normalized.Law.normalizedAt` over `program.weaken (.real .nonneg)`,
-delivering `Prob` code with one additional nonnegative-real parameter for the
-candidate normalizer.
+/-- `request s : NormalizedSampler program := derive` asks for a sampler given
+the normalizing constant of a model. For example, after computing the evidence
+for an observation we can supply it to this sampler to draw from the
+posterior.
 
-Discharges safe denotation of `program`, safe `Prob` denotation of the
-delivered exhibit, and exact equality with the normalized target law whenever
-the candidate equals `program`'s finite nonzero mass at an encoded parameter.
-`environment` supplies first-order carriers for free variables, while the
-result type `ty` stays general.
-
-Surface users write `request s : NormalizedSampler program := derive` rather
-than passing `parameters`, `environment`, and `encoding` explicitly. -/
+The returned `Prob` program takes one additional nonnegative real input. At
+each encoded parameter the proof identifies its distribution with the
+normalized model whenever that input equals the model's finite, positive mass.
+The answer also establishes safety of the model and sampler. Only the free
+variables require first-order carriers. -/
 @[api requests]
 abbrev Encoded.NormalizedAnswer {ty : Ty} (parameters : Space α)
     (environment : FirstOrderContext context) {grade : Grade} (program : Code context grade ty)

@@ -3,16 +3,16 @@ module
 public import RePPL.Ch.Meaning.Reads
 meta import Trust.Claim
 
-/-!
-# Readings of value constructs
+/-! # Interpreting values
 
-Literals read as constants, operations as their value morphism at their
-operands' readings, injections as the sum's injections, and a conditional or a
-value case split as the cases of its branches' readings, each branch read on
-the part of the region that selects it. An argument tuple reads as the
-environment of its arguments' readings, which is what a primitive call reads
-its law at.
--/
+The reading of a value maps an environment to a point in the space of its
+type. A literal gives a constant map. We interpret an operation by composing
+the map for the operation with the readings of its operands.
+
+For a conditional we need a reading of each branch only on the part of the
+region where the condition selects it. For a tuple of arguments we collect
+their readings into the environment that a primitive uses to determine its
+law. -/
 
 @[expose] public section
 
@@ -25,31 +25,32 @@ open Safe (Region)
 
 variable {context : Syntax.Core.Ctx} {region : Region context}
 
-/-- UNIT. The unit literal reads as the unit point. -/
+/-- The unit literal denotes the unique point of the unit space. -/
 @[trust_claim] theorem unit (region : Region context) :
     Reads (Syntax.Core.Phrase.unit (context := context)) region
       (Hom.constant region.space (Space.Types.space .unit) ()) :=
   ⟨Safe.unit, fun point => Safe.unitOn_apply Safe.unit point⟩
 
-/-- NATURAL. A natural literal reads as its value. -/
+/-- A natural number literal denotes the same natural number in every
+environment. -/
 @[trust_claim] theorem nat (value : Nat) (region : Region context) :
     Reads (Syntax.Core.Phrase.nat (context := context) value) region
       (Hom.constant region.space (Space.Types.space .nat) value) :=
   ⟨Safe.nat value, fun point => Safe.natOn_apply value (Safe.nat value) point⟩
 
-/-- BOOLEAN. A boolean literal reads as its value. -/
+/-- A Boolean literal denotes its value independently of the environment. -/
 @[trust_claim] theorem bool (value : Bool) (region : Region context) :
     Reads (Syntax.Core.Phrase.bool (context := context) value) region
       (Hom.constant region.space (Space.Types.space .bool) value) :=
   ⟨Safe.bool value, fun point => Safe.boolOn_apply value (Safe.bool value) point⟩
 
-/-- ATOM. An atom literal reads as its value. -/
+/-- An atom literal denotes the same atom throughout the region. -/
 @[trust_claim] theorem atom (value : String) (region : Region context) :
     Reads (Syntax.Core.Phrase.atom (context := context) value) region
       (Hom.constant region.space (Space.Types.space .atom) value) :=
   ⟨Safe.atom value, fun point => Safe.atomOn_apply value (Safe.atom value) point⟩
 
-/-- LITERAL. A literal reads as its form's point. -/
+/-- A literal denotes the point determined by its form and value. -/
 @[trust_claim] theorem literal {ty : Syntax.Type.Ty} (form : Syntax.Core.LiteralForm .top ty)
     (value : form.Carrier) (region : Region context) :
     Reads (Syntax.Core.Phrase.literal (context := context) form value) region
@@ -57,14 +58,14 @@ variable {context : Syntax.Core.Ctx} {region : Region context}
   ⟨Safe.literal form value, fun point =>
     Safe.literalOn_apply form value (Safe.literal form value) point⟩
 
-/-- NULLARY. A nullary operation reads as its value. -/
+/-- A nullary operation denotes a constant. -/
 @[trust_claim] theorem nullary {result : Syntax.Type.Ty} (op : Syntax.Core.NullaryOp result)
     (region : Region context) :
     Reads (Syntax.Core.Phrase.nullary (context := context) op) region
       (Hom.constant region.space (Space.Types.space result) (Space.Operations.nullaryValue op)) :=
   ⟨Safe.nullary op, fun point => Safe.nullaryOn_apply op (Safe.nullary op) point⟩
 
-/-- UNARY. A unary operation reads as its value at its operand's reading. -/
+/-- Apply the unary operation to the value of its operand. -/
 @[trust_claim] theorem unary {argument result : Syntax.Type.Ty}
     (op : Syntax.Core.UnaryOp argument result)
     {operand : Syntax.Core.Phrase context (.val argument)}
@@ -76,7 +77,8 @@ variable {context : Syntax.Core.Ctx} {region : Region context}
     (Safe.unaryOn_apply op operand (Safe.unary op reads.safe) reads.safe point).trans
       (congrArg (Space.Operations.unaryValue op) (reads.apply reads.safe point))⟩
 
-/-- BINARY. A binary operation reads as its value at its operands' readings. -/
+/-- Apply the binary operation to the values of its operands in the same
+environment. -/
 @[trust_claim] theorem binary {left right result : Syntax.Type.Ty}
     (op : Syntax.Core.BinaryOp left right result)
     {first : Syntax.Core.Phrase context (.val left)}
@@ -94,8 +96,7 @@ variable {context : Syntax.Core.Ctx} {region : Region context}
         (Prod.ext (firstReads.apply firstReads.safe point)
           (secondReads.apply secondReads.safe point)))⟩
 
-/-- LEFT. A left injection reads as the sum's left injection of its child's
-reading. -/
+/-- Inject the value of the argument into the left summand. -/
 @[trust_claim] theorem inl {left right : Syntax.Type.Ty}
     {child : Syntax.Core.Phrase context (.val left)}
     {reading : Hom region.space (Space.Types.space left)}
@@ -106,8 +107,7 @@ reading. -/
     (Safe.inlOn_apply child (Safe.inl reads.safe) reads.safe point).trans
       (congrArg Sum.inl (reads.apply reads.safe point))⟩
 
-/-- RIGHT. A right injection reads as the sum's right injection of its child's
-reading. -/
+/-- Inject the value of the argument into the right summand. -/
 @[trust_claim] theorem inr {left right : Syntax.Type.Ty}
     {child : Syntax.Core.Phrase context (.val right)}
     {reading : Hom region.space (Space.Types.space right)}
@@ -118,9 +118,8 @@ reading. -/
     (Safe.inrOn_apply child (Safe.inr reads.safe) reads.safe point).trans
       (congrArg Sum.inr (reads.apply reads.safe point))⟩
 
-/-- CONDITIONAL. A conditional reads, at each point, as the reading of the
-branch its condition's reading selects there. Each branch reads on the part of
-the region that selects it. -/
+/-- Select a branch in each environment using the value of the condition. Each
+branch needs a reading only where it is selected. -/
 @[trust_claim] theorem ite {result : Syntax.Type.Ty}
     {condition : Syntax.Core.Phrase context (.val .bool)}
     {first second : Syntax.Core.Phrase context (.val result)}
@@ -151,8 +150,7 @@ the region that selects it. -/
   exact ⟨Safe.iteOn conditionSafe firstSafe secondSafe, fun point =>
     Safe.iteOn_apply condition first second _ conditionSafe firstSafe secondSafe point⟩
 
-/-- VALUE CASES. A value case split reads, at each point, as the reading of the
-branch its scrutinee's reading selects there. -/
+/-- Read the branch selected by the scrutinee at each point of the region. -/
 @[trust_claim] theorem valueSumCases {left right result : Syntax.Type.Ty}
     {scrutinee : Syntax.Core.Phrase context (.val (.sum left right))}
     {first : Syntax.Core.Phrase (left :: context) (.val result)}
@@ -179,7 +177,7 @@ branch its scrutinee's reading selects there. -/
   exact ⟨Safe.valueSumCasesOn scrutineeSafe firstSafe secondSafe, fun point =>
     Safe.valueSumCasesOn_apply scrutinee first second _ scrutineeSafe firstSafe secondSafe point⟩
 
-/-- ATOM EQUALITY. A comparison of atoms compares their readings. -/
+/-- Compare the atoms denoted by the two expressions. -/
 @[trust_claim] theorem atomEq {left right : Syntax.Core.Phrase context (.val .atom)}
     {leftReading rightReading : Hom region.space (Space.Types.space .atom)}
     (leftReads : Reads left region leftReading) (rightReads : Reads right region rightReading) :
@@ -192,7 +190,7 @@ branch its scrutinee's reading selects there. -/
         (Prod.ext (leftReads.apply leftReads.safe point)
           (rightReads.apply rightReads.safe point)))⟩
 
-/-- INDEX ARITHMETIC. Arithmetic on indices combines their readings. -/
+/-- Compute with the indices denoted by the operands. -/
 @[trust_claim] theorem indexArith {n m : Nat} (op : Syntax.Core.IndexArith)
     {left : Syntax.Core.Phrase context (.val (.index [n]))}
     {right : Syntax.Core.Phrase context (.val (.index [m]))}
@@ -208,7 +206,7 @@ branch its scrutinee's reading selects there. -/
         (Prod.ext (leftReads.apply leftReads.safe point)
           (rightReads.apply rightReads.safe point)))⟩
 
-/-- REDUCTION. A reduction reduces its tensor's reading. -/
+/-- Apply the reduction to the tensor denoted by its argument. -/
 @[trust_claim] theorem reduce {shape : Syntax.Type.Shape} {element : Syntax.Type.Ty}
     (op : Syntax.Core.Reduction) (numeric : Syntax.Core.Numeric element)
     {child : Syntax.Core.Phrase context (.val (.tensor shape element))}
@@ -221,14 +219,14 @@ branch its scrutinee's reading selects there. -/
         point).trans
       (congrArg (Space.Operations.reduce shape op numeric) (reads.apply reads.safe point))⟩
 
-/-- NO ARGUMENTS. The empty argument tuple reads as the empty environment. -/
+/-- An empty tuple of arguments supplies the empty environment. -/
 @[trust_claim] theorem argsNil (region : Region context) :
     Reads (Syntax.Core.Phrase.argsNil (context := context)) region
       (Space.terminate region.space) :=
   ⟨Safe.argsNil, fun point => Safe.argsNilOn_apply Safe.argsNil point⟩
 
-/-- ARGUMENTS. An argument tuple reads as its first argument's reading paired
-with the rest's. -/
+/-- Pair the first argument's value with the environment supplied by the
+remaining arguments. -/
 @[trust_claim] theorem argsCons {ty : Syntax.Type.Ty} {types : List Syntax.Type.Ty}
     {first : Syntax.Core.Phrase context (.val ty)}
     {rest : Syntax.Core.Phrase context (.args types)}

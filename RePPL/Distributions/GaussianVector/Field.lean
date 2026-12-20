@@ -73,20 +73,14 @@ ch def fieldSplit (mean : List ℝ) (covariance : List (List ℝ)) ⊢ FailureTy
               | inl row => inl (inr (inr (inr row)))
               | inr rows => inr rows
 
-/-- Draws a correlated vector of continuous variables from a multivariate
-Gaussian distribution parameterized directly by its `mean` vector and
-`covariance` matrix (for example, correlated spatial locations, multi-trait
-priors, or joint Gaussian process values).
+/-- `gaussianField mean cov` samples a vector with the specified mean and
+covariance. For example, we can draw the values of a Gaussian process at a
+finite set of locations.
 
-Returns `Prob FieldTy`, factoring `covariance` into sequential regression rows
-via `Factor.factor` and sampling via `Network.networkDraw`.
-
-**Obligations.** Returns `inr sample` when `covariance` is symmetric positive
-definite and matches `mean.length`, and `inl failure` on shape or
-non-positive-definite inputs.
-
-**Surface spelling.**
-`let res ← RePPL.Distributions.GaussianVector.Field.gaussianField mean cov`. -/
+`Factor.factor` checks the dimensions, symmetry and positive definiteness of
+the covariance matrix. If it succeeds, `Network.networkDraw` samples from the
+resulting conditional distributions and we return `inr sample`. If it fails,
+we return `inl failure`. -/
 @[api distributions]
 ch def gaussianField (mean : List ℝ) (covariance : List (List ℝ)) ⊢ Prob FieldTy :=
   match fieldSplit with

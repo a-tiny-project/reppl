@@ -6,13 +6,16 @@ public import RePPL.Choir.Run.Manifest
 
 @[expose] public section
 
-/-! A run declaration's source record.
+/-! # Recording the source of a run
 
-The record states what a run declaration said and what its elaborated term
-names, before anything evaluates it. A candidate pairs it with the artifact it
-produced (`RePPLRun.Candidate`), and a verdict is computed from it
-(`RePPLRun.Verdict`). It lives with the manifest, so a consumer that reads
-sources reaches neither the library that evaluates them nor Church. -/
+Before evaluating a `#run` command, we save its elaborated term and the
+declarations it refers to. For example, a sampler extracted from an answer
+still refers to the proof in that answer at this point.
+
+`RePPLRun.Candidate` pairs this record with the program it produces.
+`RePPLRun.Verdict` uses the original term to check the program. Keeping the
+record in `RePPL` lets clients inspect it without importing the evaluator or
+the native runtime. -/
 
 set_option autoImplicit false
 

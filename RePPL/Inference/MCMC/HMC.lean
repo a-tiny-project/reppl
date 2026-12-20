@@ -274,9 +274,11 @@ def Code.hmcInlined (momentum : context ⊢ Prob ty)
     return decisionValue
 
 open Meaning.Rewrite Meaning.Rewrite.Spine in
-/-- The involutive body at the drawn momentum and the trajectory rewrites to
-the inlined step on regions. Only the trajectory's safety is asked, so no
-carriers are asked of the context. -/
+/-- At the sampled momentum, rewrite the involution as an inlined step on the
+specified regions. We evaluate the forward flux at the initial position and
+momentum and the reverse flux at the end of the trajectory. The decision
+agrees with `decisionValue` by reflexivity. We need safety of the trajectory
+alone, so we need no carrier evidence for the surrounding context. -/
 @[trust_claim] theorem Code.involutiveHMC_lawRefines (momentum : context ⊢ Prob ty)
     (targetCode momentumCode : (context, ty) ⊢ Prob ℝ≥0) (trajectory : (context, ty, ty) ⊢ ty × ty)
     (trajectorySafe : ∀ region, Meaning.Safe trajectory region) :
@@ -288,7 +290,6 @@ carriers are asked of the context. -/
   refine bind_congr_lawRefines _
     (LawRefines.trans (ret_interchange_lawRefines _ _ _ trajectorySafe)
       (bind_congr_lawRefines _ ?_))
-  -- The forward flux, read at `(x, p)` beneath the trajectory's end.
   refine LawRefines.trans
     (bind_source_lawRefines _
       (LawRefines.trans
@@ -304,9 +305,6 @@ carriers are asked of the context. -/
                 (by read_through)))
             (bind_congr_lawRefines _ (nnrealMul_comm_lawRefines _ _))))))
     (bind_congr_lawRefines _ ?_)
-  -- The image's position and momentum, inlined, then the reverse flux read at
-  -- the image.
-  -- The decision tail is checked against `decisionValue` once, by `rfl`.
   refine LawRefines.trans (ret_bind_lawRefines (project_lawRefines _) _)
     (LawRefines.trans (ret_bind_lawRefines (project_lawRefines _) _)
       (LawRefines.trans (bind_source_lawRefines _ ?_)
@@ -797,11 +795,13 @@ theorem hmcCode_safeAt {momentum : context ⊢ Prob ty} {targetCode momentumCode
   unfold hmcCode moveCode jointCode readAt decisionValue
   safe
 
-/-- THE HMC RULE AT THE LAW. Density codes for the target and the momentum
-against one reference, and a trajectory that is reversible against the
-reference's square (`ReversibleAt`), answer invariance with `hmcCode`: draw a
-momentum, run the trajectory, and accept with the Metropolis test on the
-joint density. It holds at any context, grade, position type and encoding. -/
+/-- `hmcCode` samples momentum, follows a trajectory and applies the
+Metropolis test to the joint density. To prove invariance we need densities
+for the target and momentum with respect to a common reference and a proof of
+`ReversibleAt` for the trajectory with respect to the product of that
+reference with itself.
+
+The rule allows any context, grade, position type and encoding. -/
 @[macro_inline, trust_claim] def hmcAt {encode : Hom X (Ch.Meaning.Space.Types.environment context)}
     {grade : Grade} {target : Code context grade ty}
     {reference : X.Carrier → Probability.QuasiBorel.SFinite.Law (space ty)} (momentum : context ⊢ Prob ty)

@@ -31,6 +31,7 @@ pub fn build(b: *std.Build) void {
     settings.@"with-broker" = false;
     const hosted = b.dependency("church", settings);
     const church_module = church.module("church");
+    if (optimize == .safe and target.result.os.tag == .macos) church_module.strip = true;
     const church_library = b.addLibrary(.{
         .linkage = .static,
         .name = "reppl_church",
@@ -38,7 +39,12 @@ pub fn build(b: *std.Build) void {
     });
     church_library.bundle_compiler_rt = true;
     if (target.result.os.tag == .linux and optimize == .debug) church_library.bundle_ubsan_rt = true;
-    church_library.step.max_rss = @import("church").options.compile_rss;
+    const compile_rss = @import("church").options.compile_rss;
+    church_library.step.max_rss = if (optimize == .safe) switch (target.result.os.tag) {
+        .macos => 7 << 30,
+        .linux => 14 << 30,
+        else => compile_rss,
+    } else compile_rss;
     const church_step = b.step("church-lib", "Build the native church dialect archive");
     if (target.result.os.tag == .macos) {
         const weak_tool = b.addExecutable(.{

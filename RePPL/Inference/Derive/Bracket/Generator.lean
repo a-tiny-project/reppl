@@ -1341,9 +1341,9 @@ partial def unpackUnrolls (goal : MVarId) : TacticM (List MVarId) := goal.withCo
           out := out ++ (← unpackUnrolls bg)
   return out
 
-/-- Whether a `let`-bound value expression is worth pinning as a rank equality
-(variables, projections, pairs, naturals, and `Nat` arithmetic — excluding real
-or opaque expressions that `omega` and `unpackUnrolls` cannot use). -/
+/-- Would an equality for this `let` binding help prove a rank bound? We keep
+variables, projections, pairs, natural numbers and natural number arithmetic.
+`omega` and `unpackUnrolls` cannot use real or opaque expressions here. -/
 partial def isPinWorthyLet (e : Expr) : Bool :=
   let e := e.consumeMData
   match e.getAppFn.constName? with

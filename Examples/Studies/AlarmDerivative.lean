@@ -9,19 +9,16 @@ public import RePPL.Ch.Surface.Notation
 
 @[expose] public section
 
-/-! The alarm with a real prior, and the derivative of its posterior.
+/-! How sensitive is the posterior probability of a fault to its prior
+probability `p`? Suppose an alarm rings with probability `h` given a fault and
+`f` otherwise. The probability that it rings is `m = (1 - p)·f + p·h`. For `0
+< p < 1` and `m > 0`, the probability of a fault given the alarm is `p·h / m`
+and its derivative with respect to `p` is `h·f / m²`.
 
-A fault has prior `p`, and an alarm rings with probability `hit` given a fault
-and `falseAlarm` otherwise. `posteriorModel` is the law of the fault given the
-alarm, and `faultProbability` returns its indicator, whose mean is the
-posterior probability of a fault. The request asks for that mean and its
-derivative in `p` at every prior strictly between zero and one.
-
-AlarmDerivative/Derivative.lean states the posterior probability `p·h / m` and its
-derivative `h·f / m²`, where `m = (1 - p)·f + p·h`.
-Tests/Examples/Studies/AlarmDerivative/Derivative closes by hand what `derive` leaves
-below, and shows the derived estimator's means are those two values.
--/
+`posteriorModel` samples the fault given the alarm. `faultProbability` returns
+its indicator. We ask for an estimator of the mean of this indicator and its
+derivative. The example below shows which premises remain after `derive`
+constructs the estimator. -/
 
 set_option autoImplicit false
 
@@ -88,13 +85,11 @@ hit falseAlarm : nonneg.RatIn
 -/
 #guard_msgs_reset (whitespace := lax) in
 set_option pp.deepTerms.threshold 2 in
-/-- The derivative request. `derive` folds the program through the phantom rule
-at the fault's draw, the score and bind rules, and normalize's route, and
-leaves side conditions none of which is a derivative: each bind's laws as
-finitely many point masses, the draw's boundary inside the unit interval,
-normalize's mass away from its clamps, and lines through the interval staying
-in it. A general rule discharging these conditions through `normalize` would
-allow this to become `request derivative … := derive`. -/
+/-- `derive` uses the phantom rule for the draw of the fault and the rules for
+scoring, binding and normalization. The remaining goals concern the finite
+support of the laws at each bind, the position of the threshold in the unit
+interval, the bounds on the normalizing constant and the existence of a
+neighborhood in each direction inside the interval. -/
 noncomputable example (hit falseAlarm : RatIn .nonneg) :
     DirectionalAnswer .real interior (faultProbability hit falseAlarm) := by
   derive

@@ -24,50 +24,44 @@ meta import RePPL.Meta.CoreSpecialization
 
 set_option compiler.relaxedMetaCheck true
 
-/-! Run a delivered program while its certificate is still being checked.
+/-! # Running an inference algorithm while Lean checks its proof
 
-A request answered by `derive` or `apply_rule` holds two things: the exhibit, the
-Church program the answer delivers, and the certificate, the proof that the
-program answers the request. We want the program's artifact as soon as it
-exists, and we want no result to count until the certificate has checked.
-`#run name := term` gives both. It prepares `term`'s candidate within moments
-of its elaboration (`RePPLRun.Candidate`), reports it *provisional*, and
-later reports it *confirmed*, *invalidated* or *unconfirmed* when the checks
-resolve (`RePPLRun.Verdict`).
+An answer to an inference problem contains a program (the *exhibit*) and a
+proof that the program meets the specification (the *certificate*). We can
+often start evaluating the program while Lean is still checking the proof.
 
-Lean already checks each declaration in the kernel on a task beside
-elaboration, so the checks are not what delays a run. The delay comes from the
-compiler: its environment extensions are read in the `sync` mode, which waits
-for every kernel check earlier in the file. A candidate keeps the compiler off
-the file's environment, so nothing it does waits.
+`import RePPLRun` provides the command `#run name := term`. For example, after
+importing `Examples.WeightedCoin`, try
 
-What a run does with its candidate depends on what the file imports. Ordinary
-Lake over this library writes the module and reports its size: it executes
-nothing and needs no native code. A module that executes programs registers
-an `Executor` from its `initialize` (`registerExecutor`), and the run hands it
-the candidate. The
-church package's executor compiles the written bytes and calls them from a
-fixed seed (`Church.Run`). Either way the verdict follows from the same
-candidate, through one elaborator.
+```lean
+#run coin := Examples.WeightedCoin.sampler.exhibit
+```
 
-The verdict is computed only in a clean lane, by a task that waits for every
-kernel check before `#run`. A notebook's reactive lane builds candidates and
-never reaches this elaborator: it refuses there.
+The command prepares a program for execution and reports its size in bytes. We
+call this program and the record of how we obtained it a *candidate*. If we
+also import `Church.Run` from the Church runtime, its executor compiles the
+candidate and draws samples from a fixed seed.
 
-`set_option church.run.timing true` adds each phase's wall-clock time to the
-messages, counted from the last `#run_clock` when there is one.
-`church.run.budget` sets the attempts a guarded loop may take, which the
-lowering writes into the module, so a changed budget is a new artifact.
+The first report is *provisional*. Once Lean has checked the preceding
+declarations, `RePPLRun.Verdict` checks the assumptions of the source term and
+asks the kernel to compare it with the packed program we prepared for the
+compiler. It reports *confirmed* if the checks succeed, *invalidated* if one
+fails, and *unconfirmed* if the comparison cannot finish. The verdict covers
+the input to the compiler. Verifying native execution or bounding Monte Carlo
+error requires a separate argument.
 
-This library, `RePPLRun`, holds what evaluates: a candidate is prepared by
-compiling and evaluating its program, which is unsafe Lean, so it stays out of
-the `RePPL` package that the trust audit keeps free of unsafe declarations.
-It imports `RePPL`, never the reverse, and nothing native. `RePPLRun.Axioms`
-pins the set of unsafe declarations it owns: the audit's expected error names
-them, so that set cannot grow unseen. The pin is not a passing audit of the
-axioms this library reaches, which the audit stops before reading. Nothing it
-evaluates is trusted: a verdict compares the evaluated program with its source
-in the kernel. -/
+Lean checks declarations asynchronously, but compiling in the current
+environment would wait for those checks. `RePPLRun.Candidate` instead
+evaluates the program in a temporary environment built from the file's
+imports. This step uses unsafe Lean, so we keep it in a separate library. The
+proofs in `RePPL` can be checked without importing the evaluator. A notebook
+process that accepts unchecked declarations can prepare candidates. Only a
+process with a checked environment can issue verdicts.
+
+Use `set_option church.run.timing true` to time each phase. `#run_clock` also
+measures elapsed time from an earlier point in the file. `church.run.budget`
+bounds the number of attempts in a guarded loop and is part of the compiled
+program. -/
 
 set_option autoImplicit false
 
@@ -75,26 +69,26 @@ open Lean Elab Command Meta
 
 namespace RePPLRun
 
-/-- Start the clock that later `#run` timings count from, for a harness that
-wants the elaboration before a run in its figures. -/
+/-- Start the clock for subsequent `#run` commands. Place `#run_clock` before
+a definition to include the time Lean spends elaborating it. -/
 elab "#run_clock" : command => do State.runClock.set (some (← IO.monoNanosNow))
 
-/-- Milliseconds with one decimal, from nanoseconds. -/
+/-- Format a duration in nanoseconds as milliseconds with one decimal place.
+-/
 def ms (nanos : Nat) : String :=
   let tenths := (nanos + 50000) / 100000
   s!"{tenths / 10}.{tenths % 10} ms"
 
-/-- Register `executor`, named `name`, for every `#run` in a process that
-imports the registering module. Call it from that module's `initialize`, which
-runs when a file imports it, so the executor is the imports' and is never
-evaluated by name. -/
+/-- Register `executor` under `name` for this process. Call this from the
+executor module's `initialize` so that importing the module installs the
+executor. A run uses the registered value directly. -/
 def registerExecutor (name : Name) (executor : State.Executor) : IO Unit :=
   State.executorRegistry.modify (·.push (name, executor))
 
-/-- The executors this process's imports registered, in registration order. -/
+/-- Executors installed by the process's imports, in registration order. -/
 def executors : IO (Array (Name × State.Executor)) := State.executorRegistry.get
 
-/-- The provisional message's timing lines for a candidate's own phases. -/
+/-- Time spent in each phase of preparing the candidate. -/
 def Candidate.timing (candidate : Candidate) : Array String :=
   let phases := candidate.phases
   #[s!"elaboration {ms (phases.elaborated - phases.start)}",
@@ -103,8 +97,9 @@ def Candidate.timing (candidate : Candidate) : Array String :=
     s!"lowering and writing {ms (phases.written - phases.evaluated)} \
       ({candidate.written.bytes.size} bytes)"]
 
-/-- Report `candidate` provisional, executed by the environment's executor if
-it has one, then report its verdict once every earlier check resolves. -/
+/-- Report the size of the written program or the result of running it with
+the registered executor. At most one executor may be registered. Schedule the
+verdict to run when Lean finishes checking the preceding declarations. -/
 def report (candidate : Candidate) (clock : Nat) : CommandElabM Unit := do
   let label := candidate.source.label
   let timing := RePPLRun.Candidate.church.run.timing.get (← getOptions)
@@ -140,9 +135,8 @@ def report (candidate : Candidate) (clock : Nat) : CommandElabM Unit := do
     let task ← BaseIO.mapTask confirm (← getEnv).checked
     Core.logSnapshotTask { stx? := none, reportingRange := .skip, task, cancelTk? := none }
 
-/-- `#run name := term` prepares the program `term` denotes before its
-certificate is checked, and reports the run provisional, then confirmed,
-invalidated, or unconfirmed. `term` is a program in any context, `Γ ⊢ Prob τ`. -/
+/-- `#run name := term` prepares a program of type `Γ ⊢ Prob τ`. It reports a
+provisional result immediately and a verdict once the kernel checks finish. -/
 @[command_elab RePPL.Choir.Run.Syntax.runCommand] meta def elabRun : CommandElab := fun stx => do
   unless (← Candidate.lane) == .clean do
     throwError "`#run` reports verdicts only in a clean lane; a reactive lane \

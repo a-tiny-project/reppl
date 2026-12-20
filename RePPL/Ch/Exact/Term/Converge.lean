@@ -293,8 +293,10 @@ theorem _root_.RePPL.Ch.Exact.Term.Expression.shrinks_mul {left right : Exact.Te
     (leftSized bits first firstFound
       (by grind)) (rightSized bits second secondFound (by grind)) (by grind) (by grind) grid
 
-/-- A divisor's inverse enclosures exist from some precision on, are of bounded
-size, and become narrower than any positive rational. -/
+/-- For a nonzero divisor, sufficiently precise enclosures stay away from
+zero. Their reciprocals then have bounded size and width tending to zero. In
+particular, once the original width is less than half the gap from zero, the
+reciprocal width times `(gap / 2)²` is at most the original width. -/
 private theorem _root_.RePPL.Ch.Exact.Term.Expression.inverse_shrinks
     {divisor : Exact.Term.Expression} (shrinks : Exact.Term.Expression.Shrinks divisor)
     (nonzero : divisor.denote ≠ Dedekind.zero) :
@@ -311,8 +313,6 @@ private theorem _root_.RePPL.Ch.Exact.Term.Expression.inverse_shrinks
   have half : 0 < gap / 2 :=
     Exact.Term.Expression.div_positive gapPositive Exact.Term.Expression.two_positive
   have floor : 0 < gap / 2 * (gap / 2) := Rat.mul_pos half half
-  -- From any enclosure narrower than half the gap, the inverse exists and its
-  -- width times `(gap / 2)^2` is at most the enclosure's width.
   have inverts : ∀ bits enclosure,
       Exact.Term.Expression.encloseAt bits divisor = some enclosure →
         enclosure.width < gap / 2 →
@@ -352,7 +352,6 @@ private theorem _root_.RePPL.Ch.Exact.Term.Expression.inverse_shrinks
             grind
         have scaled := Rat.mul_le_mul_of_nonneg_left bounded widthNonnegative
         grind
-  -- A reference inverse bounds the size of every narrower one.
   obtain ⟨start, holds⟩ := shrinks (gap / 2) half
   obtain ⟨reference, referenceFound, referenceNarrow⟩ := holds start (Nat.le_refl _)
   obtain ⟨referenceInverse, referenceComputed, _⟩ :=

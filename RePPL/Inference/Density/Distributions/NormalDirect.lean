@@ -33,7 +33,6 @@ open Probability.Measure Probability.Measure.Real
 open RePPL.Distributions.Normal RePPL.Distributions.Normal.Direct
 open RePPL.Distributions.Normal.Polar.Proposal (parameterType parameterOrder)
 
--- Calls obtain the canonical source's safety beside its density rules.
 attribute [church] Law.gaussianDirect_safe
 
 variable {α : Type} {source : Space α} {context : Ctx} {environment : FirstOrderContext context}

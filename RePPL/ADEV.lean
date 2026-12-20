@@ -26,12 +26,16 @@ public import RePPL.Inference.ADEV.Rules.MassAnswer
 public import RePPL.Inference.ADEV.Summary
 public import RePPL.Inference.ADEV.Summary.At
 
-/-! # RePPL.ADEV
+/-! # Differentiating expectations
 
-Automatic differentiation of expectations (ADEV) library: derive unbiased
-gradient estimators for stochastic objectives such as the ELBO using
-reparameterization, score-function (REINFORCE), and reverse-mode
-differentiation rules verified against the exact directional derivative of
-model expectations. -/
+When the distribution of a random variable depends on a parameter, we may want
+to differentiate the expected value of a function of that variable. For
+example, in variational inference we optimize an expectation, the evidence
+lower bound, with respect to the parameters of a proposal.
+
+Automatic differentiation of expectations (ADEV) constructs a gradient
+estimator and proves that its expectation gives the requested directional
+derivative under the rule's hypotheses. The rules include reparameterization,
+score-function estimators (REINFORCE) and reverse-mode differentiation. -/
 
 @[expose] public section

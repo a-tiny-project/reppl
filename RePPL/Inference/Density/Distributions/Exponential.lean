@@ -46,7 +46,6 @@ open RePPL.Inference.Core.Request RePPL.Inference.Exact.Plan RePPL.Inference.Exa
 open Probability.Measure Probability.Measure.Real Probability.Real
 open Probability.Real.Construction.Dedekind
 
--- Calls obtain the canonical source's safety beside its density rules.
 attribute [church] RePPL.Distributions.Exponential.Law.exponential_safe
 
 variable {α : Type} {source : Space α} {context : Ctx} {environment : FirstOrderContext context}

@@ -38,7 +38,6 @@ open RePPL.Ch RePPL.Ch.Syntax.Binding RePPL.Ch.Syntax.Core RePPL.Ch.Syntax.Type 
 open Probability Probability.QuasiBorel
 open Probability.Measure (Set)
 
--- Imported semantic-list equations need the carrier visible.
 attribute [local implicit_reducible] Probability.QuasiBorel.Space.list
 
 /-- Closes safety goals whose leaves are the hypotheses or `True`. -/
@@ -238,7 +237,6 @@ private theorem urnStep_code :
         Laws.swap :=
   rfl
 
--- The source equation is the only expansion needed at the semantic boundary.
 attribute [local irreducible] urnStep
 
 /-- The one runtime extension chooses from the preceding slots and writes

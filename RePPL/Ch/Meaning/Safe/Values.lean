@@ -5,7 +5,6 @@ public import RePPL.Ch.Meaning.FirstOrder.MemoCache
 public import RePPL.Ch.Meaning.FirstOrder.MemoProduct
 public import RePPL.Ch.Meaning.Safe.List
 public import RePPL.Ch.Meaning.Safe.Meaning
--- seal owner: proves the sealed meaning's laws from its body.
 import all RePPL.Ch.Meaning.Safe.Core
 import all RePPL.Ch.Meaning.Safe.Meaning
 meta import Trust.Claim

@@ -27,8 +27,8 @@ open RePPL.Inference.Marginal.Frame.HeadCell (entry_head)
 
 variable {Γ Δ L : Ctx} {T : Ty}
 
-/-- UNREAD. A frame is the same with one more cell at its head that its reads
-do not read. -/
+/-- Adding a cell at the head preserves the frame when none of its reads use
+the new cell. -/
 theorem same_of_unread (cell : Cell Δ L T) {rest : Cells Δ L} {reads : Reads Δ L Γ}
     (placeSafe : Safe cell.place Measure.Set.univ)
     (statisticSafe : Safe cell.statistic Measure.Set.univ) :

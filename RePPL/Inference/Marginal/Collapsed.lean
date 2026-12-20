@@ -74,16 +74,11 @@ namespace Collapsed
 
 variable {M : Code Γ g A}
 
-/-- Packages a closed frame marginalization derivation `J` starting from the
-identity entry frame `Frame.same Γ`, together with a `Plain` presentation
-equality `plain`, into a completed `Collapsed M` answer.
-
-Takes `derivation : J .refl .refl (Frame.same Γ) M raw rawAfter` and a `Plain`
-bridge to the cleaned `Collapse` exhibit, discharging `M`'s safety and
-`Collapse.Realizes` via `J.collapse`.
-
-Underlying constructor emitted by the `marginalize` tactic. Surface users run
-`marginalize` rather than assembling `J` derivations and `Collapsed.mk` by hand. -/
+/-- Construct a `Collapsed M` answer from a marginalization derivation
+starting at the identity frame `Frame.same Γ`. `J.collapse` proves that `M` is
+safe and that the residual program and readback recover its law. The `Plain`
+equality relates the raw result of the derivation to the exhibit that
+`marginalize` returns. -/
 @[api marginalization, reducible, macro_inline] def mk (grade : Grade) (result : Ty) (residual : Code Γ grade result)
     (after : Frame (result :: Γ) (A :: Γ)) (readback : Code (result :: Γ) .prob A)
     {rawResult : Ty} {raw : Code Γ grade rawResult} {rawAfter : Frame (rawResult :: Γ) (A :: Γ)}
@@ -103,15 +98,9 @@ to obtain a sampler. -/
 @[api marginalization, reducible, macro_inline] def identity (safe : Safe M Measure.Set.univ) : Collapsed M :=
   mk g A M (Frame.same (A :: Γ)) (.ret (.var .head)) (J.identity M safe) (Plain.refl _)
 
-/-- Transports a `Collapsed presentation` answer back to `M` along a syntactic
-presentation equality `plain : Plain M presentation`, keeping the collapsed
-exhibit unchanged.
-
-Requires `plain` establishing definitional equivalence between `M` and its
-plain presentation, and a completed `Collapsed presentation` answer.
-
-Emitted internally by `marginalize` after normalizing surface λCh syntax into
-plain core code. Surface users invoke `marginalize` directly. -/
+/-- The tactic `marginalize` first expresses `M` in the core syntax. Use
+`plain : Plain M presentation` to turn the resulting `Collapsed presentation`
+into a `Collapsed M` answer with the same exhibit. -/
 @[api marginalization, reducible, macro_inline] def presented {presentation : Code Γ g A}
     (plain : Plain M presentation) (collapsed : Collapsed presentation) : Collapsed M where
   exhibit := collapsed.exhibit

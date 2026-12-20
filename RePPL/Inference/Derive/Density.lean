@@ -639,7 +639,11 @@ keyed by no head, and is taken when the reference's program is the source's
 and no certificate registered at its head applies. -/
 def sameCertificate : Name := `RePPL.Inference.Density.Densities.Retained.sameDerivative
 
-/-- One step at a density certificate's goal. -/
+/-- Take one step toward proving a density certificate. Convert the reference
+to a call only when doing so makes a certificate at the head of the source
+apply. If we still need to rewrite or unfold the source, keep the reference as
+written. For example, the conditioning rule names the prior through the source
+program. -/
 def deriveDerivative (goal : MVarId) (automatic : Bool)
     (jacobianStep : Expr → TacticM Bool := fun _ => return false) : TacticM Bool := goal.withContext do
   let target ← instantiateMVars (← goal.getType)
@@ -668,11 +672,6 @@ def deriveDerivative (goal : MVarId) (automatic : Bool)
       if let some rest ← retypeGoal goal ``Density.Request.derivativeRetyped view.equation then
         replaceMainGoal [rest]
         return true
-  -- The reference is made a call only when a certificate at the source's head
-  -- then meets the goal. A source that still has to be rewritten, unfolded or
-  -- moved keeps the reference as written, so a certificate that names the
-  -- reference through the source, as the conditioning rule names the prior,
-  -- still matches it.
   let certified ← match head with
     | some head => pure !(← Density.Registry.consultFor .certificate head).isEmpty
     | none => pure false

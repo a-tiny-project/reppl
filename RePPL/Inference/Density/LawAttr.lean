@@ -18,8 +18,6 @@ namespace RePPL.Inference.Density.LawAttr
 `churchSimp` and the residual equation step of `derive`. -/
 register_simp_attr church_law
 
--- `register_simp_attr` registers the attribute at the meta phase, so its
--- registrations are recorded there too.
 meta initialize RePPL.Ch.Registry.Provenance.recordAttribute `church_law
 
 end RePPL.Inference.Density.LawAttr

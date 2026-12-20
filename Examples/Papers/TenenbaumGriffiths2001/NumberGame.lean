@@ -4,25 +4,24 @@ public import Examples.Domains.Cognition.Concepts
 
 meta import RePPL.Inference.Core.Tactic.Options
 
-/-! # Generalization, similarity, and Bayesian inference
+/-! # Generalization in the number game
 
-Joshua B. Tenenbaum and Thomas L. Griffiths, “Generalization, similarity, and Bayesian
-inference,” *Behavioral and Brain Sciences 24* (2001), 629–640 in the author copy, DOI
-10.1017/S0140525X01000061. This file implements Figure 5's explicitly named 33 mathematical
-hypothesis families, a uniform prior on those hypotheses, and strong-sampling evidence 60.
-`forward` draws from the prior and tests query membership; it is not the conditioned Figure 5
-result.
+In [Generalization, similarity, and Bayesian
+inference](https://doi.org/10.1017/S0140525X01000061), *Behavioral and Brain
+Sciences* 24 (2001), 629–640 in the author copy, Joshua B. Tenenbaum and
+Thomas L. Griffiths ask how observing 60 changes our predictions about other
+numbers.
 
-The extension lists are **reconstructed input** from the caption over integers 1..100. Powers
-include exponent 0; repeated two-digit values are 11..99; the stated “less than 100” extension
-excludes 100. Starting powers at exponent 1 would not affect conditioning on 60, which belongs
-to none of those power families. Hypothesis identities and prior mass remain distinct even when
-extensions coincide.
+We reconstruct the 33 mathematical hypotheses from the caption of Figure 5
+over the integers from 1 to 100. Each hypothesis has the same prior mass, even
+when two extensions coincide. Powers include exponent zero. Repeated two-digit
+numbers run from 11 to 99, and “less than 100” excludes 100. Starting powers
+at exponent one would leave conditioning on 60 unchanged, since none of these
+power families contains 60.
 
-`SOURCES.json` records the public author copy, hash and rights. The paper's original figures are
-not redistributed. Normalized conditional inference is requested only through existing general
-rules. Results those rules cannot supply remain unreproduced. No handwritten posterior sum
-or model-specific certificate is provided. -/
+`forward` draws a hypothesis from the prior and tests whether it contains the
+query. To obtain the prediction in Figure 5 we would also have to condition on
+60 under strong sampling and normalize. -/
 
 set_option reppl.derive.production true
 
@@ -134,13 +133,11 @@ ch def less100 ⊢ Hypothesis :=
 ch def hypotheses ⊢ List Hypothesis :=
   [even, odd, prime, square, cube, multiple3, multiple4, multiple5, multiple6, multiple7, multiple8, multiple9, multiple10, power2, power3, power4, power5, power6, power7, power8, power9, power10, ending1, ending2, ending3, ending4, ending5, ending6, ending7, ending8, ending9, repeated, less100]
 
--- ANCHOR: number-game
 ch def model (query : ℕ) ⊢ Measure 𝔹 :=
   Examples.Domains.Cognition.Concepts.model hypotheses [60] true query
 
 ch def forward (query : ℕ) ⊢ Prob 𝔹 := do
   let hypothesis ← draw hypotheses
   return contains hypothesis.2.2 query
--- ANCHOR_END: number-game
 
 end Examples.Papers.TenenbaumGriffiths2001.NumberGame

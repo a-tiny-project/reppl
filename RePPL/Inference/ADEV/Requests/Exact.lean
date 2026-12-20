@@ -28,18 +28,16 @@ open Probability.Real.Construction.Dedekind Probability.Analysis.Real
 open RePPL.Inference.ADEV.Requests.Directional (Euclidean encodeParameter encodeParameter_measurable)
 open RePPL.Inference.Exact.Plan (familyView law_view_of law_target_reading_apply)
 
-/-- Request specification for exact deterministic derivatives of a
-one-parameter real expectation family `θ ↦ ∫ integrand d(kernel θ)` over a
-validity domain `valid : ℝ → Prop`, delivered as a pure λCh function `ℝ → ℝ`.
+/-- Ask for a pure λCh function `ℝ → ℝ` that computes the derivative of `θ ↦ ∫
+integrand d(kernel θ)` at every valid parameter.
 
-Satisfaction requires a total expectation extension matching the kernel's
-integral at every valid point, an open neighborhood `IsNeighborhood valid point`
-inside `valid` around each valid point (so isolated points are rejected), and
-exact epsilon-delta differentiability matching the delivered function.
+The proof supplies a total function agreeing with the expectation on the valid
+domain. Each valid point must have an open neighborhood inside that domain,
+and the derivative there must agree with the returned function in the
+epsilon-delta sense. In particular, an isolated valid point does not suffice.
 
-Underlying specification of `DerivativeFamilyAnswer`. Surface users request
-exact expectation derivatives via `DerivativeFamilyAnswer` or stochastic
-directional derivatives via `DirectionalAnswer`. -/
+Use `DerivativeFamilyAnswer` for this exact derivative and `DirectionalAnswer`
+for a stochastic estimate of a directional derivative. -/
 @[api requests, implicit_reducible] def derivativeFamilyRequest {ty : Ty} (result : FirstOrder ty)
     (valid : selection.Carrier → Prop) (integrand : ty.denote base → ENNReal) :
     Core.Request (Kernel (Euclidean.real.validSpace fun point => valid point.val) result.space) :=

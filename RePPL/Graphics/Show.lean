@@ -30,23 +30,14 @@ set_option autoImplicit false
 
 namespace RePPL.Graphics
 
-/-- Run an expression and display its plot, interactive figure family, table, or
-structured value directly under the current notebook cell (or as text in a
-terminal), letting you inspect simulation results, diagnostics, and posterior
-summaries live alongside your model.
+/-- Display the value of an expression in a notebook. For example, `#show
+posterior` displays a plot, a figure, a family of figures or any other value
+with a `View` instance. We can also give `#show` an `IO` action and display
+its result.
 
-Accepts a `Grammar.Family`, `Grammar.Figure`, `Grammar.Plot`, any type with a
-`View` instance, or an `IO` action returning one.
-
-**Obligations.** The expression must elaborate at a viewable type (checked as
-`Grammar.Family` first, then `IO Grammar.Family`, then `Viewing` via `View`,
-then `IO` of a `View` type). When `reppl.show.write` is `true`, the view must
-encode without rendering errors and writes `NAME.view.json` plus any figure SVG
-files beside the document.
-
-**Surface spelling.** `#show expr` or `#show (name := "evidence") (do …)`,
-where the optional `name` sets the output file stem (defaulting to the shown
-identifier or `show-<line>`). -/
+With `reppl.show.write` enabled, `#show (name := "posterior") expr` writes
+`posterior.view.json` and an SVG for each figure. Without an explicit name we
+use the identifier being displayed or `show-<line>`. -/
 @[api commands]
 syntax (name := showView) "#show " (atomic("(" &"name") " := " str ") ")? term : command
 

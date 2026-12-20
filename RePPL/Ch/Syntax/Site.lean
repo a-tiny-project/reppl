@@ -2,25 +2,24 @@ module
 
 @[expose] public section
 
-/-! # Sites: positions in a written program
+/-! # Positions in a written program
 
-A site is a position in a program as written: the path from the declaration's
-program of argument indices of `Code`, `Val` and `Phrase` applications, implicit
-arguments included and metadata transparent. `Surface.Sites` resolves a written
-name to sites by this count, and a derivation carries a site as data and extends
-it by the positions below as it descends.
+Where did a random choice occur? We identify a *site* by the path from the
+declaration's program to the corresponding subterm. Each step gives the index
+of an argument of `Code`, `Val` or `Phrase`, counting implicit arguments and
+skipping metadata. `Surface.Sites` resolves names to paths. A derivation
+extends the path as it descends through the program.
 
-A site is not a function of a `Phrase`. A call (`Phrase.call`) is a definition,
-the callee substituted at its arguments, and `p.call Assignment.id` is `p`, so no
-function on phrases can see a call as a node. A site belongs to the written term
-and a call's boundary to the derivation that enters it. An entered callee's
-sites extend the call's own position, the first of the `bind` that binds its
-result, so they lie apart from the statements after the call. A binder inside a
-call's written arguments would share that prefix; value arguments carry none.
+We need the written term because `Phrase.call` substitutes the arguments into
+the callee. In particular, `p.call Assignment.id` is definitionally equal to
+`p`. A function of the resulting phrase alone cannot recover the call.
 
-Each `Code` abbreviation takes its `Phrase` constructor's implicit arguments in
-the same order, so a child sits at the same index under either spelling;
-`Tests.Ch.Surface.Sites` checks that against the constructors' types. -/
+When a derivation enters a callee it extends the position of the call, the
+first argument of the `bind` that binds the result. This keeps sites in the
+callee distinct from sites following the call. A binder in an argument would
+share this prefix, but value arguments have no binders. Each `Code`
+abbreviation has the same implicit argument order as the corresponding
+`Phrase` constructor, so either spelling gives the same path. -/
 
 set_option autoImplicit false
 

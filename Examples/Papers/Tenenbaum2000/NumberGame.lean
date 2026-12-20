@@ -7,22 +7,22 @@ meta import RePPL.Inference.Core.Tactic.Options
 
 /-! # Rules and similarity in concept learning
 
-Joshua B. Tenenbaum, “Rules and similarity in concept learning,” *Advances in Neural Information
-Processing Systems 12* (2000), 59–65. This file implements the stated generative family on
-integers 1..100: a Bernoulli mixture selects a mathematical rule or an interval, mathematical
-hypotheses have uniform group weight, and all 5,050 inclusive intervals receive Erlang length
-weights. Strong sampling scores each positive example by inverse extension size; the weak
-variant uses consistency alone.
+In Joshua B. Tenenbaum's “Rules and similarity in concept learning,” *Advances
+in Neural Information Processing Systems* 12 (2000), 59–65, a concept is a
+subset of the integers from 1 to 100. A Bernoulli draw chooses between a
+mathematical rule and an interval. Rules are equally likely within their
+group. Each of the 5,050 inclusive intervals receives an Erlang weight based
+on its length. The published settings are `lambda = 0.5` and `scale = 10`.
 
-Mathematical candidates are an explicit runtime argument. The paper states 5,083 hypotheses but
-does not enumerate the corresponding 33 mathematical extensions. The thesis and BBS 2001 specify
-different versions, so neither is silently installed as this paper's original matrix. Published
-lambda = .5 and scale = 10 can be supplied without fitting. The `strong` argument switches Bayes
-versus SIM likelihoods; MIN and posterior averaging require supported existing inference routes.
+With strong sampling, each positive example in the extension contributes a
+factor equal to the reciprocal of the extension's size. With weak sampling we
+check membership alone. `strong` selects the Bayes or SIM likelihood.
 
-Source URLs, hashes and rights are in `SOURCES.json`. Downloaded PDFs stay outside the
-repository; no build fetches them. No human-rating matrix is redistributed. The results remain
-unreproduced: they require original inputs and support from the general inference routes. -/
+Why pass the mathematical rules as an argument? The paper gives a total of
+5,083 hypotheses, implying 33 mathematical rules, but leaves their extensions
+unspecified. The thesis and the later BBS article give different versions. The
+original matrix and human ratings needed for the posterior comparisons are
+external to this example. -/
 
 set_option reppl.derive.production true
 
@@ -55,7 +55,6 @@ ch def intervalWeights (scale : ℝ>0) ⊢ List ℝ≥0 :=
 ch def mathematicalPrior (hypotheses : List Hypothesis) ⊢ List Hypothesis :=
   hypotheses.map fun hypothesis => (1, hypothesis.2)
 
--- ANCHOR: number-game-model
 ch def model (mathematical : List Hypothesis) (examples : List ℕ)
     (mixture : 𝕀) (scale : ℝ>0) (strong : 𝔹) (query : ℕ) ⊢ Measure 𝔹 := do
   let mathematicalGroup ← Distributions.Prelude.Bernoulli.bernoulli mixture
@@ -74,6 +73,5 @@ ch def model (mathematical : List Hypothesis) (examples : List ℕ)
         else 0
       else 0) 1 examples)
     return if bounds.1 ≤ query then query ≤ bounds.2 else false
--- ANCHOR_END: number-game-model
 
 end Examples.Papers.Tenenbaum2000.NumberGame

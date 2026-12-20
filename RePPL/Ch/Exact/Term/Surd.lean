@@ -12,28 +12,23 @@ meta import RePPL.Meta.CoreSpecialization
 
 @[expose] public section
 
-/-! # Terms read in `ℚ(√d)`
+/-! # Exact computation in `ℚ(√d)`
 
-Some exact terms name numbers `a + b·√d` with rational `a`, `b` and a
-nonnegative rational radicand `d`. A `Surd d` is such a number, computed with
-exact rational arithmetic, so the kernel can decide equalities between them.
-PClean's one-letter string models are one use, at `d = 26`: `AddTypos` scores a
-typo by `26^(-1/2)` (`Tests/Defects/PCleanDummyBranch.lean`).
+For example, the one-letter string model in PClean assigns a typo a score of
+`26^(-1/2)`. We can compute with this score exactly by representing numbers as
+`a + b·√26` with rational `a` and `b`.
 
-`surd? d` reads a term in `ℚ(√d)`: rationals, the field operations, negation,
-and `√d`. A quotient reads only when its divisor has nonzero norm. Every other
-term does not read. `surd?_sound` states that a reading is the real the term
-names: wherever `surd? d` answers, `Expression.denote` is the reading's value.
-It reads raw syntax, so it holds of every expression, certified or not, and an
-exact term reads through its `expression`. A decision about readings is
-therefore a decision about the terms' meaning.
+More generally `Surd d` takes a nonnegative rational `d`. `surd? d` recognizes
+rational literals, `√d`, negation and the field operations. Division requires
+a divisor of nonzero norm. `surd?_sound` proves that whenever this procedure
+succeeds, the value of the result agrees with `Expression.denote`. We prove
+this for the expression itself, so we can use it whether or not the expression
+came with a certificate.
 
-The quotient case carries the theorem. The quotient of readings is the real
-quotient only when the divisor's real is nonzero. A nonzero norm gives that: a
-number times its conjugate is its norm. That needs only `√d · √d = d`, which
-holds for every `d ≥ 0`. It does not need `√d` irrational: at a perfect square two readings may
-name one real, and each is still that real.
--/
+Why check the norm? Multiplying the divisor by its conjugate gives its norm. A
+nonzero norm thus implies a nonzero real divisor. This argument uses only `√d
+· √d = d`. It works even when `d` is a perfect square and two representations
+can denote the same real number. -/
 
 set_option autoImplicit false
 

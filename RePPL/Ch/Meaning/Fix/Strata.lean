@@ -235,10 +235,10 @@ because whether the child names `again` is syntax. -/
         countedChild_opened_lift scope phrase secondCounted omitted]
       exact opens _ _ firstFamily secondFamily families firstPoint secondPoint same
 
-/-- COHERENCE for a body's counted reading: two derivations, on two invariants
-and two regions, agree wherever their points hold the same environment, at
-counted approximants that agree wherever their points hold the same invariant
-point. -/
+/-- Two derivations for the same body can use different regions and
+invariants. Their counted interpretations agree at points with the same
+environment, provided the counted approximations agree at points representing
+the same invariant state. -/
 @[trust_claim] theorem countedRead_coherent {state result : Syntax.Type.Ty}
     {context current : Syntax.Core.Ctx} {judgment : Syntax.Core.Judgment}
     (phrase : Syntax.Core.Phrase current judgment) :

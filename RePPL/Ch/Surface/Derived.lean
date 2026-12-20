@@ -32,9 +32,11 @@ namespace RePPL.Ch.Surface.Derived
 
 open Lean Elab Term Meta
 
-/-- Build the `FiniteKey` witness a reified type admits. The finite-key
-expansion draws each entry eagerly. The continuous core memoizer also admits
-`nat` and finite-shaped tensors of countable elements. -/
+/-- Construct a `FiniteKey` witness for a reified key type. For finite keys we
+can draw every table entry in advance. The memoizer in the continuous language
+also accepts countable keys such as naturals, finite tensors of countable
+elements and countable declared types. `keyEvidence?` supplies their evidence.
+-/
 partial def finiteKeyEvidence? (ty : Expr) : MetaM (Option Expr) := do
   match (← whnfR (← instantiateMVars ty)).getAppFnArgs with
   | (``Syntax.Type.Ty.unit, _) => return some (Core.const ``Memo.FiniteKey.unit)
@@ -49,8 +51,6 @@ partial def finiteKeyEvidence? (ty : Expr) : MetaM (Option Expr) := do
       let some left ← finiteKeyEvidence? left | return none
       let some right ← finiteKeyEvidence? right | return none
       return some (← mkAppM ``Memo.FiniteKey.sum #[left, right])
-  -- `FiniteKey` has no other former: a natural, a tensor and a declaration
-  -- are countable keys, which `mem` reads through `keyEvidence?`.
   | _ => return none
 
 /-- `loop m` retries the elaborated attempt `m` until it succeeds via
@@ -758,15 +758,19 @@ def elabDeclaredFoldCode (elabs : Core.Elaborators) (scope : Core.Scope) (stx : 
   let forced ← mkAppM ``Syntax.Core.Code.force #[term]
   return (forced, grade, read.results[declared.sort]!)
 
-/-- The fold `for pattern in ys do body` builds, followed by `rest`.
-`declarations` are the `let mut` statements that are its initial code, or none,
-when the initial code returns the state's current values. -/
+/-- Translate `for pattern in ys do body` to a fold and pass its final state
+to `rest`. The `let mut` declarations initialize the state. When there are no
+declarations we use the current values of the state variables.
+
+Each step binds the element and then unpacks the state. An element binder that
+reused a state variable's name would be shadowed by the state. We retain the
+slot of each existing state variable and allocate a fresh one for each
+declaration. The fold has probability grade if its body neither scores nor
+lifts. -/
 def elabLoop (elabs : Core.Elaborators) (scope : Core.Scope) (statement : Syntax)
     (declarations rest : List Syntax) (expected? : Option Expr) :
     TermElabM (Expr × Expr × Expr) := do
   let some (pattern, list, body) ← Core.forParts? statement | unreachable!
-  -- Each variable of the state keeps its slot: the slot its name reaches here,
-  -- or, for declarations that are the initial code, a fresh one per variable.
   let (names, slots, initial, initialGrade, stateTy) ← if declarations.isEmpty then do
       let candidates := scope.mutable.reverse.filter (!scope.frozen.contains ·)
       let names := Core.loopState candidates body
@@ -811,12 +815,9 @@ def elabLoop (elabs : Core.Elaborators) (scope : Core.Scope) (statement : Syntax
     throwErrorAt list "`for` runs over a runtime list, and this value has type \
       `{← Core.ppTy listTy}`. Over a tensor, map with `vmap`."
   let element ← instantiateMVars element
-  -- The step: the element over the state over this block's context.
   let grade ← mkFreshExprMVar (some Core.gradeConst)
   let hole ← IO.mkRef (none : Option (Expr × Expr))
   let stateName := Core.stateBinder names
-  -- The step unpacks the state after binding the element, so an element that
-  -- binds a state variable's name would be shadowed by it.
   if let some name := names.find? (Core.patternNames pattern).contains then
     throwErrorAt pattern "the loop's element binds `{name}`, which the loop also carries as \
       state, so the body could not reassign it. Name the element differently."
@@ -836,10 +837,8 @@ def elabLoop (elabs : Core.Elaborators) (scope : Core.Scope) (statement : Syntax
   let statements := unpack ++ (← liftMacroM (Core.stateStatements stateName names slots)) ++
     (← liftMacroM (Core.closeBody (Core.doElems body)))
   let (step, stepGrade, _) ← elabs.seq stepScope statements none
-  -- `closeBody` rewrites the body's last statement, so no sequence entry marks it.
   if let some last := (Core.doElems body).getLast? then Core.markForm scope .statement last
   let some (hole, value) ← hole.get | unreachable!
-  -- The fold's grade, decided once: `prob` when nothing in it scores or lifts.
   let initialProb ← Core.isProb initialGrade
   let saved ← saveState
   let prob ← pure initialProb <&&> isDefEq grade (Core.const ``Syntax.Type.Grade.prob) <&&> Core.isProb stepGrade
@@ -857,7 +856,6 @@ def elabLoop (elabs : Core.Elaborators) (scope : Core.Scope) (statement : Syntax
   let element := if elementName.isNum then `element else elementName
   let fold := mkMData (KVMap.empty.setName Core.foldKey
     (Core.foldMark (!declarations.isEmpty) (!prob && initialProb) element names)) fold
-  -- What follows reads the state the fold returns.
   match rest with
   | [] =>
     unless names.isEmpty do

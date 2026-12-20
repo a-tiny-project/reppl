@@ -296,7 +296,7 @@ recorded weights against the block. -/
       (Space.pair (Space.first _ _)
         (Space.pair (Space.second _ _) (Hom.constant _ (Space.Types.environment context) input))))
     _ _ (fun tab => ?_) (fun traced => ?_)
-  · -- Beneath a drawn table: separate the fold, then read its trace without the table.
+  ·
                                                                                        have underSafe :
                                                                                            Safe
                                                                                                (Syntax.Core.Code.foldM
@@ -496,7 +496,7 @@ recorded weights against the block. -/
                                                                                          (traced.1,
                                                                                            tab,
                                                                                            input)
-  · -- Beneath a traced state: the weakened block draws the table.
+  ·
                                                                   refine (Safe.Meaning.bind_embed_everywhere
                                                                       (left := .prob)
                                                                       (right := .sfin)
@@ -608,7 +608,6 @@ theorem rest_chainCode (step : Syntax.Core.Code (element :: state :: context) .s
               (FirstOrder.Fold.ofList (inputs.map value)) (Fold.Laws.Fold.ofList_safe valuesSafe)
               point))) := by
   intro inputs valuesSafe hostSafe stepEq initial initialSafe chainSafe
-  -- The chain carries the context beside the state; the fold's kernel does not.
   let atPoint : Hom (Space.Types.space state)
       (SFinite.object (Space.Types.environment (state :: context))) :=
     Hom.comp (SFinite.unit _) (Space.pair (Hom.identity _) (Hom.constant _ _ point))

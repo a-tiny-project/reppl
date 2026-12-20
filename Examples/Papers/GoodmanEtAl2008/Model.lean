@@ -9,26 +9,27 @@ meta import RePPL.Inference.Core.Tactic.Options
 
 /-! # Rational Rules
 
-Noah D. Goodman, Joshua B. Tenenbaum, Jacob Feldman and Thomas L. Griffiths, “A rational
-analysis of rule-based concept learning,” *Cognitive Science 32* (2008), 108–154, DOI
-10.1080/03640210701802071. This file implements the unbounded DNF generative model. It samples
-each nonterminal's production probabilities once: independent uniform two-way probabilities and
-the existing Dirichlet sampler for feature choice. Repeated production uses share those draws.
-Recursive clauses and conjunctions retain empty forms, repeated literals, contradictory literals
-and syntactically distinct equivalent rules.
+How can a prior over grammars induce a preference for some classification
+rules over others? In the model of Goodman, Tenenbaum, Feldman and Griffiths,
+[A rational analysis of rule-based concept
+learning](https://doi.org/10.1080/03640210701802071), *Cognitive Science* 32
+(2008), 108–154, each nonterminal has its own distribution over productions.
 
-The likelihood is exp(-b times the number of mismatching labels), with repeated observations
-retained. It is not a posterior sampler. The published 30,000-step, five-run
-subtree-regeneration MH calculation requires an existing general inference route. No
-paper-specific MH kernel, beta-integration library, depth cap, whole-model law or posterior
-certificate is added here. Posterior results are not reproduced through the existing general
-inference routes.
+We draw the production probabilities once and reuse them every time the
+nonterminal occurs. Binary choices have independent uniform probabilities. We
+draw the probabilities of choosing each feature from a Dirichlet distribution.
+The grammar generates rules in disjunctive normal form without a depth bound.
+It admits empty clauses and conjunctions, repeated or contradictory literals
+and distinct rules that classify every example identically.
 
-`SOURCES.json` separately pins the final published article and an author revision; the final
-article is authoritative. PDFs and unavailable-license software/data remain outside the
-repository. The printed first worked prior scalar on p. 118 differs by about a factor 2 from its
-displayed beta-factor product; this is recorded as a source discrepancy, without adjusting the
-prior. Model-computation checks live in `Tests/Examples/Papers/ConceptModels.lean`. -/
+For `m` mismatched labels the likelihood is `exp(-b · m)`. Repeated
+observations count separately. We follow the product of beta factors in the
+published article. The first numerical prior on p. 118 differs from that
+product by about a factor of two.
+
+This example specifies the generative model and likelihood. The paper's
+posterior results also require five runs of 30,000 Metropolis–Hastings steps
+with subtree regeneration. -/
 
 set_option reppl.derive.production true
 
@@ -63,7 +64,6 @@ ch def disjunction {dimension : Nat} (continuation : 𝕀) (conjoin : 𝕀)
     return clause :: rest
   else lift (pure ([] : Rule dimension))
 
--- ANCHOR: rational-rules-prior
 ch def grammar {dimension : Nat} ⊢ Measure (Rule dimension) := do
   let disjoin ← uniform
   let conjoin ← uniform
@@ -71,7 +71,6 @@ ch def grammar {dimension : Nat} ⊢ Measure (Rule dimension) := do
   let values ← vmap ⟨(lane : Fin [dimension + 1]) ↦ ()⟩ fun (unit : Unit) => uniform
   disjunction disjoin conjoin
     ⟨(lane : Fin [dimension + 1]) ↦ toNNReal (toReal features[lane])⟩ values
--- ANCHOR_END: rational-rules-prior
 
 ch def evaluate {dimension : Nat} (rule : Rule dimension)
     (object : 𝔹^[dimension + 1]) ⊢ 𝔹 :=
@@ -86,12 +85,10 @@ ch def likelihood {dimension : Nat} (rule : Rule dimension)
     (if Prelude.Bernoulli.boolEq (evaluate rule sample.1) sample.2 then 1
       else toNNReal (toReal (exp (-toReal outlier) : ℝ>0))) * rest) 1 examples
 
--- ANCHOR: rational-rules-model
 ch def model {dimension : Nat} (examples : List ((𝔹^[dimension + 1]) × 𝔹))
     (outlier : ℝ≥0) (query : 𝔹^[dimension + 1]) ⊢ Measure 𝔹 := do
   let rule ← grammar
   score (likelihood rule examples outlier)
   return evaluate rule query
--- ANCHOR_END: rational-rules-model
 
 end Examples.Papers.GoodmanEtAl2008.Model

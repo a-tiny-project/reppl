@@ -20,18 +20,17 @@ meta import RePPL.Meta.CoreSpecialization
 
 set_option compiler.relaxedMetaCheck true
 
-/-! # The registries of the client interface
+/-! # Registering safety rules and semantic equations
 
-`@[safe_rule]` registers a safety rule, a theorem concluding `Safe phrase
-region`, under the head constant its phrase exposes by reducible unfolding.
-The `safe` tactic (`Safe/Tactic.lean`) applies the rules registered at a goal's
-head. `meaning_simps` is the simp set of `meaning` and `meaningOn` equations
-that clients rewrite with in place of unfolding the sealed semantics.
+To teach `safe` a rule, prove a theorem concluding `Safe phrase region` and
+mark it with `@[safe_rule]`. We index the theorem by the head constant of the
+phrase after unfolding reducible definitions. The tactic looks up the rules
+for the head of the goal's phrase.
 
-A registered rule or equation is proved from the rules and the owners'
-equations, never against a sealed body: `Tests.Audit.ImportDirection` checks that each
-one is declared in an owner or in a module that holds no `import all` of a
-sealed module. -/
+`meaning_simps` collects equations for `meaning` and `meaningOn`. These
+equations let us prove new rules while keeping the definitions of the
+semantics sealed. Only the modules that define the semantics and prove the
+defining equations need access to the bodies. -/
 
 namespace RePPL.Ch.Meaning.Safe.TacticAttr
 

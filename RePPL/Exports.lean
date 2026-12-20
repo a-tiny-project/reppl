@@ -16,14 +16,13 @@ public import RePPL.Distributions.Prelude.Normal
 public import RePPL.Distributions.Prelude.Uniform
 public import RePPL.Distributions.Normal.Likelihood
 
-/-! # RePPL.Exports
+/-! # Names available with `open RePPL`
 
-Core top-level exports re-exported into the `RePPL` namespace so models and
-notebooks can write types (`Ty`, `Grade`, `Ctx`, `Val`, `Code`, `Phrase`),
-semantic judgments (`Safe`, `FirstOrder`, `FirstOrderContext`), inference
-requests (`Request`, `Answer`, `Interpreted`), and primitive distributions
-(`bernoulli`, `uniform`, `normal`, `normalDensity`, `categorical`) without
-qualified prefixes. -/
+`open RePPL` lets us refer to distributions such as `bernoulli`, `uniform`,
+`normal` and `categorical` by their short names. It also brings
+`normalDensity`, the program types (`Ty`, `Grade`, `Ctx`, `Val`, `Code` and
+`Phrase`), the judgments `Safe`, `FirstOrder` and `FirstOrderContext`, and the
+inference interfaces `Request`, `Answer` and `Interpreted` into scope. -/
 
 @[expose] public section
 

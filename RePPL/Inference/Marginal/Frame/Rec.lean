@@ -44,8 +44,8 @@ variable {Γ Δ L : Ctx} {key result param rankTy : Ty} (B : RecFamily key resul
 /-- The statistic of a table with nothing drawn. -/
 abbrev emptyStore (place : Val Δ param) : Val Δ (RecStat key result param) := ch% ([], place)
 
-/-- DEFER. A `mem rec` whose body reads the frame as the family's body reads a
-place is the family's table at the empty store. -/
+/-- Represent `mem rec` by the family's table with an empty store when the
+body reads the frame the same way the family's body reads a place. -/
 theorem draws_rec {b : Frame Δ Γ} {body : Code (key :: Masked key result :: Γ) .prob result}
     {place : Val Δ param} (bodySafe : Safe body Measure.Set.univ) (placeSafe : Safe place Measure.Set.univ)
     (reads : ∀ (safe : b.Defined) (residual : (environment Δ).Carrier)
@@ -69,10 +69,9 @@ theorem draws_rec {b : Frame Δ Γ} {body : Code (key :: Masked key result :: Γ
   refine Eq.trans ?_ (Safe.Values.memRec_apply B.keyed B.output B.order B.rank B.body plainSafe B.bodySafe _).symm
   exact Space.RecursiveMemo.value_congr_at B.keyed B.output _ _ _ _ (reads safe residual latent)
 
-/-- DEFER, with the empty store in the statistic. The cell's place is the
-body's parameter and its statistic pairs that with the empty store, so the
-frame `J.defer` leaves, whose place is the residual variable, still says that
-nothing is drawn. -/
+/-- Pair the body's parameter with an empty store in the cell's statistic.
+After `J.defer` the residual variable gives the place and the empty store
+records that we have drawn no entries. -/
 theorem draws_rec_empty {b : Frame Δ Γ} {body : Code (key :: Masked key result :: Γ) .prob result}
     {place : Val Δ param} (bodySafe : Safe body Measure.Set.univ) (placeSafe : Safe place Measure.Set.univ)
     (reads : ∀ (safe : b.Defined) (residual : (environment Δ).Carrier)
@@ -123,9 +122,9 @@ theorem heldAt_apply {place : Val Δ (RecStat key result param)} {key' : Val Δ 
     Safe.Meaning.weaken place placeSafe weakPlace v residual]
   rfl
 
-/-- FORCE of an answered key. A key the store does not hold, whose body law is
-`answer` at every table agreeing with the store, is forced by `answer`; the
-cell stays the table, at the store with the key's entry. -/
+/-- Suppose a key is absent and the body's law at the key is `answer` for
+every table consistent with the store. To force the key, draw from `answer`
+and keep the table with that entry added to the store. -/
 theorem rec_forces {place : Val Δ (RecStat key result param)} {key' : Val Δ key} {rest : Cells Δ L}
     {reads : Reads Δ (.arrow key result :: L) Γ} {answer : Code Δ .prob result}
     (keySafe : Safe key' Measure.Set.univ) (answerSafe : Safe answer Measure.Set.univ)

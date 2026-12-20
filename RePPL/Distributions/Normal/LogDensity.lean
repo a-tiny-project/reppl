@@ -39,18 +39,9 @@ open Probability.Real Probability.Real.Construction.Dedekind
 open Probability.Analysis Probability.Analysis.Logarithm
 open RePPL.Distributions.Normal.Formula
 
-/-- Evaluates the log-likelihood (log probability density) of a point `x` under a
-Gaussian distribution with mean `μ` and positive variance `v`, used in
-log-density queries, ELBO objectives, and gradient-based inference to avoid
-numerical underflow.
-
-Evaluates `log (exp (-(x - μ)² / (2 * v)) / √(2 * π * v))` in `ℝ`.
-
-**Obligations.** Positive variance `v : ℝ>0` ensures a strictly positive
-denominator and well-defined logarithm at every real `μ` and `x`.
-
-**Surface spelling.** `RePPL.Distributions.Normal.LogDensity.logGaussian μ v x`
-inside a `ch def` or `ch%` expression. -/
+/-- `logGaussian μ v x` computes the log density at `x` of a normal
+distribution with mean `μ` and variance `v : ℝ>0`. The positive variance
+ensures that the density inside the logarithm is strictly positive. -/
 @[api distributions, trust_claim] ch def logGaussian (μ : ℝ) (v : ℝ>0) (x : ℝ) ⊢ ℝ :=
   log (exp (-((x - μ) * (x - μ) / (2 * v))) / sqrt (2 * π * v))
 

@@ -22,8 +22,19 @@ public import RePPL.Inference.Core.Tactic.Reading
 public import RePPL.Inference.Core.Tactic.SiteFold
 public import RePPL.Inference.Core.Via
 
-/-! # RePPL.Core
+/-! # Specifying an inference problem
 
-Minimal trusted inference core: `Request`, `Answer`, `Law`, `Agreement`, `Guarantee`, `Algebra`, `Refinement`, `Interpreted`, and core tactic/metadata infrastructure. Imports zero sibling `Inference/*` peer libraries. -/
+Suppose we want to sample from the posterior distribution of a model. We need
+a mathematical specification of the distribution, a program we can run and a
+proof that the program samples from that distribution.
+
+A `Request` specifies what a solution must satisfy and how to represent it as
+a program or other result. An `Answer` supplies the result and the proofs. The
+same definitions apply when we ask for a density, a normalizing constant or an
+estimator.
+
+This module defines the interfaces for describing laws, comparing answers
+(`Agreement`) and refining requests (`Refinement`). Individual inference
+algorithms build on these interfaces. -/
 
 @[expose] public section

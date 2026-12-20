@@ -526,10 +526,9 @@ pub const Emit = struct {
         };
     }
 
-    /// The helper without branches: correct for every operand, at the cost
-    /// of the general path where `helper` would take a cheaper one. A target
-    /// that runs both arms of a branch under masks, as lanes do, pays less for
-    /// this than for `helper`'s fast path, its general path and the selection.
+    /// Evaluate the general case for every operand. On a target that runs both
+    /// arms of a branch under masks, this saves the cost of computing the fast
+    /// path too and selecting between the results.
     pub fn whole(self: Emit, which: Helper, lanes: []const *ir.Value) Error!Answer {
         return switch (which) {
             .sum, .product, .maximum, .minimum, .quotient => binary: {

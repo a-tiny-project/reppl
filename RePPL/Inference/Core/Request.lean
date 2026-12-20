@@ -9,53 +9,45 @@ namespace RePPL.Inference.Core.Request
 
 universe u
 
-/-- A delivery interface connects an executable artifact (such as a compiled λCh
-sampler or density function) to the mathematical object `W` that a statistical
-contract asks for.
+/-- Specify how a program or value (the *exhibit*) represents a mathematical
+object (the *witness*) of type `W`.
 
-Defining an `Interface` establishes the realization relation `realizes exhibit witness`
-that `Answer.realization` must discharge, without asserting realization on its own.
-
-Extension primitive used when defining new request specifications. Surface
-users choose a built-in request name in `request name : ... := ...`. -/
+For example, a sampling request can ask for a probability kernel and accept a
+λCh program as its implementation. The realization relation then states that
+the program denotes the kernel. Each answer must prove that relation for the
+program it returns. -/
 @[api extending]
 structure Interface (W : Type u) where
-  /-- What may be returned to the user. -/
+  /-- The type of program or value an answer returns. -/
   Exhibit : Type u
-  /-- The exhibit delivers this witness. -/
+  /-- The relation between the returned exhibit and the mathematical object it
+  implements. -/
   realizes : Exhibit → W → Prop
 
-/-- A formal inference specification for models whose meaning has type `X`:
-specifies what statistical object is sought (`W`), what executable artifact
-delivers it (`Interface W`), and what mathematical guarantee must hold
-(`X → W → Prop`).
+/-- An inference problem for models with meanings of type `X`.
 
-Because satisfaction and realization are propositions, an `Answer` carries no
-runtime data beyond its exhibit. Each request determines the exact mathematical
-obligation `Sat r target witness` and delivery obligation
-`Realizes (Iface r) exhibit witness` that inference rules must discharge.
+A request specifies a type of solution `W`, a predicate `Sat` describing what
+the solution must satisfy, and an interface describing how to implement it.
+For example, `ExactSampler p` asks for a probability law equal to the law of
+`p` at every parameter value. Its interface specifies how a sampler implements
+that law.
 
-Foundation type underlying all request families. Surface users write named
-requests such as `ExactSampler`, `WeightedSampler`, `Mass`, or `Density` in
-`request` declarations. -/
+Use a named request such as `ExactSampler`, `WeightedSampler`, `Mass` or
+`Density` in an inference script. To define a new request, supply an
+`Interface` and a satisfaction predicate to `Request.request`. -/
 @[api extending]
 abbrev _root_.RePPL.Inference.Core.Request (X : Type u) : Type (u + 1) :=
   Σ W : Type u, Σ _ι : Interface W, X → W → Prop
 
-/-- Builds a `Request X` from a delivery interface `ι` and a mathematical
-satisfaction predicate `sat : X → W → Prop`.
-
-Requires no proof obligations at construction time. Both `sat` and `ι.realizes`
-become the obligations of any `Answer` to the resulting request.
-
-Used by library authors defining custom request types before registering
-surface `RequestName` metadata for `request ...`. -/
+/-- Build a request from `ι` and `sat`. An answer must exhibit an
+implementation and prove that it realizes a witness `w` for which `sat target
+w` holds. -/
 @[api extending, implicit_reducible] def request {X W : Type u} (ι : Interface W) (sat : X → W → Prop) :
     Request X :=
   ⟨W, ι, sat⟩
 
-/-- Two requests built by `request` at one interface are equal when they have
-the same satisfaction. -/
+/-- With the same delivery interface, equal satisfaction predicates give equal
+requests. -/
 @[trust_claim] theorem eq_of_sat_iff {X W : Type u} {interface : Interface W}
     {left right : X → W → Prop}
     (same : ∀ target witness, left target witness ↔ right target witness) :
@@ -63,98 +55,51 @@ the same satisfaction. -/
   congrArg (request interface)
     (funext fun target => funext fun witness => propext (same target witness))
 
-/-- Projects the mathematical witness type `W` demanded by request
-specification `r` (for example, a kernel, normalized `Prob` law, or real
-integral).
-
-Carries no proof obligations and indexes `Answer.witness` and `Sat r`.
-
-Used when authoring custom request combinators and generic `Answer` theorems,
-hidden beneath surface `request` notation. -/
+/-- The type of mathematical solution that `r` asks for, e.g. a probability
+kernel or an integral. `answer.witness` has this type. -/
 @[api extending]
 abbrev Wit {X : Type u} (r : Request X) : Type u := r.1
 
-/-- Projects the delivery `Interface (Wit r)` chosen by request specification
-`r`, fixing both the executable exhibit type and its realization predicate.
-
-Carries no proof obligations and determines the realization premise checked in
-`Answer.holds`.
-
-Used when defining inference rules and request combinators. Surface users
-inspect the delivered exhibit type via `request` elaboration or `#deliver`. -/
+/-- The interface that determines what `r` returns and how that result
+represents a witness. -/
 @[api extending]
 abbrev Iface {X : Type u} (r : Request X) : Interface (Wit r) := r.2.1
 
-/-- Projects the satisfaction predicate `X → Wit r → Prop` of request `r`.
-`Sat r target witness` is the mathematical guarantee that `witness` must meet
-at semantic target `target`.
-
-Discharged by `Answer.satisfaction` on every completed answer, separate from
-the delivery obligation `Realizes`.
-
-Used when proving soundness of inference rules or stating theorems over
-`answer.witness`. Surface `request` reports print the unfolded `Sat` formula. -/
+/-- `Sat r target witness` states the property the request requires of the
+witness at this target. `answer.satisfaction` proves it for a completed
+answer. -/
 @[api extending]
 abbrev Sat {X : Type u} (r : Request X) : X → Wit r → Prop := r.2.2
 
-/-- Projects the executable exhibit type `ι.Exhibit` selected by delivery
-interface `ι`.
-
-Carries no proof obligations and determines the type of values or λCh programs
-returned at runtime.
-
-Used when defining request interfaces and delivery combinators. Surface users
-receive an exhibit of type `RequestExh r` via `answer.impl` or `#deliver`. -/
+/-- The type of program or value returned through `ι`. -/
 @[api extending]
 abbrev Exh {W : Type u} (ι : Interface W) : Type u := ι.Exhibit
 
-/-- Projects the realization predicate `Exh ι → W → Prop` of delivery
-interface `ι`, stating when an executable exhibit implements a mathematical
-witness `w : W`.
-
-Discharged by `Answer.realization` on every completed answer. Its strength is
-exactly whatever semantic correspondence `ι` requires.
-
-Used in rule proofs and custom delivery interfaces. Surface users rely on it
-through `Answer.realization` without invoking `Realizes` directly. -/
+/-- `Realizes ι exhibit w` states that the exhibit implements `w` according to
+`ι`. An answer proves this separately from the mathematical property of `w`.
+-/
 @[api extending]
 abbrev Realizes {W : Type u} (ι : Interface W) : Exh ι → W → Prop := ι.realizes
 
-/-- Projects the executable exhibit type `Exh (Iface r)` of request
-specification `r`: the exact type of `answer.exhibit` and `answer.impl`.
-
-Carries no proof obligations and links the abstract request `r` to what
-`#deliver` extracts.
-
-Used in generic `Answer` signatures and rule declarations. Surface users see
-the instantiated λCh code or value type in `request` output. -/
+/-- The type of `answer.exhibit` for a request `r`. The `#deliver` command
+extracts a result of this type. -/
 @[api extending]
 abbrev RequestExh {X : Type u} (r : Request X) : Type u := Exh (Iface r)
 
-/-- A standalone executable exhibit paired with its proof `realization` that it
-implements a specific mathematical witness `w : W` under interface `ι`.
-
-Requires discharging `Realizes ι exhibit w`, without yet fixing a semantic
-source or request satisfaction proof.
-
-Helper structure used inside inference rules and delivery interfaces before
-packaging an exhibit into a full `Answer`. -/
+/-- An implementation of a specified witness `w`, together with a proof that
+it realizes `w`. We can construct a `Realizer` before choosing a model and
+proving that `w` satisfies a request about that model. -/
 @[api extending]
 structure Realizer {W : Type u} (ι : Interface W) (w : W) where
-  /-- What is returned. -/
+  /-- The program or value implementing `w`. -/
   exhibit : Exh ι
-  /-- The exhibit delivers the witness. -/
+  /-- Proof that the exhibit realizes `w` under `ι`. -/
   realization : Realizes ι exhibit w
 
-/-- Pulls a request `r : Request Y` back along a semantic view `f : X → Y`,
-producing a `Request X` whose witness type, delivery interface, and exhibit
-type stay unchanged while satisfaction checks `Sat r (f x) witness`.
-
-Adds no new obligations beyond transporting `target` through `f`, and pairs
-with `Answer.pullback` to transport completed answers.
-
-Used when defining derived requests over projections of a λCh program's
-meaning. Surface users write the resulting named request in `request ...`. -/
+/-- Ask `r` about a function of the target. For `f : X → Y` and `r : Request
+Y`, the resulting request at `x` requires `Sat r (f x) witness`. The witness
+type and delivery interface stay the same, so `Answer.pullback` can reuse the
+implementation. -/
 @[api extending, implicit_reducible] def pullback {X Y : Type u} (f : X → Y) (r : Request Y) : Request X :=
   request (Iface r) (fun x witness => Sat r (f x) witness)
 

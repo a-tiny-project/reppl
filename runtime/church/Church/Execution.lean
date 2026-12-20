@@ -63,15 +63,11 @@ private def compilationLost {s : Signature} (written : Written s)
     heldWritten := by intro artifact impossible; cases impossible
     heldKey := by intro artifact impossible; cases impossible }
 
-/-- Compile retained written Choir bytes (`Written s`) into a tracked
-`CompiledArtifact s`, recording the artifact's content identity or the exact
-failure phase and reason in a `CompilationReceipt`.
-
-**Obligations.** Ties the held native artifact to its written bytes and
-compilation route; records execution provenance without proving semantic
-equivalence of native machine code to mathematical `λCh` laws.
-
-**Surface spelling.** `let receipt ← Church.Execution.compileWritten written`. -/
+/-- Compile the module in `written` and record which bytes and compilation
+route produced the artifact. If compilation fails, the receipt records where
+and why. The receipt gives us a way to identify the program we ran. Proving
+that the compiled code implements the source distribution is a separate
+problem. -/
 def compileWritten {s : Signature} (written : Written s)
     (budget : UInt64 := Native.defaultWorkspaceBudget)
     (route : RePPL.Execution.Identity.CompilationRoute := .automatic)
@@ -149,16 +145,14 @@ def compileWritten {s : Signature} (written : Written s)
       { phase := .validation, reason := some "the retained module has a different signature",
         classification := .validationRefusal }
 
-/-- Observation projection for a `CompiledArtifact s` invocation: `.native`
-retains the raw decoded `s.answer.Native` value, while `.bounded` unwraps a
-`.sum .unit ty` exhaustion wrapper and records `inl ()` as a lost observation.
+/-- Which part of a call's answer should we record as an observation? Use
+`.native` for the complete decoded answer. With `.bounded` we keep the value
+in `.inr x` and count `.inl ()` as a lost observation.
 
-**Obligations.** `.bounded` requires both `s.answer = .sum .unit ty` and proof
-that the lowered entry has exhaustion sites (`regionLoops = true`); a lost
-observation does not identify which loop or arena site exhausted.
-
-**Surface spelling.** Passed to `CompiledArtifact.invoke` or
-`CompiledArtifact.invokeChain`, e.g. `artifact.invoke .native arg`. -/
+A program can itself return a sum. To interpret the left alternative as
+exhaustion we need both the type `.sum .unit ty` and evidence that
+`regionLoops` holds of the entry region. The tag alone does not tell us which
+resource ran out. -/
 inductive ResultView {s : Signature} (artifact : CompiledArtifact s) where
   /-- Retain the complete decoded answer in an invocation receipt. A
   successfully decoded value is held as `s.answer.Native`, including any sum
@@ -400,14 +394,9 @@ private def invokeOn {s : Signature} (artifact : CompiledArtifact s) (view : Res
                         | ok actual => exact ⟨actual, rfl⟩
                     }
 
-/-- Execute a tracked `CompiledArtifact s` on `argument` under `view`,
-returning an `InvocationReceipt` capturing the argument, raw buffers, decoded
-result, and observation status (`.held` or `.lost`).
-
-**Obligations.** Records per-call provenance and respects `view` (`.native` vs
-`.bounded` exhaustion filtering) without asserting a semantic correctness proof.
-
-**Surface spelling.** `let receipt ← artifact.invoke .native arg`. -/
+/-- Call the compiled program on `argument` and record the argument, buffers,
+decoded result and observation in a receipt. For example, `artifact.invoke
+.native arg` keeps the entire decoded answer. -/
 def CompiledArtifact.invoke {s : Signature} (artifact : CompiledArtifact s)
     (view : ResultView artifact) (argument : s.argument.Native)
     (narrowing : ChurchRuntime.Narrowing := .rounded)
@@ -415,14 +404,10 @@ def CompiledArtifact.invoke {s : Signature} (artifact : CompiledArtifact s)
     IO (InvocationReceipt artifact view) :=
   invokeOn artifact view argument none narrowing capture
 
-/-- Execute a tracked `CompiledArtifact s` using explicit RNG state bytes
-`chain`, returning an `InvocationReceipt` that retains both the decoded
-observation under `view` and the post-call generator state.
-
-**Obligations.** Supply a valid serialized `ChainState` byte buffer (e.g. from
-`Church.Native.seedChain`); identical input chain bytes replay identical draws.
-
-**Surface spelling.** `let receipt ← artifact.invokeChain .native arg chain.bytes`. -/
+/-- Call the program with an explicit generator state and record the state
+after the call along with the observation. For example, given a chain from
+`Church.Native.seedChain` we can call `artifact.invokeChain .native arg
+chain.bytes`. Reusing the initial bytes replays the stream. -/
 def CompiledArtifact.invokeChain {s : Signature} (artifact : CompiledArtifact s)
     (view : ResultView artifact) (argument : s.argument.Native) (chain : ByteArray)
     (narrowing : ChurchRuntime.Narrowing := .rounded)

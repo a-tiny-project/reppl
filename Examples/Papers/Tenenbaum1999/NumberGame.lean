@@ -4,28 +4,24 @@ public import Examples.Papers.Tenenbaum2000.NumberGame
 
 meta import RePPL.Inference.Core.Tactic.Options
 
-/-! # The thesis number game
+/-! # The number game in Tenenbaum's thesis
 
-This file is a **reconstructed input** client of the full interval/mathematical mixture in
-`Examples/Papers/Tenenbaum2000/NumberGame.lean`. It enumerates the 34 mathematical families
-actually listed in Table 2, p. 211 of Joshua B. Tenenbaum, *A Bayesian framework for concept
-learning*, MIT thesis (1999), and uses the thesis settings lambda = 2/3 and scale = 10. It
-retains duplicate extensions as distinct hypotheses. Powers start at exponent 1, matching the
-thesis's introductory enumeration. The thesis also claims 40 mathematical hypotheses and 5,090
-total on pp. 211–213; the listed families yield 34 + 5,050 = 5,084. Six families are not
-invented to force its claimed count. These inputs are separate from the 2000 paper's implied 33
-and BBS 2001's explicit 33.
+Joshua B. Tenenbaum's *A Bayesian framework for concept learning* (MIT, 1999)
+describes a mixture of intervals and mathematical rules. Here we reconstruct
+its mathematical hypotheses from Table 2 on p. 211 and pass them to
+`Examples.Papers.Tenenbaum2000.NumberGame` with `lambda = 2/3` and `scale =
+10`.
 
-The reconstructed thesis mathematical group normalizes over its 34 listed rows, so its per-row
-prior is lambda/34 rather than the text’s lambda/40. Multiples of 10 and the ending-in-0 family
-remain distinct rows with equal extensions. This discrepancy is explicit; no claim is made that
-the reconstruction is the missing 40-row original.
+The table lists 34 families. With 5,050 intervals we get 5,084 hypotheses. The
+text on pp. 211–213 reports 40 families and 5,090 hypotheses. We use the
+listed rows and assign each a prior probability of `lambda / 34`. Multiples of
+ten and numbers ending in zero have the same extension but retain separate
+prior mass. Powers begin at exponent one, following the introductory
+enumeration.
 
-`SOURCES.json` pins legal public copies and their rights. PDFs remain outside the repository and
-are fetched manually from the recorded URLs, outside every build. Posterior figure comparisons
-await the original matrices and unchanged general inference rules; no whole-model proof or
-paper-specific sampler is supplied. Model-computation checks live in
-`Tests/Examples/Papers/ConceptModels.lean`. -/
+The 2000 paper and the 2001 BBS article use different sets of hypotheses.
+These reconstructed inputs leave the original 40-row matrix and the posterior
+figure comparisons unresolved. -/
 
 set_option reppl.derive.production true
 
@@ -140,9 +136,7 @@ ch def ending9 ⊢ Hypothesis :=
 ch def table2 ⊢ List Hypothesis :=
   [odd, even, square, cube, prime, multiple3, multiple4, multiple5, multiple6, multiple7, multiple8, multiple9, multiple10, multiple11, multiple12, power2, power3, power4, power5, power6, power7, power8, power9, power10, ending0, ending1, ending2, ending3, ending4, ending5, ending6, ending7, ending8, ending9]
 
--- ANCHOR: thesis-table2
 ch def reconstructed (examples : List ℕ) (query : ℕ) ⊢ Measure 𝔹 :=
   Tenenbaum2000.NumberGame.model table2 examples (2/3) 10 true query
--- ANCHOR_END: thesis-table2
 
 end Examples.Papers.Tenenbaum1999.NumberGame

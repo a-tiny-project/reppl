@@ -50,8 +50,8 @@ noncomputable def acceptRejectAt {X : Core.Law.QSpace} (encode : Hom X (environm
             SFinite.weight (accept x)
               (SFinite.joint (target (encode x)) (sectionLaw proposal (encode x)))
 
-/-- HASTINGS. An accept-reject kernel with a symmetric accepted flux is
-reversible, with the same code. -/
+/-- Symmetry of the accepted flux proves reversibility of an accept-reject
+kernel. We keep the same transition program. -/
 @[macro_inline, trust_claim] def toReversible {X : Core.Law.QSpace}
     {encode : Hom X (environment context)}
     {proposal : Core.Law.LawFamily (environment (current :: context)) (space current)}

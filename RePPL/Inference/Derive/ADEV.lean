@@ -176,8 +176,6 @@ def fillRewrite (goal : MVarId) (builtType : Expr) (declaration fill : Name)
       | throwError "derive: the rewrite fill names no equation"
     let rewrite ← mkConstWithFreshMVarLevels declaration
     let form ← Density.Registry.rewriteForm? (← inferType rewrite)
-    -- A global rewrite holds on every input, and a kernel equation is read
-    -- pointwise first.
     let mut equation := same
     if form != some .onDomain then
       let .ok [global] ← Match.applyMatched equation ``Density.Registry.RewriteForm.pointwise_onDomain
@@ -190,8 +188,6 @@ def fillRewrite (goal : MVarId) (builtType : Expr) (declaration fill : Name)
     let .done (.ok premises) ← Bracket.attemptCandidate goal declaration
         (Match.applyMatched equation declaration)
       | return none
-    -- The site's domain against the rewrite's. A rewrite that does not cover
-    -- the site is undone.
     if let some within ← goals.findM? fun goal => return (← goal.getTag) == `within then
       unless ← Continuous.closeWithin within do
         uncovered.set (some (← instantiateMVars (← within.getType)))
@@ -297,8 +293,6 @@ def bindReturnSite (goal : MVarId) (builtType program : Expr) : TacticM (Option 
     try
       let goals ← refineFresh built (← `(RePPL.Inference.ADEV.Summary.bindReturnFill
         ((RePPL.Ch.Syntax.FirstOrderDecision.firstOrder? _).get (by decide +kernel)).down ?_ ?_ ?_))
-      -- The premise at the continuation is read with its substitution
-      -- carried out, so the trace names the program the fold continues at.
       some <$> goals.mapM fun goal => goal.withContext do
         let some (program, environment, result, loss) :=
             Density.Registry.adevSite? (← instantiateMVars (← goal.getType))

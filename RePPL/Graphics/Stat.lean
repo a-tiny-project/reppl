@@ -68,18 +68,10 @@ def Grammar.Plot.histogram (values : Array Float) (count : Nat := 20)
         y := fun bin => .number bin.count.toFloat,
         y2 := fun _ => some (.number 0) } (.rect 2)] }
 
-/-- Convert unnormalized importance weights into normalized posterior weights
-that sum to `1`, so weighted particles can be averaged, summarized, or plotted
-as an approximate posterior distribution.
-
-Nonfinite or nonpositive entries are set to zero. If the sum overflows, the
-weights are divided by the largest entry before summing again. Only an
-all-zero array falls back to uniform weights `1 / n`.
-
-**Obligations.** Input weights should be nonnegative finite `Float` values. An
-empty array returns `#[]`.
-
-**Surface spelling.** `normalizeWeights rawWeights`. -/
+/-- Normalize importance weights to sum to one. We give zero weight to
+nonpositive and nonfinite entries. If the sum overflows we divide by the
+largest weight and sum again. If no entry has positive finite weight, we give
+each entry the same weight. An empty array stays empty. -/
 @[api execution]
 def normalizeWeights (weights : Array Float) : Array Float := Id.run do
   if weights.isEmpty then return #[]
@@ -95,17 +87,11 @@ def normalizeWeights (weights : Array Float) : Array Float := Id.run do
   let uniform := 1 / weights.size.toFloat
   return Array.replicate weights.size uniform
 
-/-- Estimate how many independent, equally weighted posterior draws a weighted
-particle population is worth, diagnosing weight degeneracy when a few particles
-dominate the total importance weight.
+/-- How concentrated are the importance weights? For normalized weights `pᵢ`,
+Kish's effective sample size is `1 / ∑ pᵢ²`. It is `n` for `n` equally
+weighted particles and one when a single particle has all the weight.
 
-Computes Kish's effective sample size `1 / ∑ pᵢ²` from the normalized weights
-`p = normalizeWeights weights`.
-
-**Obligations.** Returns `0` for an empty array and a value in `[1, n]` for any
-non-empty array of nonnegative finite weights.
-
-**Surface spelling.** `effectiveSampleSize particleWeights`. -/
+We normalize with `normalizeWeights` and return zero for an empty array. -/
 @[api execution]
 def effectiveSampleSize (weights : Array Float) : Float := Id.run do
   if weights.isEmpty then return 0
@@ -113,14 +99,10 @@ def effectiveSampleSize (weights : Array Float) : Float := Id.run do
   let sumSq := p.foldl (fun acc w => acc + w * w) 0
   if sumSq > 0 then 1 / sumSq else 0
 
-/-- Summarize a weighted posterior sample of a scalar quantity by its weighted
-mean and standard deviation `(mean, sd)`, accounting for unequal importance
-weights across particles.
-
-**Obligations.** `values` and `weights` should have the same length and contain
-finite numbers. Empty inputs return `(0, 0)`.
-
-**Surface spelling.** `let (mu, sigma) := weightedMeanSD depths weights`. -/
+/-- The mean and standard deviation of the discrete distribution that places
+mass proportional to `weights[i]` at `values[i]`. We use only complete, finite
+pairs with nonnegative weights, normalize those weights with
+`normalizeWeights` and return `(0, 0)` if no pairs remain. -/
 @[api execution]
 def weightedMeanSD (values weights : Array Float) : Float × Float := Id.run do
   let n := min values.size weights.size
@@ -144,15 +126,12 @@ def weightedMeanSD (values weights : Array Float) : Float × Float := Id.run do
     variance := variance + p[i]! * d * d
   return (mu, Float.sqrt (max 0 variance))
 
-/-- Summarize a weighted 2D posterior cloud of `(x, y)` points by its weighted
-center `((mx, my))` and symmetric covariance `(cxx, cxy, cyy)`, ready to pass
-into `ellipse2D` to plot uncertainty contours.
+/-- The mean and covariance of a weighted sample of points in the plane. We
+store the three distinct entries of the covariance matrix as `(cxx, cxy,
+cyy)`, in the order `ellipse2D` takes them.
 
-**Obligations.** `points` and `weights` should have matching lengths with
-finite coordinates and nonnegative weights. Empty inputs return
-`((0, 0), (0, 0, 0))`.
-
-**Surface spelling.** `let (center, cov) := weightedMeanCov2D projected weights`. -/
+Pair each point with a finite, nonnegative weight. We ignore incomplete pairs
+and nonfinite coordinates and return zeros if no pairs remain. -/
 @[api execution]
 def weightedMeanCov2D (points : Array (Float × Float)) (weights : Array Float) :
     (Float × Float) × (Float × Float × Float) := Id.run do
@@ -185,17 +164,13 @@ def weightedMeanCov2D (points : Array (Float × Float)) (weights : Array Float) 
     cyy := cyy + wi * dy * dy
   return ((mx, my), (cxx, cxy, cyy))
 
-/-- Generate the outline vertices of a 2D posterior uncertainty ellipse around
-`mean` from its symmetric covariance `(cxx, cxy, cyy)` at radius `scale`
-standard deviations, suitable for plotting as a shaded `Mark.polygon` layer.
+/-- Points on the ellipse centered at `mean` whose semiaxes follow the
+eigenvectors of `cov`. Each semiaxis has length `scale` times the standard
+deviation in that direction. For example, we can pass the output of
+`weightedMeanCov2D` to `ellipse2D` and draw the points with `Mark.polygon`.
 
-Samples `segments` vertices (clamped to at least `3`) around the eigen-aligned
-ellipse.
-
-**Obligations.** `mean`, `cov`, and `scale` must be finite, with `cxx ≥ 0` and
-`cyy ≥ 0`.
-
-**Surface spelling.** `ellipse2D center cov (scale := 2.0) (segments := 36)`. -/
+Supply a finite mean, covariance matrix and scale. We use at least three
+vertices and clamp negative eigenvalues to zero. -/
 @[api execution]
 def ellipse2D (mean : Float × Float) (cov : Float × Float × Float)
     (scale : Float := 2.0) (segments : Nat := 36) : Array (Float × Float) := Id.run do

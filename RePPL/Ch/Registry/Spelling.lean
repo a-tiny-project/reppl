@@ -60,7 +60,6 @@ def spellingsAt (environment : Environment) (key : Name) : Array Name :=
 of a theorem's left side. A theorem states an unconditional equation, and its
 left side mentions every binder, so matching the left side determines each. -/
 def spellingKey? (declName : Name) : MetaM (Except MessageData Name) := do
-  -- A module exports a theorem without its proof: read the kind it was declared with.
   match getOriginalConstKind? (← getEnv) declName, (← getEnv).find? declName with
   | some .defn, _ => return .ok declName
   | some .thm, some info =>

@@ -120,17 +120,13 @@ abbrev IntegralAnswer {α : Type} {context : Ctx} {ty : Ty} {grade : Grade}
     (encoding : Encoding source environment := by infer_encoding) :=
   Exact.Law.Continuous.Law.IntegralAnswer (lawEncoding encoding.measurable) program integrand
 
-/-- Encoded `Answer` type alias behind `Mass program`: specializes
-`IntegralAnswer` to the constant integrand `1`, delivering a pure finite
-nonnegative λCh scalar whose value equals the unnormalized total mass
-`∫ 1 d⟦program θ⟧` at every encoded parameter.
+/-- `request z : Mass program := derive` computes the integral of the constant
+function one against the model measure. For a scored model this is the
+evidence.
 
-Discharges safe denotation of `program`, finiteness of the total mass
-(including zero mass), and exact realization by pure λCh code without requiring
-a first-order witness on the result type `ty`.
-
-Surface users write `request z : Mass program := derive` rather than supplying
-`source`, `environment`, and `encoding` explicitly. -/
+The answer proves that the program is safe and that its mass is finite at
+every encoded parameter. It returns pure code for that nonnegative number. The
+mass may be zero, and the model's result type need not be first order. -/
 @[api requests]
 abbrev MassAnswer {α : Type} {context : Ctx} {ty : Ty} {grade : Grade}
     (source : Measure.Space α) (environment : FirstOrderContext context)
@@ -138,18 +134,14 @@ abbrev MassAnswer {α : Type} {context : Ctx} {ty : Ty} {grade : Grade}
     (encoding : Encoding source environment := by infer_encoding) :=
   IntegralAnswer source environment program (fun _ => ENNReal.one) encoding
 
-/-- Encoded `Answer` type alias behind `Integral program observable`:
-specializes `IntegralAnswer` to the evaluation of a pure nonnegative λCh
-observable `observable : Val [ty] (.real .nonneg)`, delivering a pure finite
-nonnegative λCh scalar equal to `∫ observable d⟦program θ⟧` at every encoded
-parameter.
+/-- `request m : Integral program observable := derive` computes the integral
+of a nonnegative observable against the model measure. For example, an
+indicator gives the mass of an event. For a model with finite positive mass,
+divide by the total mass to obtain the event's posterior probability.
 
-Discharges safe denotation of `program`, purity of `observable`, finiteness of
-the unnormalized integral, and exact realization by pure λCh code (this equals
-a posterior expectation only when `program` has total mass one).
-
-Surface users write `request m : Integral program observable := derive` rather
-than naming `source`, `environment`, and `encoding` explicitly. -/
+The proof establishes safety of the program, purity of the observable and
+finiteness of the integral. The result is pure code that computes the integral
+at every encoded parameter. -/
 @[api requests]
 abbrev ObservableIntegralAnswer {α : Type} {context : Ctx} {ty : Ty} {grade : Grade}
     (source : Measure.Space α) (environment : FirstOrderContext context)

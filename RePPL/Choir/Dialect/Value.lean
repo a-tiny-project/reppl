@@ -82,10 +82,9 @@ abbrev FieldsValue {children : Children} (fields : Fields children) : Nat → Na
 abbrev FieldListValue {ctors : List (List Nat)} (fields : FieldList ctors) : Nat → Type :=
   carrier.FieldListValue fields
 
-/-- A stored value, with the type it was stored at. Operand types are not
-recorded in the mirror -- `church.first` names the type it projects out and not
-the type it discards -- so a store entry carries its own type and the evaluator
-reads it back. -/
+/-- Store a value together with its type. For example, `church.first` records
+the type of the component it returns. To recover the type of the entire pair
+the evaluator has to look it up in the store. -/
 structure Entry where
   ty : Ty
   value : Value ty

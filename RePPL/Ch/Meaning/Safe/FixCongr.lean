@@ -12,14 +12,10 @@ namespace RePPL.Ch.Meaning.Safe
 
 open Probability Probability.QuasiBorel
 
-/-- COHERENCE. Two derivations of a phrase give the same meaning at any two
-points that hold the same environment. Safety evidence restricts where a
-meaning is claimed; it never changes the meaning.
-
-`firstSafe` and `secondSafe` may justify the same phrase on different sets
-of environments. A point in either region carries an underlying environment
-as `.val`. Equality of those environments suffices for equality of the
-interpreted values or laws, independently of the chosen safety evidence. -/
+/-- Two proofs of safety can apply on different regions. At points with the
+same underlying environment the two interpretations of a phrase agree. The
+choice of safety proof affects where we can interpret the phrase and leaves
+its meaning there unchanged. -/
 @[trust_claim] theorem denoteOn_coherent :
     {context : Syntax.Core.Ctx} →
       {judgment : Syntax.Core.Judgment} →
@@ -34,15 +30,10 @@ interpreted values or laws, independently of the chosen safety evidence. -/
         meaningOn phrase second secondSafe secondPoint :=
   fun phrase => (phrase_laws phrase).coh
 
-/-- COHERENCE for a `fix` body's reading: two derivations, on two invariants
-and two regions, agree wherever their points hold the same environment, at
-approximants that agree wherever their points hold the same invariant point.
-
-`firstExists` and `secondExists` establish the conditions of the positive
-readings. `FixAgree` compares them at common underlying environments and, for
-code, families of recursive-call laws that agree at common state/environment
-pairs. Thus choosing different invariant sets does not change a reading
-where the compared inputs and approximants agree. -/
+/-- Two readings of a `fix` body may use different regions and invariants.
+`firstExists` and `secondExists` justify the readings. `FixAgree` compares
+them at points with the same environment. For code, the approximations to the
+recursive call must also agree at common pairs of states and environments. -/
 @[trust_claim] theorem fixRead_coherent :
     {state result : Syntax.Type.Ty} →
       {context current : Syntax.Core.Ctx} →
@@ -58,7 +49,8 @@ where the compared inputs and approximants agree. -/
         ((fixRead phrase scope secondInvariant second).get secondExists) :=
   fun phrase scope => (fixRead_laws phrase scope).coherent
 
-/-- COHERENCE, read through `meaningOn`. -/
+/-- At points with the same environment, `meaningOn` gives the same result for
+either derivation of safety. -/
 @[trust_claim] theorem meaningOn_coherent {context : Syntax.Core.Ctx}
     {judgment : Syntax.Core.Judgment} (phrase : Syntax.Core.Phrase context judgment)
     {first second : Region context} (firstSafe : Safe phrase first)
@@ -105,11 +97,11 @@ at the initial state's value and outer environment `point`. -/
     (fixRead_coherent body (FixScope.root state result context) _ _ _ _) _ _ firstFamily
     secondFamily families _ _ (by rw [Invariant.entry_val, Invariant.entry_val, sameState])
 
-/-- BODY-EQ: two `fix` programs whose initial states agree and whose bodies'
-readings agree, on every pair of invariants the rule could choose, mean the
-same law at points that hold the same environment. The bodies may differ as
-syntax. Agreement of readings is `FixAgree`: equal laws at points with the same
-environment, at approximants equal at points with the same invariant state. -/
+/-- Two `fix` programs with the same initial state have the same law at a
+common environment if their bodies satisfy `FixAgree` for every pair of
+admissible invariants. This allows us to change the body as long as its
+readings agree whenever the recursive approximations agree on common states.
+-/
 @[trust_claim] theorem fix_congr_body {context : Syntax.Core.Ctx} {state result : Syntax.Type.Ty}
     {firstInit secondInit : Syntax.Core.Phrase context (.val state)}
     {firstBody secondBody : Syntax.Core.Phrase
@@ -146,7 +138,8 @@ environment, at approximants equal at points with the same invariant state. -/
   exact bodies _ _ _ _ firstFamily secondFamily families _ _
     (by rw [Invariant.entry_val, Invariant.entry_val, sameState])
 
-/-- BODY-EQ, read through `meaningOn` on one region. -/
+/-- Use agreement of the bodies to equate the two `meaningOn` interpretations
+on a single region. -/
 @[trust_claim] theorem meaningOn_fix_congr_body {context : Syntax.Core.Ctx}
     {state result : Syntax.Type.Ty} {firstInit secondInit : Syntax.Core.Phrase context (.val state)}
     {firstBody secondBody : Syntax.Core.Phrase
@@ -176,13 +169,10 @@ environment, at approximants equal at points with the same invariant state. -/
         rw [show firstPoint = secondPoint from Subtype.ext same]
         exact inits secondPoint) bodies point point rfl
 
-/-- RESTRICTION. A phrase safe on a region is safe on every subset of it. The
-regions need not be measurable: every premise is pointwise in the
-environment, and a bind keeps its continuation region.
-
-The inclusion premise says every environment in `smaller` belongs to
-`larger`. The conclusion constructs the semantic definedness evidence on
-`smaller` from that on `larger`, for value, tuple, and computation judgments. -/
+/-- A phrase safe on `larger` is safe on any subset `smaller`. Every premise
+is pointwise in the environment. In particular, we can keep the continuation
+region of a bind, so we need no measurability assumption on the two outer
+regions. -/
 @[trust_claim] theorem safe_restrict :
     {context : Syntax.Core.Ctx} →
       {judgment : Syntax.Core.Judgment} →
@@ -193,7 +183,8 @@ The inclusion premise says every environment in `smaller` belongs to
       Safe phrase smaller :=
   fun phrase => (phrase_laws phrase).restrict
 
-/-- RESTRICTION for a `fix` body's reading, at a fixed invariant. -/
+/-- Restrict a reading of a `fix` body to a smaller region while keeping the
+invariant fixed. -/
 @[trust_claim] theorem fixRead_restrict :
     {state result : Syntax.Type.Ty} →
       {context current : Syntax.Core.Ctx} →
@@ -207,12 +198,9 @@ The inclusion premise says every environment in `smaller` belongs to
       (fixRead phrase scope invariant smaller).Dom :=
   fun phrase scope => (fixRead_laws phrase scope).restrict
 
-/-- RESTRICTION, for meanings: on a subset, the meaning is the restriction.
-
-`included` embeds each environment of `smaller` into `larger`, and `safe`
-gives the phrase a mathematical meaning on `larger`. `safe_restrict`
-constructs its safety on the subset. At the same underlying environment, the
-two interpretations return the same value or law. -/
+/-- `safe_restrict` gives a proof of safety on `smaller`. Interpreting the
+phrase there gives the same value or law as first embedding the environment
+into `larger` with `included`. -/
 @[trust_claim] theorem meaningOn_restrict {context : Syntax.Core.Ctx}
     {judgment : Syntax.Core.Judgment} (phrase : Syntax.Core.Phrase context judgment)
     {larger smaller : Region context} (included : ∀ point, smaller point → larger point)
@@ -221,8 +209,8 @@ two interpretations return the same value or law. -/
       meaningOn phrase larger safe ⟨point.val, included _ point.property⟩ :=
   denoteOn_coherent phrase smaller larger _ safe _ _ rfl
 
-/-- THE EMPTY DOMAIN, first half: safety on the empty region needs every
-structural premise. -/
+/-- Even on the empty region, safety implies all the structural premises of
+the phrase. -/
 @[trust_claim] theorem structural_of_safe_empty :
     {context : Syntax.Core.Ctx} →
       {judgment : Syntax.Core.Judgment} →
@@ -231,7 +219,8 @@ structural premise. -/
       Structural phrase :=
   fun phrase => (phrase_laws phrase).empty.mp
 
-/-- THE EMPTY DOMAIN for a `fix` body's reading, first half. -/
+/-- A reading of a `fix` body on the empty region implies its structural
+premises. -/
 @[trust_claim] theorem fixStructural_of_read_empty :
     {state result : Syntax.Type.Ty} →
       {context current : Syntax.Core.Ctx} →
@@ -243,9 +232,8 @@ structural premise. -/
       FixStructural phrase scope :=
   fun phrase scope invariant => ((fixRead_laws phrase scope).empty invariant).mp
 
-/-- THE EMPTY DOMAIN, second half: a phrase whose structural premises hold is
-safe on the empty region, where its meaning is the unique morphism out of the
-empty subspace. -/
+/-- The structural premises suffice for safety on the empty region. The
+meaning is the unique morphism from the empty subspace. -/
 @[trust_claim] theorem safe_empty_of_structural :
     {context : Syntax.Core.Ctx} →
       {judgment : Syntax.Core.Judgment} →
@@ -254,7 +242,8 @@ empty subspace. -/
       Safe phrase (Measure.Set.empty : Region context) :=
   fun phrase => (phrase_laws phrase).empty.mpr
 
-/-- THE EMPTY DOMAIN for a `fix` body's reading, second half. -/
+/-- The structural premises of a `fix` body suffice to give it a reading on
+the empty region. -/
 @[trust_claim] theorem fixRead_empty_of_structural :
     {state result : Syntax.Type.Ty} →
       {context current : Syntax.Core.Ctx} →
@@ -266,8 +255,8 @@ empty subspace. -/
       (fixRead phrase scope invariant (Measure.Set.empty : Region current)).Dom :=
   fun phrase scope invariant => ((fixRead_laws phrase scope).empty invariant).mpr
 
-/-- THE EMPTY DOMAIN. A phrase is safe on the empty region exactly when its
-structural premises hold. -/
+/-- A phrase is safe on the empty region exactly when its structural premises
+hold. -/
 @[trust_claim] theorem safe_empty_iff {context : Syntax.Core.Ctx} {judgment : Syntax.Core.Judgment}
     (phrase : Syntax.Core.Phrase context judgment) :
     Safe phrase (Measure.Set.empty : Region context) ↔ Structural phrase :=

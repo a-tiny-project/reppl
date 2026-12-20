@@ -331,8 +331,8 @@ theorem frontCell_takes (count : Nat) (child : Var L Nodes) (placeSafe : Safe pl
   front_takes count _ pointSafe placeSafe (Safe.pair (Safe.var _) (Safe.var _)) latent residual
     (pair_child (.var .head) child _ (Safe.var _) _ latent residual)
 
-/-- GROWN. The node a `growFit count` extension drew, read off the frame
-without the old nodes, is the node at `count`. -/
+/-- After a `growFit count` extension, reading the new node from the frame
+without the old nodes gives the node at position `count`. -/
 theorem grown_entry (count : Nat) (child : Var L Nodes)
     (given : Substitution [Nodes, Nodes] (Nodes :: (L ++ Δ)))
     (grown : given .head = .var (.tail (RePPL.Ch.Syntax.Binding.Append.inFront (Δ := Δ) child)))
@@ -354,8 +354,8 @@ theorem grown_entry (count : Nat) (child : Var L Nodes)
       | .tail .head => nodes ▸ Safe.var _)
     grown nodes safe safe' _ (frontCell_takes count child placeSafe pointSafe latent residual)
 
-/-- KEPT. A node of the old nodes, read off the frame without them, is the
-grown network's node at the same place. -/
+/-- Reading an old node from the frame without the old nodes gives the node at
+the same position in the extended network. -/
 theorem kept_place (count : Nat) {index : Nat} (within : index < count) (child : Var L Nodes)
     (placeSafe : Safe place Measure.Set.univ)
     (safe : Safe ((placeAt index (.head : Var (Nodes :: (L ++ Δ)) Nodes)).subst

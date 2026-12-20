@@ -134,18 +134,13 @@ ch def body (shape : ℝ>0) (rate : ℝ>0) ⊢ Prob ℝ>0 :=
   | inl above => direct
   | inr below => boost
 
-/-- Draws a strictly positive continuous quantity (such as a Poisson event rate,
-precision, or positive waiting time) from a Gamma distribution with `shape` and
-`rate`, having mean `shape / rate` and variance `shape / rate²`.
+/-- `gamma shape rate` returns a positive real with mean `shape / rate` and
+variance `shape / rate²`. Both arguments must be positive. For example, we can
+use a gamma draw as the rate of a Poisson process.
 
-Returns a `Prob ℝ>0` draw implemented using Marsaglia-Tsang rejection for
-`shape ≥ 1` and the shape-boost reduction for `shape < 1`.
-
-**Obligations.** Both `shape` and `rate` must have strictly positive type
-`ℝ>0`. Promotion to `Prob ℝ>0` is kernel-proved over all positive parameters.
-
-**Surface spelling.** `let g ← RePPL.Distributions.Gamma.Code.gamma shape rate`
-inside a `ch def` `do`-block. -/
+For `shape ≥ 1` we use the Marsaglia-Tsang rejection sampler. For a smaller
+shape we first draw at the larger shape `shape + 1` and transform the result.
+-/
 @[api distributions, trust_claim] ch def gamma (shape : ℝ>0) (rate : ℝ>0) ⊢ Prob ℝ>0 := body
 
 /-! ### The law -/

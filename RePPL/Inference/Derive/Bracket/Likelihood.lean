@@ -312,7 +312,6 @@ def callCeilingBeneath (value : Expr) (subject draw : MessageData) (drawn scopes
   let some (_, callSame, callBottom, callLayers) := writtenOverNothing? called
     | return .error m!"the call of `{name}` is not read as its arguments"
   let drawnTerm ← drawnList drawn
-  -- Each argument the peak reads, read below every binder.
   let mut outerArguments ← mkAppOptM ``Syntax.Binding.Assignment.nil #[some outerScope]
   let mut readsBelow ← mkAppOptM ``reads_nil_beneath
     #[some outerScope, some drawnTerm, none,
@@ -338,7 +337,6 @@ def callCeilingBeneath (value : Expr) (subject draw : MessageData) (drawn scopes
     outerArguments ← mkAppM ``Syntax.Binding.Assignment.cons #[below, outerArguments]
   let reads ← mkAppM ``reads_of_same #[drawnTerm, innerSame, readsBelow]
   let outer ← mkAppM ``Syntax.Binding.Assignment.substitution #[outerArguments]
-  -- Every argument of the call is pure, computed on the argument.
   let mut argumentsPure ← mkAppM ``pure_nil #[← mkAppM ``Syntax.Binding.Assignment.substitution #[callBottom]]
   for h : position in [0:callLayers.size] do
     let (_, argument) := callLayers[position]
@@ -435,7 +433,6 @@ partial def likelihoodFacts (likelihood : Expr) (fuel : Nat := 4) :
               #[valueSafe, likelihoodSafe]
             return .ok { pure := ceiling.valuePure, bounded, positive }
         | .error line =>
-            -- A call-free value with a range is bounded by its range.
             unless ← callFree operand do return .error line
             let some purity ← argumentPure? operand | return .error line
             let some range ← Density.Range.readRange? reduced | return .error line
@@ -615,9 +612,11 @@ partial def namedHeads (value : Expr) (fuel : Nat) (names : Array Name := #[]) :
   let some (body, _) ← unfoldNamedValueOnce? reduced | return names
   namedHeads body (fuel - 1) (names.push name)
 
-/-- Read a threshold likelihood's facts: the test is reached within the fuel,
-its first branch has a range above zero, and its literal is above zero. A
-literal at zero leaves no region below it. -/
+/-- Recognize a threshold likelihood when we can reach the test within the
+reduction budget, the first branch has a positive lower bound and the
+threshold literal is positive. At zero there is no interval below the
+threshold. We simplify named phrases under the purity proof so we can use the
+evaluator's equations directly. -/
 def thresholdFacts (likelihood : Expr) (fuel : Nat := 4) :
     TacticM (Except MessageData ThresholdFacts) := do
   let test ← match ← thresholdTest likelihood fuel with
@@ -648,9 +647,6 @@ def thresholdFacts (likelihood : Expr) (fuel : Nat := 4) :
   let partial_ ← mkAppOptM ``Density.Likelihood.Threshold.ite_below #[none, none, none, none, none, some testPure,
     some conditionPure, some leftPure, some upper]
   let readsType := (← whnf (← inferType partial_)).bindingDomain!
-  -- The condition reads the draw only through the evaluator, so the proof
-  -- unfolds its named phrases and applies the arm equations. `simp` rewrites
-  -- each name beneath the condition's purity proof, which `unfold` cannot.
   let evaluated ← `(tactic| simp only [$(mkIdent `phrase_eval):ident, RePPL.Ch.Syntax.Core.Var.get] <;> rfl)
   let readsTactic ← (← namedHeads test.condition fuel).foldrM (init := evaluated)
     fun name tactic => `(tactic| (simp only [$(mkIdent name):ident]; $tactic))
@@ -724,10 +720,11 @@ def checkConditionRules : MetaM Unit := withoutModifyingState do
   discard <|
     ruleArguments ``Density.Likelihood.condition_lawNormalizable_charged_of_eq chargedBinders
 
-/-- Apply one conditioning rule at a law kernel. The facts fill the rule's
-binders in order; the last is built from its type once the others are
-assigned, since the charged region's type names the prior's interpretation.
-The line says why the rule does not close. -/
+/-- Apply a conditioning rule to a kernel. We supply the known facts in binder
+order and construct the last argument from its type. This order matters
+because the region of positive mass depends on the interpretation of the
+prior. We leave any goals already named by the enclosing derivation to that
+derivation. If the rule fails, return the reason. -/
 def applyRule (goal : MVarId) (rule : Name) (binders : Array (Name × Name)) (facts : Array Expr)
     (last : Expr → MetaM Expr) : TacticM (Option MessageData) := do
   let (closing, arguments, found) ← ruleArguments rule binders
@@ -738,13 +735,8 @@ def applyRule (goal : MVarId) (rule : Name) (binders : Array (Name × Name)) (fa
         return some refusal
     unless ← isDefEq found.back! (← last (← instantiateMVars (← inferType found.back!))) do
       return some refusal
-    -- A goal the kernel already named, such as the evidence of a transported
-    -- model, is the enclosing derivation's to close.
     let before ← getMVars (← instantiateMVars (← goal.getType))
     let goals := (← goal.apply (mkAppN closing arguments)).filter (!before.contains ·)
-    -- The canonical first-order reading carries its body's safety explicitly.
-    -- This body is exactly a score of the certified likelihood returning the
-    -- sampled variable, so its two constructors need no additional premise.
     let goals ← goals.filterM fun side => side.withContext do
       let type ← instantiateMVars (← side.getType)
       unless type.isAppOf ``Density.Likelihood.ConditionBody do

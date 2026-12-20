@@ -1265,11 +1265,10 @@ equals `jointJeffreysAgainst`). -/
       (Shape.enumerate [observations]) (Shape.mem_enumerate [observations]) _)
     packedInt
 
-/-- Certified global `upperBoundExt` law for finite SDOS across ALL table pairs
-`(joint, proposal)`: on every valid pair (`ValidTables`), the single-draw trial
-has exact finite expectation equal to `jointJeffreysAgainst`; on every invalid
-pair (`¬ ValidTables`), refusal returns `dirac (.inl ())` with extended integral
-`+∞`, upper-bounding `jointJeffreysAgainst` unconditionally without clipping. -/
+/-- For valid joint and proposal tables, the single-draw trial has finite
+expectation `jointJeffreysAgainst`. For invalid tables it returns `dirac (.inl
+())`, whose extended integral is `+∞`. We thus obtain an upper bound for every
+pair of tables without clipping the result. -/
 @[trust_claim] theorem finiteSDOS_guarded_upperBoundExt
     {TableSp : Space ((Shape.Index [observations] → Shape.Index [latents] → NNReal) ×
       (Shape.Index [observations] → Shape.Index [latents] → NNReal))}

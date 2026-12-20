@@ -396,7 +396,6 @@ theorem step_safe (varianceS : Safe likelihoodVariance Set.univ)
 
 section StateAfterSafe
 
--- Consume the update reading rather than unfolding its scalar implementation.
 attribute [local irreducible] step stepCore updateCore
 
 theorem stateAfter_safe (varianceS : Safe likelihoodVariance Set.univ)
@@ -482,9 +481,7 @@ theorem step_apply (varianceS : Safe likelihoodVariance Set.univ)
 
 section StateAfterReading
 
--- Expose the semantic list carrier to local reading rewrites.
 attribute [local implicit_reducible] Probability.QuasiBorel.Space.list
--- The fold reading composes the proved update rather than expanding its density.
 attribute [local irreducible] step stepCore updateCore
 
 /-- One induction reads the data fold as the existing ordered `foldAt` law. -/
@@ -1068,7 +1065,6 @@ end Telescoping
 
 section TelescopingBlock
 
--- Read the existing fold and selector laws without unfolding their code.
 attribute [local irreducible] stateAfter earlierItems
 
 variable {context : Ctx} {n : Nat}

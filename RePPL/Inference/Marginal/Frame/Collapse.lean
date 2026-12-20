@@ -45,17 +45,14 @@ namespace Collapse
 
 def program (collapse : Collapse Γ A) := Code.bind collapse.residual collapse.readback
 
-/-- Delivery-realization proposition for a `Collapse Γ A` exhibit against a
-target `SFinite` law family `law`: certifies that `collapse.residual` and
-`collapse.readback` are globally safe, that `collapse.readback` matches
-`collapse.after.readback`, and that `Code.bind collapse.residual collapse.readback`
-denotes `law` identically (which also implies equal total mass with `residual`).
+/-- A marginalization preserves the model law if running the residual program
+and then sampling the variables it eliminated (*readback*) recovers the
+original law at each input.
 
-Discharged automatically by `J.collapse` and stored inside `Collapsed M`'s
-`Answer.realization` proof.
-
-Internal realization predicate of the `Collapsed` request interface. Surface
-users obtain it indirectly via `marginalize` and `Collapsed.realizes`. -/
+`Realizes` requires both programs to be safe and the readback to agree with
+the one specified by the exit frame. Since readback is a probability
+computation, it preserves the total mass of the residual program. `J.collapse`
+proves this realization condition for the result of `marginalize`. -/
 @[api marginalization]
 structure Realizes (collapse : Collapse Γ A)
     (law : Hom (environment Γ) (SFinite.object (space A))) : Prop where

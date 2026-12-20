@@ -7,16 +7,11 @@ public import RePPL.Distributions.Prelude.Normal
 public import RePPL.Distributions.Prelude.Uniform
 public import RePPL.Distributions.Prelude.Categorical
 
-/-! Named distributions as Church programs, with every fact `derive` reads for
-them.
+/-! The only primitive random draw here is uniform on the unit interval. We
+define Bernoulli, normal, uniform and categorical distributions as ordinary
+`ch def` programs in terms of that draw.
 
-Each is an ordinary `ch def` over the one random primitive, Uniform on the unit
-interval, so a program that draws from one is a Church program like any other.
-`Tests/Ch/Surface/Notation/Main.lean` checks each against the library term it replaces.
-
-Each family's source lives in its own module: `Prelude.Bernoulli`,
-`Prelude.Normal`, `Prelude.Uniform` and `Prelude.Categorical`. A program that
-only draws imports the one it uses. This module imports them all, with the
-Gaussian density and derivative rules and the categorical call's derivative
-rules.
--/
+For a single family we can import its module, e.g.
+`RePPL.Distributions.Prelude.Bernoulli`. This module imports all four families
+together with the Gaussian density and derivative rules and the derivative
+rules for categorical draws. -/

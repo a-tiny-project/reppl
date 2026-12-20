@@ -158,7 +158,6 @@ def _root_.RePPL.Inference.Derive.Trace.Evidence.Refutation.transport (negation 
   if links.isEmpty then
     if negation.hasMVar then throwError "negative evidence has an open proof"
     let type ← whnfR (← inferType negation)
-    -- Reducible normalization can leave `Not P` folded for a local assumption.
     let proposition ← if type.isAppOfArity ``Not 1 then pure (type.getArg! 0)
     else if type.isForall then pure type.bindingDomain!
     else throwError "negative evidence input is not a negation"

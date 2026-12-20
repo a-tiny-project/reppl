@@ -366,7 +366,8 @@ pub fn buildLoop(ctx: *ir.Context, bound: i64) !*ir.Operation {
     return buildCoinLoop(ctx, bound);
 }
 
-/// The coin loop with no bound: it runs until an attempt accepts.
+/// Repeat the coin experiment until an attempt succeeds, with no bound on the
+/// number of attempts.
 pub fn buildExactLoop(ctx: *ir.Context) !*ir.Operation {
     return buildCoinLoop(ctx, null);
 }
@@ -871,8 +872,8 @@ const WrittenFold = struct {
     }
 };
 
-/// `t ↦ foldr (_ v ↦ 2 v + 1) t [(), …, ()]` over `count` units the program
-/// writes, at three reals.
+/// Build a list of `count` units and fold it from the right. Each step maps the
+/// three entries of the state `v` to `2 v + 1`.
 pub fn buildWrittenFold(ctx: *ir.Context, count: usize) !*ir.Operation {
     return buildProgram(ctx, written_tensor, written_tensor, WrittenFold{ .count = count });
 }
@@ -916,8 +917,9 @@ const GivenChain = struct {
     }
 };
 
-/// `(t, xs) ↦ foldl (s x ↦ 2 s + x) t xs` over a list of reals the program
-/// is given, at three reals, with room for `capacity` node words of it.
+/// Fold a list of reals from the left, updating a state of three reals by `s ↦
+/// 2 s + x` for each element `x`. Reserve `capacity` words for the input
+/// records.
 pub fn buildGivenChain(ctx: *ir.Context, capacity: i64) !*ir.Operation {
     const module = try buildProgram(ctx, given_argument, written_tensor, GivenChain{});
     errdefer module.erase();
@@ -957,8 +959,8 @@ const DrawnChain = struct {
     }
 };
 
-/// `(p, xs) ↦ foldl (s _ ↦ (s.2, u)) p xs`, a draw `u` in every turn of a
-/// chain over a list of reals the program is given.
+/// Fold the input list from the left. For each element draw a fresh `u` and
+/// replace the pair `s` by `(s.2, u)`.
 pub fn buildDrawnChain(ctx: *ir.Context, capacity: i64) !*ir.Operation {
     const module = try buildProgram(ctx, drawn_chain_argument, drawn_pair, DrawnChain{});
     errdefer module.erase();
@@ -1008,8 +1010,8 @@ const DrawnFold = struct {
     }
 };
 
-/// `p ↦ foldr (_ s ↦ (s.2, u)) p [(), …, ()]`, a draw `u` in every turn of a
-/// fold over `count` units the program writes.
+/// Build a list of `count` units and fold it from the right. Each step draws a
+/// fresh `u` and replaces the pair `s` by `(s.2, u)`.
 pub fn buildDrawnFold(ctx: *ir.Context, count: usize) !*ir.Operation {
     return buildProgram(ctx, drawn_pair, drawn_pair, DrawnFold{ .count = count });
 }
@@ -1059,8 +1061,8 @@ const TableOfFunctions = struct {
     }
 };
 
-/// `(t, x) ↦ [f i (f i x) | i]` where `f = [y ↦ t[i] y | i]` is a tensor of
-/// functions, at three reals.
+/// Form a tensor of three functions `f[i](y) = t[i] * y`. Apply each function
+/// twice to `x` and return the three results.
 pub fn buildTableOfFunctions(ctx: *ir.Context) !*ir.Operation {
     return buildProgram(ctx, table_argument, written_tensor, TableOfFunctions{});
 }
@@ -1100,9 +1102,9 @@ const WideTable = struct {
     }
 };
 
-/// `(t, x) ↦ [f i (f i x) | i]` where `f = [y ↦ (∑ t[i]) y | i]`: each
-/// function reads a row of 4,096 reals of the argument, which together are
-/// wider than a closure heap of 64 KiB.
+/// For each row `i`, apply `f[i](y) = (∑ t[i]) * y` twice to `x`. Each function
+/// reads a row of 4,096 reals. Together the rows exceed the 64 KiB available in
+/// the closure heap.
 pub fn buildWideTable(ctx: *ir.Context) !*ir.Operation {
     return buildProgram(ctx, wide_table_argument, written_tensor, WideTable{});
 }

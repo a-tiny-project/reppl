@@ -551,16 +551,13 @@ noncomputable def laneEncoding (valuesSafe : Safe values Measure.Set.univ) :
   Space.pair (meaning (laneRead values Var.head) (laneRead_safe valuesSafe Var.head))
     (Space.pair (Space.first _ _) (Hom.comp (Space.second _ _) (Space.second _ _)))
 
-/-- Single-lane weighted-step rule for IBIS plates: builds a properly weighted
-sampler (`weightedSamplerAt`) for one plate step, keeping the shared parameter
-unchanged and multiplying its weight by `body`'s exact total mass at the lane's
-entry of `values`.
+/-- Update one particle for the next observation in an IBIS plate. Keep its
+shared parameter and multiply its weight by the total mass of `body` at the
+corresponding entry of `values`.
 
-Requires `Safe values`, `Pure values`, and a law-level `Mass` (`IntegralAnswer`
-of `1`) for `body` at every lane's environment `laneEncoding valuesSafe`.
-
-Building block used by `ibisAt` and custom plate filters. Surface users
-typically invoke `apply_rule ibis`. -/
+The proof requires `values` to be safe and pure, together with an exact mass
+computation for `body` at every environment given by `laneEncoding
+valuesSafe`. `ibisAt` uses this step when we invoke `apply_rule ibis`. -/
 @[api rules, macro_inline, trust_claim] def laneStepAt {encode : Hom X (environment context)}
     (valuesSafe : Safe values Measure.Set.univ) (valuesPure : Pure values)
     (mass : IntegralAnswer
@@ -585,16 +582,12 @@ typically invoke `apply_rule ibis`. -/
               | head => exact Ch.Meaning.Safe.Values.var_apply _ _ _
               | tail boundVar => exact Ch.Meaning.Safe.Values.var_apply _ _ _))
 
-/-- Generic plate-transport rule: transports any law-based inference `Answer`
-for the sequential fold `Code.foldM prior (plateStep values body) (plateRows shape)`
-back to the collapsed plate `Code.collapse prior (.vmap values body)` without
-changing the delivered exhibit, via `plate_chainAt`.
+/-- Reuse an answer about a sequential fold over the rows of a plate to answer
+the same request about `Code.collapse prior (.vmap values body)`.
 
-Requires global safety of `prior`, `values`, and `body`, plus a `LawAnswer`
-for the folded plate program.
-
-Law-level transport underlying `ibisAt` and custom refreshed plate filters.
-Surface users normally apply `apply_rule ibis`. -/
+Given global safety of `prior`, `values` and `body`, `plate_chainAt`
+identifies the law of the fold with that of the collapsed plate. This lets
+`ibisAt` and variants with refresh steps keep the original exhibit. -/
 @[api rules, macro_inline, trust_claim] def plateAt
     {request : Core.Request (Core.Law.LawFamily (environment context) (space shared))}
     {prior : Code context .sfin shared}

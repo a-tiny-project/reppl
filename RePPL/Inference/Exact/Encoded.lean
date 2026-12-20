@@ -283,20 +283,14 @@ abbrev ChurchRealIntegralAnswer (source : Space α) (environment : FirstOrderCon
   Plan.ChurchRealIntegralAnswer source environment result encoding.encode encoding.measurable grade
     program integrand
 
-/-- Encoded `Answer` type alias behind `Density program reference`: wraps
-`Deterministic.ChurchDensityCodeAnswer` using the inferred
-`Encoding source environment`, delivering pure finite nonnegative λCh code over
-`(context, ty)` that evaluates a jointly measurable Radon-Nikodym density of
-`program` against `reference` (defaulting to `stock_reference`).
+/-- `request d : Density program ν := derive` asks for a Radon-Nikodym density
+of the model with respect to `ν`. Omit `ν` to use `stock_reference`, or use
+`(law q)` to take the law of another program as the reference.
 
-Discharges safe denotation of `program`, exact fiberwise density reconstruction
-against `reference`, and pure finite λCh realization at every encoded parameter
-and point.
-
-Surface users write `request d : Density program := derive`,
-`request d : Density program ν := derive`, or
-`request d : Density program (law q) := derive` rather than filling `source`,
-`environment`, `result`, and `encoding` by hand. -/
+The result is pure λCh code for a finite nonnegative function of the
+parameters and the evaluation point. The proof establishes safety of the
+model, joint measurability of the density and recovery of the model measure by
+integration against the reference at every encoded parameter. -/
 @[api requests]
 abbrev ChurchDensityCodeAnswer (source : Space α) (environment : FirstOrderContext context)
     (result : FirstOrder ty) (grade : Grade) (program : Code context grade ty)

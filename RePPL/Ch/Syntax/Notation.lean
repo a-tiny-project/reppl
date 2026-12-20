@@ -183,7 +183,6 @@ partial def contextSyntax (stx : Lean.Syntax) (fuel : Nat := Type.Glyph.depthLim
             context ← `((List.cons $(← Type.Glyph.typeSyntax entry) $context : RePPL.Ch.Syntax.Core.Ctx))
           return context
       | `($_ :: $_) =>
-          -- A cons reads innermost first, the reverse of every other context here.
           Lean.Macro.throwErrorAt stx "a context lists types outermost first. Extend a context `Γ` \
         as `(Γ, τ) ⊢ …`, whose innermost entry is `τ`."
       | _ => return ⟨stx⟩

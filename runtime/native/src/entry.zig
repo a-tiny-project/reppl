@@ -343,8 +343,8 @@ pub fn compile(
     return @backingInt(Outcome.ok);
 }
 
-/// `compile`, for a module whose argument is a pair with its first part held:
-/// the keys are the module's own, and `hold` binds the part before any call.
+/// Compile a module whose argument is a pair. We keep the module's type keys
+/// and bind the first component with `hold` before making any calls.
 pub fn compileHolding(
     module: [*]const u8,
     module_length: usize,
@@ -1106,8 +1106,9 @@ pub fn compileFragment(
     return compileRoute(.deterministicFragment, module, module_length, argument_key, argument_key_length, answer_key, answer_key_length, budget, backend, device_ordinal, handle, refusal);
 }
 
-/// Compile to lanes on `backend`, the CPU included, or refuse: the route a
-/// caller asks for to run a program on the CPU as an array backend runs it.
+/// Compile the program for lane execution on `backend`. Choosing the CPU here
+/// lets us use the same execution model as an array backend. Fail if the
+/// requested backend cannot run the program this way.
 pub fn compileLanes(
     module: [*]const u8,
     module_length: usize,

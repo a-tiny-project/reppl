@@ -83,21 +83,17 @@ request_facts {
   category := some .weightedDraw
   schema? := some .weighted }
 
-/-- Surface request name for a properly weighted sampler of a λCh `Measure`
-program: delivers normalized `Prob` code returning `(x, w)` with finite
-nonnegative weight `w` whose expected weighted point mass equals the target's
-unnormalized law (including absolute scale and zero mass). With `(count := n)`
-(`n > 0`), delivers a population of `n` weighted particles whose expected
-weighted empirical measure equals the target.
+/-- `WeightedSampler p` asks for a sampler that returns a value `x` and a
+finite nonnegative weight `w`. For every nonnegative measurable function `f`,
+the expectation of `w · f(x)` must equal the integral of `f` against the
+measure denoted by `p`. We call this property *proper weighting*. Taking `f`
+to be the constant one shows that the expected weight is the total mass, even
+when that mass is zero.
 
-An answer discharges safe denotation of the target, safe `Prob` denotation of
-the delivered sampler, and proper weighting at every encoded parameter
-(establishing unbiasedness of `w · f(x)` for every nonnegative measurable `f`,
-without claiming low variance).
-
-Surface syntax: `request s : WeightedSampler p := derive` (elaborating to
-`Algorithms.Requests.Encoded.WeightedSamplerAnswer`) or
-`request pop : WeightedSampler p (count := n) := by apply_rule smc ...`. -/
+`WeightedSampler p (count := n)` asks for a population of `n > 0` particles
+whose expected weighted empirical measure equals the target. In both cases the
+answer proves that the model and sampler are well defined and establishes the
+identity at every parameter. The variance can still be large. -/
 @[api requests]
 def _root_.RePPL.Inference.Weighted.Request.WeightedSampler :
     Core.RequestMetadata.State.Algorithms.Command.RequestName :=

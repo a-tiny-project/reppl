@@ -22,11 +22,20 @@ namespace RePPL.Ch.Syntax.Walk.Step
 
 open Lean Meta
 
-/-- Give a fold of `Phrase.walk` the smart unfolding structural recursion would
-have given it, built from `walkImpl`'s: `f (ctor fields) rest` unfolds to the
-algebra's arm at `fields` with each child still written `f child`, and `f` on a
-stuck phrase does not unfold. Lean reads the declaration by name. The kernel
-never does, and checks it against the fold like any other definition. -/
+/-- Give a fold defined with `Phrase.walk` the unfolding behavior of
+structural recursion. For `f (ctor fields) rest`, expose the corresponding arm
+with each recursive call still written as `f child`. Leave `f` folded when the
+constructor is unknown.
+
+We start with the smart unfolding definition of `walkImpl`. We place the
+marker under the arm's trailing binders so that after beta reduction, weak
+head reduction stops before entering the body. Keeping the arguments inside
+the marker also keeps `smartUnfoldingReduce?` from visiting each one on every
+step. We wrap a function-valued motive in `id` so the test for a class can
+stop at the head of the type.
+
+Lean looks up the smart unfolding declaration by name. The kernel checks its
+definition against the fold in the usual way. -/
 meta def addFoldUnfolding (fold : Name) : MetaM Unit := do
   let info ← getConstInfoDefn fold
   let walkImpl := `RePPL.Ch.Syntax.Core.Phrase.walkImpl
@@ -56,10 +65,6 @@ meta def addFoldUnfolding (fold : Name) : MetaM Unit := do
       unless args[field.numParams]! == alg do return none
       let arm := opened.getAppArgs[field.numParams + field.i]!
       return some (arm.beta (args.extract (field.numParams + 1) args.size))
-    -- The match leaves a fold's own trailing arguments applied outside it, and a marked
-    -- alternative stops whnf only with the marker at the head after beta. Sink the marker
-    -- under the arm's binders for those arguments so the step stops where a structural
-    -- definition's would, instead of whnf running on into the arm's body.
     let rec sink (data : MData) : Nat → Expr → Expr
       | 0, body => .mdata data body
       | count + 1, .lam name type body info => .lam name type (sink data count body) info
@@ -68,12 +73,7 @@ meta def addFoldUnfolding (fold : Name) : MetaM Unit := do
       match sub with
       | .mdata data inner => (armOf inner).map (sink data extras)
       | other => armOf other
-    -- Keep those arguments inside the match marker: `smartUnfoldingReduce?` walks every
-    -- argument of an application above the marker, with no cache, on each step.
     let trailing := spine.extract 5 spine.size
-    -- Each match step telescopes every alternative's type to test it for a class. A fold whose
-    -- motive is a function type sends that test through the whole function type, binder
-    -- instances included, once per alternative. Behind `id` the test stops at the head.
     let hideMotive (matched : Expr) : MetaM Expr := do
       let some matcher ← getMatcherInfo? matched.getAppFn.constName! | return matched
       let hidden ← lambdaTelescope matched.getAppArgs[matcher.getMotivePos]! fun vars body => do

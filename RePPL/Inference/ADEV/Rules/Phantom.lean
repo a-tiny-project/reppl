@@ -446,7 +446,7 @@ theorem PhantomSite.value_eval {ty : Ty} {value : (context, 𝕀) ⊢ ty} (site 
     by_cases selected : lt seed.val (boundary.eval base boundaryPure input).val
     · simp only [Dual.realLt_true selected, selected, ite_true]
     · simp only [Dual.realLt_false selected, selected, ite_false]
-  · -- Boolean η: the returned comparison is its choice of `true` and `false`.
+  ·
     simp only [PhantomForm.source, phrase_eval, BinaryOp.eval, readSeed,
       weakened boundary boundaryPure]
     by_cases selected : lt seed.val (boundary.eval base boundaryPure input).val

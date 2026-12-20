@@ -59,7 +59,6 @@ def rewriteByArm (arm : Name) (e phrase : Expr) (major : Nat) : MetaM (Option Si
       unless ← withTransparency .default (isDefEq pattern actual) do return none
     else unless ← isDefEq pattern actual do
       return none
-  -- The other arguments fix the proofs' types first.
   for (pattern, actual) in proofs do
     pattern.mvarId!.assign (← mkExpectedTypeHint actual (← instantiateMVars (← inferType pattern)))
   for binder in binders do
@@ -86,8 +85,6 @@ def sealedArms (declName : Name) (major : Nat) : Simp.Simproc := fun e => do
   let phrase ← whnfR phrase
   let .const ctor _ := phrase.getAppFn | return .continue
   let env ← getEnv
-  -- `declName.arm_1 … arm_n` are consecutive, one per equation, and the
-  -- first missing index ends them.
   for index in [1:maxArms + 1] do
     let some info := env.find? (declName ++ Name.mkSimple s!"arm_{index}") | return .continue
     if armConstructor? info.type major == some ctor then

@@ -2,25 +2,23 @@ module
 public import RePPL.Ch.Surface.Derived.Basic
 
 public import RePPL.Ch.Meaning.Safe
--- seal owner: proves `denoteOn`'s laws from its body.
 import all RePPL.Ch.Meaning.Safe.Core
 meta import Trust.Claim
 
-/-!
-# Casts on safe regions
+/-! # Casts on safe regions
 
-A cast classifies a value and fails off the carrier. It is safe wherever the
-classified value is. Where the classifier answers a carrier value, the cast
-means that value's Dirac law; elsewhere it means the zero law (`cast_get`).
+A cast is safe wherever its argument is safe. If the classifier returns a
+value in the carrier, the cast gives a point mass at that value. If
+classification fails, the cast gives the zero measure (`cast_get`).
 
-THE CAST LAW. A bind of a cast, whose continuation is safe at every carrier
-value over the region, is safe on the region. It means the zero-extended
-kernel of the continuation: the continuation at the carrier value where the
-classifier answers one, and the zero law elsewhere (`bind_cast_get`). Where the
-classifier answers a carrier value at every environment and the continuation
-is a probability program, the bind promotes to the continuation's law there
-(`promote_bind_cast`).
--/
+Suppose we bind the result of a cast to a continuation that is safe at every
+carrier value over the region. Then the bind is safe on that region. Its law
+agrees with the continuation at the classified value and extends it by zero
+where classification fails (`bind_cast_get`).
+
+If classification always succeeds and the continuation is a probability
+program, we can promote the bind and recover the continuation's law
+(`promote_bind_cast`). -/
 
 @[expose] public section
 
@@ -98,8 +96,8 @@ region is safe on the region. -/
   · rw [Region.bindRegion_extend]
     exact safe_univ _ point
 
-/-- THE CAST LAW. A bind of a cast means the continuation at the carrier value
-where the classifier answers one, and the zero law elsewhere. -/
+/-- Binding the result of a cast gives the law of the continuation at the
+classified value, or the zero measure if classification fails. -/
 @[trust_claim] theorem bind_cast_get {right : Syntax.Type.Grade} {result : Syntax.Type.Ty}
     (classified : Syntax.Core.Val context (.sum .unit domain))
     (body : Syntax.Core.Phrase (domain :: context) (.code right result)) {region : Region context}

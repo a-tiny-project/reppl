@@ -20,7 +20,6 @@ namespace Examples.Papers.KempPerforsTenenbaum2007.Forward
 
 open RePPL.Ch
 
--- ANCHOR: one-marble-forward
 ch def oneMarble ⊢ Prob (Option (ℝ>0 × ℝ>0 × ℝ>0 × ℕ)) := do
   let generated ← Model.forward (dimension := 1) [[()]]
   match generated.2 with
@@ -28,6 +27,5 @@ ch def oneMarble ⊢ Prob (Option (ℝ>0 × ℝ>0 × ℝ>0 × ℕ)) := do
   | bag :: _rest =>
     return inr (generated.1.1, generated.1.2[0], bag.1[0],
       foldr (fun (_draw : Fin [2]) => fun (count : ℕ) => count + 1) 0 bag.2)
--- ANCHOR_END: one-marble-forward
 
 end Examples.Papers.KempPerforsTenenbaum2007.Forward

@@ -448,7 +448,6 @@ expectation is zero. -/
         IntegralParts.const_value _ mean⟩
     rw [Dedekind.sub_self, ← Dedekind.ofRat_zero] at difference
     exact difference
-  -- One term per pair of entries.
   have pair : ∀ first second, HasRealIntegral (draws input)
       (fun table => base.mul (centred first table) (centred second table))
       (if first = second then variance else base.rat 0) := by
@@ -468,7 +467,6 @@ expectation is zero. -/
         exact Dedekind.zero_mul _
       rw [vanish] at cross
       exact cross
-  -- Each row sums to the variance, because the entries are distinct.
   have row : ∀ first, HasRealIntegral (draws input)
       (fun table => Dedekind.additiveLaws.listSum ((Shape.enumerate [count + 1]).map
         fun second => base.mul (centred first table) (centred second table))) variance := by

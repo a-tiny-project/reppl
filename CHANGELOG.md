@@ -1,5 +1,20 @@
 # RePPL changelog
 
+## v26.12.1
+
+- The HTML paper now links to the LAFI preprint, source code and notebook
+  directly below the authors’ affiliations. The library and runtime are unchanged.
+- The README goes directly from the introduction and paper links to
+  installation and usage.
+- The default native library build now fits the memory budget on GitHub’s
+  14 GiB macOS runners. Larger debug test builds keep their own reservation.
+- On macOS the release build omits debug symbols from the native library
+  so it also fits on a 7 GiB runner. Runtime safety checks remain enabled.
+- The Lean documentation now explains how inference scripts construct
+  samplers and proofs, when to import `RePPLRun`, and what Lean checks
+  before confirming a program. The examples describe their inputs and
+  which results they establish.
+
 ## v26.12.0
 
 - A tensor's constant entries can be written in brackets at a tensor type:

@@ -10,18 +10,13 @@ meta import RePPL.Inference.Core.RequestMetadata
 
 namespace RePPL.Inference.Core
 
-/-- Surface request name for global semantic well-definedness of a λCh program:
-`Interpreted program` elaborates to `Safe program Set.univ`, asserting that
-`program` denotes a well-defined law at every environment. Unlike sampler or
-mass requests, it is a pure semantic proposition and delivers no executable
-exhibit.
+/-- Does `program` have a well-defined meaning at every input? `Interpreted
+program` stands for `Safe program Set.univ`. This is a proposition, so an
+answer consists of a proof alone.
 
-Discharged automatically by `derive` for standard programs or proved as a
-subgoal when partial operations or domain guards require explicit safety
-evidence, and many inference rules and `law` references take it as a premise.
-
-Written as `Interpreted myProgram` in premise positions or custom rule
-signatures, and rarely declared as a top-level `request`. -/
+Many inference rules take this proposition as a premise. `derive` can often
+prove it from the program. A partial operation may require a separate proof
+that its input lies in its domain. -/
 @[api extending]
 def Interpreted : Core.RequestMetadata.State.Algorithms.Command.RequestName := {}
 

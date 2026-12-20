@@ -49,12 +49,10 @@ def typeSyntax (stx : Syntax) (fuel : Nat := depthLimit) : MacroM Term :=
 
 syntax chName := ident <|> "_"
 syntax chNames := "[" chName,* "]"
-/-- Quote a probabilistic expression or `do`-block directly into RePPL's core
-`λCh` syntax (`Val` or `Code`) inside an ordinary Lean term, optionally naming
-the free variables in scope before `⊢`.
-
-**Surface spelling.** `ch% normal 0 1` for a closed term, or
-`ch% x, y ⊢ x + y` for an open phrase with bound context names. -/
+/-- Write a λCh expression or `do` block inside a Lean term. For example, `ch%
+normal 0 1` describes a closed computation. In `ch% x, y ⊢ x + y` the names
+before `⊢` refer to the variables in the context. The quotation produces a
+`Val` or `Code` expression. -/
 syntax (name := chTerm) "ch% " (atomic(chNames " ⊢ ") <|> atomic(chName,+ " ⊢ "))? term : term
 syntax (name := foldReturn) "ch_fold_return%" (ppSpace ident " := " term)? : doElem
 syntax (name := stateComponent) "ch_state% " ident num " := " term : doElem
@@ -70,62 +68,43 @@ syntax chIndex := chImplicitIndex <|> chEvidenceIndex <|> chHostIndex
 syntax (name := chFamily) "ch_family% " (ident)? num term : term
 syntax (name := chParameters) "ch_parameters% " chNames term : term
 
-/-- Define a self-contained generative model, deterministic helper function, or
-constant value in RePPL's probabilistic modeling language (`λCh`), registering
-it as both a Lean definition and a model spelling that `derive` and
-`marginalize` can inspect.
+/-- Define a closed model or value and give it a name that we can use in other
+models and inference scripts.
 
-Use `:` for a closed distribution (`Prob τ`), a closed scored model
-(`Measure τ`), a constant value, or a pure function (`τ → σ`).
+For example, `ch def coin : Prob 𝔹 := bernoulli 0.5` defines a fair coin. Use
+`Measure τ` for a model that scores observations. With parameters before `:`
+we obtain a pure function, as in `ch def step x : ℝ := x + 1`. Here the result
+type determines the type of `x`.
 
-**Obligations.** Parameters before `:` denote an object function value
-(`τ → σ`). Because `λCh` separates pure functions from probabilistic
-computations, writing `:` before `Prob σ` or `Measure σ` with parameters is
-refused. For a computation with inputs or a declaration over an outer
-context (`over Γ`), use `⊢` or omit the result type. The binders `{τ : Ty}`,
-`{n : Nat}` and `[NeZero n]` supply indices and evidence. A `host` binder
-carries Lean literal data without proof fields.
-
-**Surface spelling.** `ch def coin : Prob 𝔹 := bernoulli 0.5` or
-`ch def step x : ℝ := x + 1`. The result type here determines the type of
-`x`, so we can omit the argument annotation. -/
+For a computation with inputs or a declaration over an outer context (`over
+Γ`), use `⊢` or omit the result type. Binders such as `{τ : Ty}`, `{n : Nat}`
+and `[NeZero n]` supply indices and evidence. A `host` binder supplies Lean
+literal data without proof fields. -/
 @[api commands]
 syntax (name := chDeclaration) declModifiers "ch" "def" ident chOver* chIndex*
   chParameter* " : " term " := " term : command
 
-/-- Define a parameterized generative model, observation kernel, or value
-expression in RePPL (`λCh`) that takes explicit inputs (such as hyperparameters,
-time steps, or observed datasets) and returns a probability distribution
-(`Prob τ`), a scored unnormalized model (`Measure τ`), or a deterministic value.
+/-- Define a λCh program with inputs in its typing context. For example, `ch
+def flip (p : 𝕀) ⊢ Prob 𝔹 := bernoulli p` defines a family of coin flips
+indexed by a probability. Use `Measure τ` for a scored model. A definition can
+also return a value, as in `ch def add x y ⊢ ℕ := x + y`.
 
-Using `⊢` records the parameters as the program's typing context so other models
-can call it directly and inference tactics (`derive`, `marginalize`) can reason
-symbolically about how outputs depend on inputs.
-
-**Obligations.** Elaborates and typechecks the object-language term against its
-parameter context and grade (`Prob` vs `Measure`) without executing it. The
-generated Lean definition is tagged `chDeclared` and registered as a spelling
-that `derive` may unfold once.
-
-**Surface spelling.** `ch def track (dt : ℝ) (qp qv r : ℝ>0) (ys : List ℝ) ⊢ Measure (ℝ × ℝ) := do …`.
-We can omit the input types when the result and body determine them, as in
-`ch def add x y ⊢ ℕ := x + y`. -/
+Lean checks the body against the declared context and result type. The
+elaborator marks the definition with `chDeclared` and records its syntax so
+that inference tactics can inspect calls to it. -/
 @[api commands]
 syntax (name := chOpenDeclaration) declModifiers "ch" "def" ident chOver* chIndex*
   chParameter* " ⊢ " term " := " term : command
 
-/-- Define a model or value whose body determines its type. For example,
-`ch def weighted w := score w` takes a nonnegative real and produces a
-`Measure Unit`. A `do` block describes a computation. For other
-bodies RePPL first tries to read a value, then a computation.
+/-- Infer the result type from the body. For example, `ch def weighted w :=
+score w` takes a nonnegative real and returns `Measure Unit`. Annotate an
+input, e.g. `(w : ℝ≥0)`, when its uses leave the type ambiguous.
 
-**Obligations.** Each input must have a type determined by its uses or by
-an annotation such as `(w : ℝ≥0)`. Inputs in the header extend the context
-as in a declaration with `⊢`. Write a lambda in the body to build a function
-value. A recursive declaration needs an explicit `Measure` result type.
-
-**Surface spelling.** `ch def shift x := x + 1` or
-`ch def increment := fun x => x + 1`. -/
+A `do` block describes a computation. For other bodies the elaborator first
+tries a value, then a computation. Header parameters extend the context as
+they do with `⊢`. To construct a function value, write a lambda in the body,
+e.g. `ch def increment := fun x => x + 1`. Recursive declarations require an
+explicit `Measure` result type. -/
 @[api commands]
 syntax (name := chInferredDeclaration) declModifiers "ch" "def" ident chOver* chIndex*
   chParameter* " := " term : command

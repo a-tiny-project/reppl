@@ -153,18 +153,12 @@ namespace RePPL.Inference.Exact.Encoded
 
 open Probability Ch.Syntax.Core Ch.Syntax.Type Ch.Carrier.Space
 
-/-- Encoded `Answer` type alias behind `ExactSampler program`: wraps
-`Sampler.Law.exactSamplerAt` over the inferred `Encoding source environment`,
-requiring a normalized `Prob` λCh program whose law equals `program`'s law at
-every encoded parameter.
+/-- `request s : ExactSampler program := derive` asks for a sampler with the
+same law as a probability program. The answer proves that both programs are
+safe and that their laws agree at every encoded parameter.
 
-Discharges safe denotation of `program`, safe `Prob` denotation of the
-delivered exhibit, and exact fiberwise law equality (requiring `program` itself
-to have grade `.prob`).
-
-Surface users write `request s : ExactSampler program := derive` rather than
-instantiating `source`, `environment`, and `encoding` manually, because those carrier
-parameters are filled automatically during elaboration. -/
+The input has grade `.prob`. For a scored model with a known normalizing
+constant, see `NormalizedSampler`. -/
 @[api requests]
 abbrev SampleAnswer {α : Type} {context : Ctx} {ty : Ty} (source : Measure.Space α)
     (environment : FirstOrderContext context) (program : Code context .prob ty)
@@ -174,16 +168,12 @@ abbrev SampleAnswer {α : Type} {context : Ctx} {ty : Ty} (source : Measure.Spac
 
 end RePPL.Inference.Exact.Encoded
 
-/-- Surface request name for an exact sampler of a normalized `Prob` λCh
-program `p`: delivers executable `Prob` λCh code whose probability distribution
-equals `p`'s law identically at every parameter.
+/-- `ExactSampler p` asks for a sampler with the same law as the probability
+program `p` at every parameter value. The answer proves that `p` is well
+defined and that the delivered probability program has this law.
 
-Requires `p` to denote a normalized `Prob` distribution everywhere on its
-parameter domain, and discharges exact law equality between the delivered
-exhibit and `p` (no weighting or normalization factor).
-
-Surface syntax: `request s : ExactSampler p := derive` (elaborating to
-`Requests.Encoded.SampleAnswer`), with executable code extracted via `#deliver s`. -/
+For example, after `request s : ExactSampler p := derive` we can extract the
+sampler with `#deliver draw := s.exhibit`. -/
 @[api requests]
 def RePPL.Inference.Exact.Plan.ExactSampler :
     RePPL.Inference.Core.RequestMetadata.State.Algorithms.Command.RequestName :=

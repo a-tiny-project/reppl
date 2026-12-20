@@ -435,16 +435,16 @@ def _root_.RePPL.Choir.Dialect.Region.mass {context : Ctx} {result : Ty}
     (region : Code context .sfin result) : Option (Val context (.real .nonneg)) :=
   (Dialect.Region.build region Dialect.Region.one).map Prod.fst
 
-/-! ### What building a program's regions spends
+/-! ### Estimating the cost of building regions
 
-`build` does work the program's syntax does not show: it renames and
-instantiates densities, a nested `normalizeOk` builds its body twice, and an
-instantiated density copies its value at every occurrence. `cost` bounds that
-work before anything is built, from footprints of the terms the builders would
-touch, and `evaluations` bounds what the built sampler does at each call.
-Neither bound is proved; the pins of `Tests.Choir.Law.Region` check `cost` against
-an instrumented replay of `build`.
--/
+The size of the source program can underestimate the work of `build`. For
+example, a nested `normalizeOk` builds its body twice. Instantiating a density
+can copy a value at every occurrence of a variable.
+
+Before building the regions, `cost` estimates an upper bound on this work from
+the sizes of the terms we would rename, instantiate and build. `evaluations`
+estimates a bound on the work of one call to the resulting sampler. Both
+bounds are estimates without a proof. -/
 
 /-- The most walker entries the builders of all a program's regions may make,
 with the nodes of the samplers they return: the scale of the thunk inliner's
@@ -1491,7 +1491,6 @@ def _root_.RePPL.Choir.Dialect.Region.rewriteWithForm :
         unless form.identity? do
           Dialect.Region.charge (regionSummary.nodes + Lower.Thunk.substWork region images + 1)
         let source := form.image region
-        -- The identity's image is the region itself.
         let sourceSummary :=
           if form.identity? then regionSummary else Dialect.Region.summarize source.val 0
         let reckoned := Dialect.Region.construction source.val .constant

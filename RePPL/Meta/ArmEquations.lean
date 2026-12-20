@@ -61,100 +61,86 @@ meta import RePPL.Meta.CoreSpecialization
 
 set_option compiler.relaxedMetaCheck true
 
-/-! Constructor equations for structurally recursive definitions.
+/-! # Equations for a recursive definition
 
-Lean derives a recursive definition's equation lemmas from its unfolding
-equation `f.eq_def`, which it proves by splitting an arbitrary argument into
-every constructor. For a definition with dozens of arms over an indexed family
-that split costs seconds, and every module that unfolds the definition without
-importing one that already did pays it again. At a known constructor the arm is
-definitional, so its equation checks by `rfl` in milliseconds.
+Suppose we want to simplify `f` at a known constructor of an indexed family.
+Lean ordinarily derives the equation lemmas for `f` from `f.eq_def`, which it
+proves by splitting an arbitrary argument into cases. For a definition with
+dozens of alternatives this can take seconds. Each module that unfolds `f`
+without importing the equations repeats that work. At a known constructor the
+equation often follows by `rfl` in milliseconds.
 
-`arm_equations f` states the equation of each arm of `f`, at the constructor of
-`f`'s recursive argument that the arm matches, proves each by `rfl`, and records
-them as `f.eq_1 … f.eq_n` in the order of the arms. An arm that splits into
-several equations is described below.
+`arm_equations f` proves these equations directly. For mutually recursive
+definitions, `arm_equations f g` uses each definition's own alternatives. We
+give the lemmas the names `f.eq_1`, `f.eq_2` and so on, in source order. In
+Lean 4.35.0, `Lean.Meta.getEqnsFor?` first asks `alreadyGenerated?` for the
+consecutive lemmas with these names. Thus `simp only [f]`, `rw [f]` and `dsimp
+only [f]` can use them without generating `f.eq_def`. We use `realizeConst` as
+Lean does, so independent realizations agree when imported together.
 
-The command relies on one mechanism of Lean's equation generator, checked on
-Lean 4.35.0. The names `f.eq_i` are reserved for `f`'s equation lemmas, and
-`Lean.Meta.getEqnsFor?` first asks `alreadyGenerated?`, which returns `f.eq_1`
-and every consecutive `f.eq_i` present in the environment instead of generating
-them. So `simp only [f]`, `rw [f]` and `dsimp only [f]` use these lemmas, and
-`f.eq_def` is never proved. The lemmas are realized with `realizeConst`, as
-Lean realizes its own, so modules that realize them independently agree on
-import.
+## Which equations can we generate?
 
-Because the lemmas take Lean's names, they state what Lean would: the
-equations follow the arms in order, with Lean's binders in Lean's order. Lean
-numbers one equation per arm. An arm that matches the recursive argument with
-one constructor of distinct variables holds by `rfl`. Lean's generator tries
-`rfl` first on every equation, and when it succeeds Lean drops the hypotheses
-its split added for the arms before. So an arm that leaves the recursive
-argument a variable, or matches it with a nested pattern, is stated after the
-same check, and the command refuses it, naming the arm, when `rfl` fails or
-when its body holds a `match` Lean splits. The command reduces the definition's
-`match` at each arm's patterns as Lean's split first tries to, at reducible
-transparency, and refuses an arm where it does not reduce. It refuses an arm
-that matches another argument against a pattern. Lean states the equations from
-the unfolding, after making each `let` that its body does not depend on a
-`have`, and after each split it zeta-reduces the `let`s at the head of the right
-side, so the command does both. Where some `match` in an equation has a
-constructor among its discriminants, Lean rewrites the equation's `match`es by
-their equation lemmas, which realizes those lemmas and their splitters, so the
-command refuses that arm.
+Since we use the names Lean reserves for these lemmas we need to agree on
+their statements, including binder order. In the simplest case we match the
+recursive argument against a constructor with distinct variables. Each arm
+gives one equation. Lean tries `rfl` first and drops any hypotheses about
+earlier arms if it succeeds. We make the same check for a variable or a nested
+pattern and report the arm if the check fails. We reject a pattern match on
+another argument.
 
-A member of a block of mutually recursive definitions has arms of its own, and
-Lean states its equations from them as it does for a definition alone. So
-`arm_equations f g` states the equations of `f` and of `g` from each one's own
-arms.
+We infer the equation's type before substitution so that substituting a lambda
+does not change the type by reducing a new application. We turn nondependent
+`let`s into `have`s as in `Lean.Elab.Structural.mkUnfoldEq` and reduce leading
+`let`s on the right after each split. Like `Lean.Meta.Split.simpMatchCore` we
+reduce the match at reducible transparency with structure eta disabled. If
+reduction would require generating a matcher's equation lemmas and splitter,
+we reject the arm.
 
-An arm whose body is one `match` on variables has one equation per
-alternative, numbered in place among the arms. The command splits the arm's
-goal with Lean's own `Split.splitMatch`, whose substitutions set the order of
-the binders and of a fallthrough's overlap hypotheses, and states each case as
-`Lean.Elab.Eqns.saveEqn` does, which is private to its module and so is
-restated here. A case without hypotheses holds by `rfl`. A fallthrough holds by
-cases on the variables its hypotheses equate with constructors, each case by
-`rfl` or by contradicting a hypothesis, which is the one split Lean's generator
-pays for that arm. The targets are split dependents first, so a family's value
-is split before the indices it fixes. The command refuses an arm whose body holds any other
-`match` that Lean splits, including `nomatch`: one below the top of the body,
-one on a term that is not a variable, and one inside an alternative of the
-split match.
+If the body of an arm is itself a match on variables, each alternative gives
+an equation in place of that arm. We use `Split.splitMatch` to order the
+substitutions, binders and hypotheses for overlapping alternatives. We
+reproduce the relevant steps of Lean's private `Lean.Elab.Eqns.saveEqn`. A
+case without hypotheses follows by `rfl`. For a fallthrough we split the
+variables that the hypotheses equate with constructors and close each case by
+reflexivity or contradiction. We split dependent values before the indices
+they determine.
 
-A sealed definition, one that is public but not exposed, has no body in its
-importers, so Lean refuses `simp only [f]` there before asking for equations,
-and names `f`'s equations privately. `arm_equations (simp := s) f` realizes
-them at those private names, so the owner and modules that `import all` it
-rewrite without proving `f.eq_def`, and adds a public copy `f.arm_i` of each,
-with the body's auxiliary proofs inlined, to the simp set `s`. Importers
-rewrite with `simp only [s]`. The set also holds `f.arm_simproc`, which
-rewrites by the arm at a constructor while passing the application's proofs
-through as they are: a proof's type may still name a definition that unfolded
-to the constructor, and simp cannot unify such a type with the arm's. It
-matches the constructor and the indices before it at default transparency, for
-the same reason: an index may be spelled through a definition. The
-simproc assigns only the outer constructor's fields, so with a simp set every
-arm matches one constructor of distinct variables. The owner then needs `public meta import RePPL.Meta.ArmEquations` for the
-simproc's code. An exposed definition marked irreducible takes a simp set the
-same way: the kernel may compute it, the elaborator does not unfold it, and
-its equations are public, so `f.arm_i` copies them unchanged. The command
-refuses a simp set for an exposed definition that is not irreducible and a
-sealed definition without one, so `s` holds exactly `f`'s arm equations.
+We reject other matches that Lean would split, including a match below the top
+of the body, a match on a term other than a variable or a further match inside
+an alternative. The same restriction applies to `nomatch`.
 
-`#check_arm_equations f` checks that claim on a definition that has no
-equations yet: it asks Lean to generate them and compares each with the
-statement `arm_equations f` would give. Once a module states a definition's
-equations, every importer sees them, so a check of an owner's definition runs
-in a copy of its module without its `arm_equations` line.
+## Rewriting with a sealed definition
 
-The command copies steps of Lean's equation generator, which a toolchain bump
-can change. Tests/ArmEquations.lean holds it to Lean: it compares each shape
-the command states with Lean's own equations by `#check_arm_equations`, and
-runs in every gate. Lean's own generator fails on `Phrase.eval`, the one
-sealed owner, so `Phrase.eval` has no Lean statement to compare: its arm
-equations are proved by `rfl`, and no parity is claimed for them.
--/
+Importers of a sealed definition cannot unfold it, so Lean rejects `simp only
+[f]` there before looking for equations. Use `arm_equations (simp := s) f` in
+the defining module and `simp only [s]` in an importer. The command realizes
+the private equations for use in the defining module and its `import all`
+clients. It inlines auxiliary proofs and adds public copies named `f.arm_i` to
+`s`.
+
+The set also includes `f.arm_simproc`. An argument proof can still mention a
+definition that reduced to the constructor. The simplifier may then fail to
+unify its type with the type in the arm. The procedure matches the constructor
+and preceding indices at default transparency and passes the original proofs
+through unchanged. It assigns only the fields of the outer constructor, so
+each arm must match a constructor of distinct variables. The defining module
+needs `public meta import RePPL.Meta.ArmEquations` for this code.
+
+A sealed definition requires a simp set. An exposed definition can take one
+only when marked irreducible. In the latter case Lean's equations are public
+and we copy them unchanged.
+
+## Checking the statements
+
+Before generating equations, `#check_arm_equations f` asks Lean for its
+equations and compares them with the proposed statements. After generation
+every importer already sees the realized lemmas. To check a definition that
+already uses the command, omit its `arm_equations` line in a copy of the
+defining module.
+
+These details depend on the Lean version. For `Phrase.eval` Lean's own
+generator fails, so we have proofs by `rfl` but no generated statements to
+compare against. -/
 
 open Lean Meta Elab Command
 
@@ -440,9 +426,6 @@ stated only when `rfl` proves it, as Lean's generator first tries. -/
 def armStatement (declName : Name) (arm branch : Nat) (order sources targets headers : Array Expr)
     (names : Array (FVarId × Name)) (seeds : Array Name) (lhs body : Expr)
     (general? : Option Expr) : MetaM (Expr × Expr) := do
-  -- Lean infers the equation's type before its split substitutes. An image
-  -- that is a lambda, put where its variable was applied, leaves a redex that
-  -- inference after the substitution would reduce.
   let lhsType := substitute sources targets (← instantiateMVars (← inferType lhs))
   let mut lctx : LocalContext := {}
   for name in seeds do
@@ -454,17 +437,11 @@ def armStatement (declName : Name) (arm branch : Nat) (order sources targets hea
     unless missing.isEmpty do
       throwError "arm_equations: in arm {arm + 1} of {declName}, the type of {x} mentions {missing.map mkFVar}, which Lean's split does not leave before it"
     let userName := ((names.find? (·.1 == decl.fvarId)).map (·.2)).getD decl.userName
-    -- Lean's split leaves a parameter its `match` does not inspect as the
-    -- definition binds it, and binds every other variable explicitly.
     let binderInfo := if headers.contains x then decl.binderInfo else .default
     lctx := lctx.mkLocalDecl decl.fvarId userName type binderInfo
   let instances := (← getLocalInstances).filter fun inst => order.contains inst.fvar
   withLCtx lctx instances do
     let lhs := substitute sources targets lhs
-    -- Lean's split reduces each case's `match` inside `simp`, at reducible
-    -- transparency and without structure eta (`Lean.Meta.Split.simpMatchCore`).
-    -- Lean then tries the `match`'s equation lemma, whose realization builds the
-    -- splitter as well, so an arm that only the lemma reduces is refused.
     let some rhs ← withConfig (fun config => { config with etaStruct := .none }) <|
         withReducible <| reduceRecMatcher? (substitute sources targets body)
       | throwError "arm_equations: {declName}'s match does not reduce at arm {arm + 1} at reducible transparency"
@@ -474,7 +451,6 @@ def armStatement (declName : Name) (arm branch : Nat) (order sources targets hea
     if let some inner ← topSplit? rhs then
       return ← branchEquation lhsType lhs rhs inner.alts.size branch
     if let some pattern := general? then
-      -- `Lean.Elab.Eqns.tryURefl`
       unless ← withNewMCtxDepth <| withOptions (smartUnfolding.set · false) <| isDefEq lhs rhs do
         throwError "arm_equations: arm {arm + 1} of {declName} matches {substitute sources targets pattern}, and its equation does not hold by rfl, which arm_equations requires of an arm that is not one constructor of distinct variables"
     let mut needed := collectFVars (collectFVars {} lhs) rhs
@@ -497,8 +473,6 @@ def armEquation (declName : Name) (arm branch : Nat) : MetaM (Expr × Expr) := d
   let info ← getConstInfoDefn declName
   let us := info.levelParams.map mkLevelParam
   let (type, value) ← lambdaTelescope eqnInfo.value fun xs body => do
-    -- Lean states the equations from the unfolding, whose nondependent `let`s
-    -- it first makes `have`s (`Lean.Elab.Structural.mkUnfoldEq`).
     let body ← letToHave body
     let some major := xs[eqnInfo.recArgPos]?
       | throwError "arm_equations: {declName} matches before binding its recursive argument"
@@ -526,12 +500,7 @@ def armEquation (declName : Name) (arm branch : Nat) : MetaM (Expr × Expr) := d
         let patterns := motive.getAppArgs.map eraseMData
         unless patterns.size == app.discrs.size do
           throwError "arm_equations: arm {arm + 1} of {declName} has {patterns.size} patterns for {app.discrs.size} discriminants"
-        -- Lean's split clears the unit parameter of an arm without variables.
         let variables := if altInfo.hasUnitThunk then #[] else variables
-        -- Lean's split introduces the generalized discriminants and then the
-        -- arm's variables with `tactic.hygienic` off, beside the definition's
-        -- arguments: each takes its binder's name without macro scopes,
-        -- suffixed when the context already uses it (`getUnusedName`).
         let mut context : LocalContext := {}
         for x in xs do
           context := context.mkLocalDecl (← mkFreshFVarId) (← x.fvarId!.getUserName) (mkConst ``Unit)
@@ -568,7 +537,6 @@ def publishMatcher (declName matcher : Name) (info : Match.MatcherInfo) : MetaM 
   let suffix := match privateToUserName matcher with
     | .str _ last => last
     | _ => "match"
-  -- Lean reads a matcher's info only under a last component `match_k`.
   let exported := declName ++ `arm ++ Name.mkSimple suffix
   if (← getEnv).contains exported then return exported
   let .defnInfo value ← getConstInfo matcher
@@ -787,7 +755,6 @@ def addArmSimproc (declName set : Name) : CommandElabM Unit := do
     | throwError "arm_equations: {first.name} is not an equation"
   let procName := declName ++ `arm_simproc
   let holes := Array.replicate lhs.getAppNumArgs (← `(_))
-  -- `_root_`, so the current namespace does not prefix the full name again.
   elabCommand (← `(meta def $(mkIdent (`_root_ ++ procName)) : Lean.Meta.Simp.Simproc :=
     RePPL.Meta.ArmEquations.sealedArms $(quote declName) $(quote eqnInfo.recArgPos)))
   elabCommand (← `(simproc_pattern% @$(mkIdent (`_root_ ++ declName)) $holes* =>

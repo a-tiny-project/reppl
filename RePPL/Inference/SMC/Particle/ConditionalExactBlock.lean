@@ -105,18 +105,16 @@ variable {α : Type} {source : Space α} {context : Ctx} {environment : FirstOrd
   {encode : α → Env base context} {measurable : MeasurableMap source environment.space encode}
   {encoding : Encoding source environment}
 
-/-- Conditional SMC extension rule for an exact block: turns a normalized
-conditional sampler and exact total mass for `block` into a
-`ConditionalMoveAnswer` extending `extent + 1` particle paths from `target` to
-`pathProgram target block`, pinning the reference trajectory lane while drawing
-all other lanes from `sampler` weighted by `mass`.
+/-- Extend `extent + 1` particle paths by an exact block. Keep the reference
+trajectory fixed. For each other particle, draw from the conditional sampler
+and weight the draw by the block's total mass.
 
-Requires `FirstOrderInterpretation` of `block` and `sampler`, a pure `mass`
-scalar matching `block`'s total mass at every input, `normalized` certifying
-`sampler` equals the normalized `block` whenever `mass ≠ 0`, and `Safe target`
-(inferred by `derive`).
+The proof requires first-order interpretations of `block` and `sampler`, a
+pure computation of the mass at every input, and a proof that `sampler` has
+the normalized law of `block` wherever the mass is nonzero. `derive` supplies
+the safety proof for `target`.
 
-Used when chaining conditional SMC moves with `≫` to build the `conditional`
+Compose these conditional moves with `≫` to construct the `conditional`
 premise of `apply_rule particleGibbs`. -/
 @[api rules, macro_inline] def conditionalExactBlock {target : context ⊢ Measure current}
     {block : (context, current) ⊢ Measure next} {sampler : (context, current) ⊢ Prob next}

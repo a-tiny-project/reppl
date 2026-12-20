@@ -2166,9 +2166,9 @@ theorem promote_eq_loop_on {region : Safe.Region context}
       (Safe.promoteOn_apply _ loopSafe (Safe.promote_body loopSafe) point).symm)
 
 include translates bodiesSafe in
-/-- THE LAW. A `fix` whose body translates to a step over an explicit stack
-means, at every environment, the state loop over that step from a call at the
-initial state on the empty stack. -/
+/-- Suppose we translate the body of a `fix` into a step on an explicit stack.
+In every environment, the `fix` has the same law as the state loop that starts
+with a call at the initial state on an empty stack. -/
 theorem fix_eq_loop (fixSafe : Safe (Phrase.fix init body) Measure.Set.univ)
     (loopSafe : Safe (Code.stateFix (.pair (.inl init) .listNil) (step entry bodies))
       Measure.Set.univ)

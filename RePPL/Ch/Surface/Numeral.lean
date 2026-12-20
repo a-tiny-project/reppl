@@ -225,11 +225,13 @@ def throwRetried {α : Type} (stx : Syntax) (ty : MessageData) (hint : Expr) (hi
   throwErrorAt stx "`{ty}` reads a Lean `{hint}` here, and this term is not one:\
     {indentD hinted.toMessageData}"
 
-/-- The refusal for a numeral spelling ascribed to a Lean carrier that has no
-numerals, as in `(3/4 : NNRat)`. It names the λCh type whose carrier that is,
-which reads the spelling. A carrier with numerals, as in `(-3 : Rat)`, is
-refused nothing. `literalType?` gives a carrier's literal form, and `ppTy`
-prints a λCh type. -/
+/-- When is a numeral annotated with a Lean carrier a mistake? For example,
+`(3/4 : NNRat)` needs a numeral instance the carrier lacks. We suggest the
+corresponding λCh type. An annotation such as `(-3 : Rat)` already supports
+the numeral.
+
+Lean can report a missing instance in the message log without throwing an
+exception, so we check the log of the trial elaboration. -/
 def carrierAscription? (stx : Syntax) (literalType? : Expr → MetaM (Option Expr))
     (ppTy : Expr → MetaM MessageData) : TermElabM (Option MessageData) := withoutModifyingState do
   unless stx.getKind == ``Parser.Term.typeAscription && (stx.getArg 3).getNumArgs == 1 do
@@ -240,8 +242,6 @@ def carrierAscription? (stx : Syntax) (literalType? : Expr → MetaM (Option Exp
   let some carrier ← observing? (withoutErrToSorry (elabType annotation)) | return none
   if (← instantiateMVars carrier).hasExprMVar then return none
   let some kind ← literalType? carrier | return none
-  -- Lean logs a missing numeral instance rather than throwing it, so the trial
-  -- reads its own log.
   let elaborates ← withoutModifyingState do
     Core.resetMessageLog
     try

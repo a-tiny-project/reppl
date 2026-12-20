@@ -7,41 +7,39 @@ public meta import Lean.Elab.Command
 
 set_option compiler.relaxedMetaCheck true
 
-/-! # Core's specialization cache
+/-! # Reusing Lean's specializations
 
-Lean exports a module's specialization cache only at the private level. A
-`module` file therefore sees none of the specializations core's modules already
-hold, and compiles its own copy of each monad-generic core function it calls
-at a monad core specialized it for. A metaprogram runs that copy in the IR
-interpreter, where core's own copy would have run natively, so `derive` takes
-several times longer as a module than as a non-module file.
+Lean can compile a function polymorphic in a monad once for each monad at
+which it is used. A module exports this specialization cache only at the
+private level. If we miss an existing specialization when compiling a
+metaprogram, we can end up running a new copy in the interpreter even when
+Lean already has native code for it. This can make `derive` several times
+slower.
 
-`import all` of a core module lets its importer read that module's cache. Each
-holder also has a declaration-free facade under `Meta.CoreSpecialization.Runtime`
-that imports the holder privately. A member's `public meta import` of that
-facade supplies the holder's specialized IR transitively without re-exporting
-its ordinary or private names. One facade per holder preserves each member's
-exact IR dependencies; the private `import all` exposes its cache locally. Reading the cache also costs each tactic of the importer, through name resolution scanning the
-module's names. With Lean 4.34.1 on macOS, tactic execution took
-141 against 162 ms in Inference.Weight with its 2 lines, 48 against 60 ms in
-Inference.Certificate with its 2, and 223 against 256 ms in Choir.Writer with
-its 5. The cover therefore serves only the modules whose code the build runs
-in the interpreter (`served`): each that declares `meta` code, and each that
-`servedRoots` imports. Each served production module whose code re-specializes
-core carries a generated block of these lines, from the fewest core modules
-that hold its keys (`dev/tools/importall/run`). The block is meant to leave no served
-production module outside `excluded` caching a key held in its public ordinary core
-import closure, under the Lean that `generatedFor` names. All generated blocks
-are ignored when computing that closure; keys unavailable there remain locally
-specialized rather than adding a dependency for a cache entry. Public meta code
-can reach an imported specialization through an already-compiled private helper;
-Lean requires that specialization's owner to be publicly visible as well as
-available in the interpreter. The cover therefore uses only already-public
-holders, without changing which ordinary imports the member exports.
-No declaration of a covered module
-names a private constant of core (`#core_private_check`, at the end of each
-covered module). `import all` brings core's private names into scope, and a
-private name that wins resolution leaves its constant in the term. -/
+A private `import all` of a core module gives the compiler access to the
+cache. The interpreter also needs the specialized code. For each core module
+we use a declaration-free module under `RePPL.Meta.CoreSpecialization.Runtime`
+that imports it privately. A `public meta import` of this module makes the
+code available to the interpreter without exporting the private names.
+
+Importing more names also costs time during name resolution. For example, in
+Lean 4.34.1 on macOS, tactic times with and without the extra imports were 141
+and 162 ms in `Inference.Weight`, 48 and 60 ms in `Inference.Certificate` and
+223 and 256 ms in `Choir.Writer`. `served` selects the modules that declare
+metaprograms or that `servedRoots` imports transitively. `excluded` records
+exceptions and their measurements.
+
+For the Lean version in `generatedFor` we choose a smallest set of core
+modules covering the specializations each selected module needs. We consider
+only its existing public, ordinary imports and their public dependencies,
+ignoring generated blocks. This matters because public meta code can reach a
+specialization through a compiled private helper. Lean needs the defining
+module to be publicly visible as well as available in the interpreter. If a
+specialization lies outside those imports, we compile it locally.
+
+An `import all` also brings private names into scope. Each generated block has
+a corresponding `#core_private_check` at the end of the module to catch an
+accidental reference to a private constant. -/
 
 set_option autoImplicit false
 
@@ -71,7 +69,7 @@ def excluded : List (Name × String) := [
     heartbeats at `whnf` (Lean 4.35.0 on aarch64-darwin). Without those lines, it elaborates \
     within the default budget.")]
 
-/-- The Lean version `dev/tools/importall/run` generated the cover for. -/
+/-- The Lean version for which we selected the generated imports. -/
 def generatedFor : String := "4.35.0"
 
 /-- The command that regenerates the cover, from the package directory. -/
@@ -94,7 +92,6 @@ def served (env : Environment) : Std.HashSet Name := Id.run do
       found := found.insert env.header.modules[index]!.module
   let mut pending := servedRoots.toArray
   let mut reached : Std.HashSet Name := {}
-  -- Each module is expanded once, so the import graph's edges bound the loop.
   while h : pending.size > 0 do
     let module := pending[pending.size - 1]
     pending := pending.pop
@@ -131,8 +128,9 @@ def privateReferences (env : Environment) : Array (Name × Name) := Id.run do
       if (privateOwner? constant).any core then found := found.push (declaration, constant)
   return found
 
-/-- Fail when a declaration of this module names a private constant of core.
-`dev/tools/importall/run` writes it at the end of each module it gives `import all` lines. -/
+/-- Fail if any declaration in this module refers to a private constant from
+Lean. This check runs after the last declaration so that it covers the whole
+module. -/
 syntax (name := corePrivateCheck) "#core_private_check" : command
 
 open Elab Command in

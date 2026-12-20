@@ -64,8 +64,8 @@ pub const Plan = struct {
     }
 };
 
-/// The field a step region reads: its argument is the captures, then that
-/// field and the state, and it answers the state.
+/// Recover the field type from the step region. The step takes the captured
+/// values, the field and the current state and returns the next state.
 fn fieldOf(allocator: std.mem.Allocator, body: Region, state: []const u8, capture: []const u8, mode: church.signature.Mode) Error![]const u8 {
     if (!body.admitted) return Error.DataChainRegionRefused;
     if (!std.mem.eql(u8, body.result, state)) return Error.DataChainRegionsMalformed;
@@ -82,9 +82,9 @@ fn fieldOf(allocator: std.mem.Allocator, body: Region, state: []const u8, captur
     return inner.children[0];
 }
 
-/// What a fold over a shape's positions is checked against and laid out from:
-/// the shape its step's index names, and the cons record of the list of that
-/// shape's indices, which no declaration spells and no arena holds.
+/// A fold over positions visits the indices of a shape in list order. We use
+/// the shape and the layout of a cons cell to check and lay out the step
+/// without building the list in the arena.
 pub const Positions = struct {
     shape: church.signature.Shape,
     cell: layout.Constructor,
@@ -130,8 +130,9 @@ pub const Node = struct {
 
 pub const Answer = struct { result: View, live: *ir.Value };
 
-/// The shape whose positions a declaration lists: its root sort is an
-/// empty constructor and one that holds an index and the rest.
+/// Recover the shape from a declaration of a list of indices. The root sort has
+/// two constructors, one empty and one holding an index and the remainder of
+/// the list.
 pub fn shapeOf(allocator: std.mem.Allocator, declaration: *const layout.Declaration) Error!church.signature.Shape {
     const tags = declaration.tagsOf(declaration.root);
     if (tags.end - tags.first != 2) return Error.MalformedModule;
@@ -145,10 +146,9 @@ pub fn shapeOf(allocator: std.mem.Allocator, declaration: *const layout.Declarat
     return shape;
 }
 
-/// The fold over a shape's positions. The step runs once an index, first
-/// index first, as `Walk` runs it over the records of the list `positions`
-/// gives, with the index's coordinates written to `field` before each step.
-/// It reads no arena.
+/// Fold over the indices in the order `Walk` would visit a list of positions.
+/// Before each step we write the coordinates of the next index into `field`. No
+/// step needs to read the list from an arena.
 pub const Count = struct {
     words: church.words.Words,
     positions: *const Positions,

@@ -581,12 +581,12 @@ def catalog (environment : Environment) : Array CatalogRow :=
             elabObservableIntegral answer row.lawAnswer? written.programs[0]! written.observable?.get!
         | .density => elabDensity answer row.lawAnswer? written.programs[0]! written.reference? }
 
-/-- The request constant an application's head names: one in scope that no
-local shadows. -/
+/-- Does the head of this application name a request in scope? We check the
+last component first, then check that no local declaration shadows the name.
+-/
 def requestOf? (head : Syntax) : TermElabM (Option Name) := do
   unless head.isIdent do return none
   let written := head.getId
-  -- Most applications are not requests, so compare the last component first.
   let .str _ last := written.eraseMacroScopes | return none
   let catalog := catalog (← getEnv)
   unless catalog.any (·.constant.getString! == last) do return none
@@ -603,7 +603,9 @@ def requestOf? (head : Syntax) : TermElabM (Option Name) := do
     throwErrorAt head "ambiguous request name `{written}`; use a qualified name"
   return requests[0]?
 
-/-- A request applied to programs, as a goal type or a template's premise. -/
+/-- Recognize a request applied to programs in a goal or a template premise.
+The count can distinguish two uses of the same request name. For example,
+`WeightedSampler` with a count asks for a population. -/
 @[term_elab app] meta def elabRequest : TermElab := fun stx _ => do
   let some constant ← requestOf? stx[0] | throwUnsupportedSyntax
   addConstInfo stx[0] constant
@@ -617,8 +619,6 @@ def requestOf? (head : Syntax) : TermElabM (Option Name) := do
     else
       positional := positional.push argument
   let name := constant.getString!
-  -- A lane count picks among a name's rows, as it turns a weighted sampler
-  -- into a weighted population.
   let some row := (catalog (← getEnv)).find? fun row =>
       row.constant == constant && row.form.count?.isSome == count?.isSome
     | if count?.isSome then throwErrorAt stx "`{name}` takes no lane count"
@@ -658,9 +658,10 @@ section Printing
 
 open PrettyPrinter Delaborator SubExpr
 
-/-- The arguments, by binder name, at which `form` is reducibly defeq to
-`type`, or `none` when there are none or `form` is not declared here. Only
-fresh metavariables are assigned. -/
+/-- Find arguments for `form` that make it definitionally equal to `type` at
+reducible transparency. We assign only fresh metavariables and return the
+arguments by binder name. An open binder is one the type does not determine.
+If `form` is unavailable or unification fails, return `none`. -/
 def formArguments? (form : Name) (type : Expr) : MetaM (Option (Array (Name × Expr))) := do
   unless (← getEnv).contains form do return none
   if let some arguments ← argumentsNamed? form type then return some arguments
@@ -672,7 +673,6 @@ def formArguments? (form : Name) (type : Expr) : MetaM (Option (Array (Name × E
     let mut read := #[]
     for name in binderNames formType #[], argument in arguments do
       let argument ← instantiateMVars argument
-      -- A binder unification left open is one the type does not fix.
       unless ← hasAssignableMVar argument do read := read.push (name, argument)
     return some read
 
@@ -851,7 +851,8 @@ structure WrittenBinder where
 /-- The template's outer context, as a binder names it. -/
 def contextIdent : Ident := mkIdent `context
 
-/-- The Lean type a template binder's type stands for. -/
+/-- Interpret a template binder's type as a Lean type. Both a measure and a
+function returning a measure can serve as a reference. -/
 partial def binderType (stx : Syntax) : CommandElabM Term := do
   let prefixPart := stx[0]
   let body : Term := ⟨stx[1]⟩
@@ -860,7 +861,6 @@ partial def binderType (stx : Syntax) : CommandElabM Term := do
     unless form.getKind == groupKind do return ← `($contextIdent ⊢ $body)
     let entries : Array Term := form[0].getSepArgs.map (⟨·⟩)
     return ← `(($contextIdent, $entries,*) ⊢ $body)
-  -- `Measure τ` and `σ₁ → … → Measure τ` are references.
   let rec reference (term : Term) (depth : Array Term) : CommandElabM (Option Term) := do
     match term with
     | `(Measure $result) =>
@@ -940,12 +940,12 @@ def neededVariables (expressions : Array Expr) : TermElabM (Array Expr) := do
     if seen.contains declaration.fvarId then ordered := ordered.push declaration.toExpr
   return ordered
 
-/-- Declare `<name>.body`, the body over the parameters and the holes, and
-return the syntax that applies it to the template's binders. -/
+/-- Declare `<name>.body` as a function of the parameters and holes, then
+build the syntax that applies it to the template binders. We elaborate the
+binders again for the definition, so only the messages for the body appear
+here. -/
 def declareBody (name : Name) (binders : Array (TSyntax ``Lean.Parser.Term.bracketedBinder))
     (premises : Array Ident) (conclusion : Term) (body : Term) : CommandElabM Term := do
-  -- The binders are elaborated again for the definition; only the body's
-  -- elaboration here is shown to the user.
   liftTermElabM <| withEnableInfoTree false do
     elabBinders binders fun _ => do
       let conclusionType ← elabType conclusion
@@ -966,7 +966,6 @@ def declareBody (name : Name) (binders : Array (TSyntax ``Lean.Parser.Term.brack
             let value ← elabTermEnsuringType body resultType
             synthesizeSyntheticMVarsNoPostponing
             pure value
-          -- The error is already logged; a body of `sorry` would only hide it.
           if value.hasSyntheticSorry then throwAbortCommand
           let value ← instantiateMVars value
           let needed ← neededVariables #[value, resultType]
@@ -1032,10 +1031,13 @@ def declareTemplate (pending : Pending) (proof : TSyntax ``Lean.Parser.Tactic.ta
       addDocString' declName (mkNullNode pending.binders) pending.doc
       applyAttributes declName #[{ name := `macro_inline }]
 
-/-- Drop the carriers no binder type and not the conclusion mentions: a type
-variable read only through programs, like the prefix `π` of `mhBlock`, has no
-carrier a caller could supply. The pass elaborates the binders once more and
-discards its messages; the definition reports them. -/
+/-- Omit carrier arguments that occur in neither the binder types nor the
+conclusion. For example, the prefix `π` of `mhBlock` occurs only through
+programs, so there is no carrier for the caller to supply.
+
+We elaborate the binders once more and let the definition report any errors.
+Checking the answer against the conclusion determines the subject that its
+templates leave implicit. -/
 def dropUnusedCarriers (binders : Array (TSyntax ``Lean.Parser.Term.bracketedBinder))
     (carriers : Array Nat) (conclusion : Term) :
     CommandElabM (Array (TSyntax ``Lean.Parser.Term.bracketedBinder)) := do
@@ -1099,8 +1101,6 @@ def dropUnusedCarriers (binders : Array (TSyntax ``Lean.Parser.Term.bracketedBin
       let form := contractClause[1][0]
       if form[0].getAtomVal == "from" then (some ⟨form[1]⟩, none) else (none, some ⟨form[1]⟩)
   if let some answer := composed then
-    -- The answer is elaborated against the conclusion, which fixes the
-    -- subject its own templates leave implicit.
     let typed ← `(($answer : $conclusion))
     match body with
     | none =>

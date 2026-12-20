@@ -69,7 +69,6 @@ open Surface.Derived.ListLaw (denoteEncode denoteDecode denoteDecode_encode deno
 open RePPL.Distributions.Functions.List (realList reals reals_realList realList_reals reals_length dotFn_reals
   snocFn_reals rowsReals variances variances_length lengthFn_decode)
 
--- The block's domain, registered at its head, answers every call to it.
 attribute [church] NetworkLaw.gaussianNetwork_safe
 
 /-! ### Measurability of pure first-order values -/

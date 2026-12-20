@@ -3,10 +3,10 @@ module
 public import Examples.Categorical
 meta import Examples.Categorical
 
-/-! A scored three-state chain. At each step a new category is drawn from the same
-prior, then weighted using both the previous and the new state. The retained state is
-the new category, so all earlier latent states can be eliminated.
-`Tests/Examples/FiniteChain/Laws.lean` proves the law of the chain at every length. -/
+/-! We start with a draw from `Categorical.prior`. At each step we draw from
+the same prior and give the transition twice the weight if the category
+increased. To take another step we need only the last category, so we can sum
+out the earlier ones. -/
 
 set_option reppl.derive.production true
 

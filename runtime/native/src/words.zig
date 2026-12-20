@@ -11,9 +11,9 @@ pub const Error = signature.Error || error{OutOfMemory};
 pub const View = struct {
     buffer: *ir.Value,
     offset: *ir.Value,
-    /// Set where the words outlive every closure the call makes and nothing
-    /// writes them after one is made: the home of the program's argument and
-    /// the closure heap. A closure captures such a view by its offset.
+    /// Can a closure retain this view by offset? The words must outlive every
+    /// closure created during the call and remain unchanged after capture. The
+    /// argument buffer and the closure heap provide this guarantee.
     lasting: bool = false,
 };
 

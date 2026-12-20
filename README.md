@@ -18,10 +18,10 @@ specification for the model.
 ## Install
 
 Clone the repository or download the
-[source archive](https://github.com/a-tiny-project/reppl/releases/download/v26.12.0/reppl-v26.12.0.tar.gz).
+[source archive](https://github.com/a-tiny-project/reppl/releases/download/v26.12.1/reppl-v26.12.1.tar.gz).
 
 ```sh
-git clone --depth 1 --branch v26.12.0 https://github.com/a-tiny-project/reppl.git
+git clone --depth 1 --branch v26.12.1 https://github.com/a-tiny-project/reppl.git
 cd reppl
 ```
 

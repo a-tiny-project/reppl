@@ -1352,10 +1352,9 @@ def PosteriorAgreementAt {α β : Type} {Y : Space β} {C : Space α}
     Measure.Disintegrates joint conditional (Kernel.IsSFinite.ofMarkov hCond) ∧
       (Measure.secondMarginal joint).AE (fun x => proposal x = conditional x)
 
-/-- Soundness-implication theorem for a single draw (`rankExchangeability_single`):
-whenever `PosteriorAgreementAt` holds at parameter `ρ`, `pivotalSingleDraw`
-delivers exact `discreteUniform (L + 1)` (= `uniformFin (L + 1)`) ranks for ANY
-pure `CalibrationScore`. -/
+/-- If the candidate agrees with the posterior at `ρ`, the rank returned by
+`pivotalSingleDraw` is uniform on `L + 1` positions. This holds for every pure
+`CalibrationScore`. -/
 @[trust_claim] theorem rankExchangeability_single {context : Ctx} {Z X : Ty}
     (e : FirstOrderContext context) (zFO : Syntax.FirstOrder Z) (xFO : Syntax.FirstOrder X)
     (L : Nat)
@@ -1599,9 +1598,10 @@ request_reading {
       distributed on `{0, ..., L}`. Any statistically significant departure from uniformity \
       detected by simultaneous ECDF bands therefore refutes posterior agreement." } }
 
-/-- The `rankExchangeability` inference rule: for ANY safe joint `P`, ANY safe
-candidate conditional sampler `Q`, and ANY pure `CalibrationScore`, delivers
-`pivotalReplicates L replicates P Q score` as a certified `PivotalUniformAnswer`. -/
+/-- Given a safe joint model, a safe candidate conditional sampler and a pure
+score, construct a `PivotalUniformAnswer` using `pivotalReplicates`. The
+guarantee of uniform ranks is conditional on agreement of the candidate with
+the posterior. -/
 @[trust_claim] def rankExchangeability {context : Ctx} {Z X : Ty}
     (e : FirstOrderContext context) (zFO : Syntax.FirstOrder Z) (xFO : Syntax.FirstOrder X)
     (L replicates : Nat) (source : PivotalSource context Z X)

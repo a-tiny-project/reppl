@@ -807,9 +807,9 @@ theorem loop_exactLaw (exact : Exact init compiled certificates = true) :
     exact frameHolds.1
   exact ExactLaw.stateLoop frameHolds (Iterate.safe_of_lowered _ startLowered) stepExact stepSafe
 
-/-- THE LAW. A closed promoted `fix` whose body compiles, and whose stack loop
-Choir lowers exactly, lowers to a module whose law is the `fix`'s meaning, at
-mass one, wherever the promoted `fix` is safe. -/
+/-- Suppose the body of a closed `fix` compiles and Choir lowers its stack
+loop exactly. Wherever the promoted `fix` is safe, the resulting module has
+the same law, of mass one. -/
 @[trust_claim] theorem moduleLaw_fix_exact [Lower.Fusion.Fusions] [Lower.Fusion.Fusions.Lawful]
     {init : Val [] state} {body : Code (state :: again state result :: []) .sfin result}
     {compiled : Compiled state result []} (compiled_eq : compile (accept certificates) body = some compiled)
@@ -859,9 +859,9 @@ theorem lowersPromoted_shape {result : Ty} {code : Code [] .prob result}
   next fixCode => exact ⟨fixCode, rfl, lowers⟩
   next => cases lowers
 
-/-- THE LAW of `lower`. A closed program that normalizes to a promoted `fix`
-that rewrites lowers to a module whose law is the program's meaning, at mass
-one, wherever the program is safe. -/
+/-- If a safe closed program normalizes to a promoted `fix` to which the
+rewrite applies, `lower` gives a module of mass one with the same law as the
+program. -/
 @[trust_claim] theorem moduleLaw_program [Lower.Fusion.Fusions] [Lower.Fusion.Fusions.Lawful]
     {code : Code [] .prob result} (lowers : ProgramLowers code certificates = true)
     (safe : Safe code Measure.Set.univ) :

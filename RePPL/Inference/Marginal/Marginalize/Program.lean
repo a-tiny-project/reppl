@@ -980,22 +980,20 @@ elab_rules : tactic
 attribute [scoped law_rewrite exploit (when := delayable) (compiler := compile_collapse)]
   CompiledCollapse.lawRefines
 
-/-- Inspection command that prints the collapsed λCh program (residual followed
-by normalized `Prob` readback) produced by `marginalize` for a declared program
-or answer `d`. When `d` is already a `Collapsed` answer or an `Answer` whose
-script ran `marginalize`, prints the already-built collapsed program directly
-without re-running marginalization. For another answer it shows the
-delivered λCh program or the single program bundled with its evidence.
-A saved `ProgramRewrite` shows its replacement, even between inference steps.
-A `#deliver` declaration shows its executable program. An explicit delay
-selection asks for a collapse of the named source, including a delivered program.
-Sizes, policies and other parameters of the declaration stay symbolic.
+/-- Use `#program myModel` to inspect the result of marginalization. The
+residual program runs first, followed by the probability program that recovers
+the deferred values. Sizes, policies and other parameters stay symbolic. Write
+`#program myModel x, z` to defer just `x` and `z` or `#program myModel []` to
+defer none.
 
-Produces no declarations and modifies no environment state, and fails if deriving
-`Collapsed d` leaves open obligations.
+For an answer that already records a collapse, `#program myAnswer` shows the
+existing program. For other answers it shows the delivered program or the
+single program packaged with the evidence. For a `ProgramRewrite` it shows the
+replacement. For a `#deliver` declaration it shows the executable program.
 
-Surface syntax at top level: `#program myModel`, `#program myModel x, z`
-(delay only named latents), `#program myModel []`, or `#program myAnswer`. -/
+An explicit selection asks for a new collapse, even for a delivered program.
+The command fails if deriving the collapse leaves any goals open. It adds no
+declarations. -/
 @[api marginalization]
 syntax (name := programCommand) "#program " ident (("[" "]") <|> (colGt ident),+)? : command
 

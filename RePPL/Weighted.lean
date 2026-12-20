@@ -25,13 +25,16 @@ public import RePPL.Inference.Weighted.Moment.MonteCarlo
 public import RePPL.Inference.Weighted.Integration
 public import RePPL.Inference.Weighted.Request
 
-/-! # RePPL.Weighted
+/-! # Weighted sampling
 
-Importance sampling and weighted inference library: build properly weighted
-samplers (`WeightedSampler`), importance and collapsed estimators, reciprocal
-and density estimators (`ReciprocalSampler`, `DensityEstimate`), and
-simulation-based diagnostic rules for evaluating weighted posterior
-approximations. -/
+A `WeightedSampler` returns a sample and a weight. We can use these pairs to
+estimate integrals under the model. The proof of *proper weighting* relates
+the expectation of the weighted integrand to the integral we asked for.
+
+For example, in importance sampling we draw from a proposal and correct for
+the choice of proposal with a weight. This library includes rules for
+composing weighted samplers, integrating out variables, estimating densities
+and reciprocals, and assessing posterior approximations by simulation. -/
 
 @[expose] public section
 

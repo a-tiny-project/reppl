@@ -36,8 +36,6 @@ syntax "churchEvidence" : tactic
 
 elab_rules : tactic
   | `(tactic| churchEvidence) => withMainContext do
-    -- The set runs under `simp`, which works at `instances` transparency. The
-    -- reflector's plan types reduce only at the default one, so raise it here.
     Meta.withTransparency .default do
       let target ← instantiateMVars (← (← getMainGoal).getType)
       unless ← Continuous.deriveContinuousStep target true do
@@ -91,7 +89,6 @@ elab_rules : tactic
     evalTactic (← `(tactic|
       simp (disch := first | assumption | literalHolds | repeat' churchEvidence)
         [church_law, phrase_eval, $lemmas,*]))
-    -- A residual goal reads as mathematics, without the cut's variables.
     setGoals (← (← getGoals).mapM fun goal =>
       Bracket.clearCut goal (binds ++ names ++ evidence) variables)
 

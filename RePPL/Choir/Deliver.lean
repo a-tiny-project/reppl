@@ -44,54 +44,51 @@ meta import RePPL.Meta.CoreSpecialization
 
 set_option compiler.relaxedMetaCheck true
 
-/-! Deliver an answer's exhibit as a compiled definition.
+/-! # Extracting a program from an inference proof
 
-An answer to a continuous request holds a Church program, its exhibit, beside
-measures and kernels the compiler makes no code for, so a definition holding
-the answer is `noncomputable`. The exhibit itself is data that runs once Choir
-lowers it. `#deliver name : type := term` defines `name` as the program `term`
-denotes, with the answer around it taken away, and compiles it. Without
-`: type`, `name` takes the program type `Γ ⊢ …` that the type `term` elaborates
-to unfolds to. The definition is `term` by `rfl`, and `#eval`, `#guard` and an
-executable can then run it.
+An inference script can define a sampler in terms of measures and kernels.
+Lean can check a proof about these objects even when its compiler cannot
+generate code for them. How can we run the sampler?
 
-*Exposure* takes the answer away. A constant is *noncomputable* here when it is
-imported and the compiler has no code for it: it is marked `noncomputable` and
-no `csimp` theorem replaces it. A projection out of an application of a
-constant is replaced by the field of its structure's weak head normal form when
-the projection names a noncomputable constant, itself or through the current
-file's definitions, so the compiler sees the exhibit an answer carries rather
-than the answer, whose other fields hold measures. A projection that names none
-is left to the code that computes its structure: a table a compiled function
-builds from data stays that function's call. Every constant from the current
-file is unfolded, because its compiled code exists only after the checks before
-it, and so is every noncomputable constant whose value is Church code. The case
-analysis of a type the file declares (`casesOn` and its kind) stays folded: the
-compiler has code for it and none for the recursor it unfolds to. Once its
-arguments are exposed, an imported function is unfolded if an argument that is
-neither a type nor a proof still names a noncomputable constant. That pushes a
-structure bundling code with a measure into the projection that takes its code.
-Each step is definitional, and exposure stops far short of normalizing the
-program.
+For example, `#deliver sample := answer.exhibit` defines `sample` to be the
+λCh program in the answer. We can prove `sample = answer.exhibit` by `rfl` and
+use `sample` in `#eval`, `#guard` or a compiled executable. To make the
+program available to the compiler, we reduce just enough of the answer to
+extract the code. We call this step *exposure*. `#run` uses it too.
 
-A term whose type is the kernel structure `Probability.Measure.Kernel`, through at
-most `aliasFuel` reducible aliases at its type's head, and which names an
-imported noncomputable constant, is *retained*: the first pass marks it and
-leaves it as written wherever it occurs, and an enclosing reduction may still
-consume it. A runtime-substituted parent, one with an `implemented_by` or
-`extern` implementation or an opaque one, that would unfold only for the
-noncomputable names inside marked terms is kept folded. A second pass then
-exposes each marked term still present by the full rules, in its local scope,
-which removes every mark, and applies the full rules' unfolding decision to
-each runtime-substituted parent with its arguments exposed. Every replacement
-is definitional. Other parents decide by a retained term as written, where the
-full rules decide by its exposure, so the two passes need not deliver every
-term the full rules deliver. A compiler error lists the kernel terms the
-delivered term still holds.
+A projection like `answer.exhibit` is a useful place to reduce. When the
+structure contains an imported noncomputable constant with no compiler
+replacement (`csimp`), we can often obtain its program field without computing
+its other fields. When a compiled function builds a table from its input,
+keeping the call intact lets the program compute the table at runtime.
 
-`#run` (`RePPLRun`) exposes its program the same way before it writes it, and
-runs it natively in a file that imports the church executor (`Church.Run`).
--/
+Exposure unfolds definitions in the current file because compiling them would
+wait for the preceding kernel checks. It leaves case analysis on locally
+declared types intact. Lean can compile the case analysis directly, but
+unfolding it would expose a recursor. Exposure also unfolds noncomputable
+definitions of λCh code. After processing the arguments of an imported
+function, it unfolds the function if a data argument still mentions a
+noncomputable constant. This can reveal a projection that discards a measure
+and keeps its program.
+
+## Delaying the reduction of kernels
+
+Computing a kernel can be expensive even when an enclosing projection will
+discard it. The first pass marks terms of type `Probability.Measure.Kernel`
+that mention imported noncomputable constants. It follows up to `aliasFuel`
+reducible aliases to recognize the type. It leaves the terms intact so that an
+enclosing reduction can eliminate them.
+
+For an opaque definition or one implemented by `implemented_by` or `extern`,
+we keep the call intact if only the marked terms would cause it to unfold. The
+second pass exposes each surviving marked term in its local context, removes
+the marks and reconsiders those calls with the exposed arguments.
+
+Both passes preserve definitional equality. Other functions can make different
+unfolding decisions depending on whether their arguments have already been
+exposed. Consequently the two passes can fail on a term that immediate
+exposure would handle. If compilation fails, the diagnostic lists the kernel
+terms that remain. -/
 
 set_option autoImplicit false
 
@@ -198,8 +195,8 @@ def runtimeSubstituted (environment : Environment) (function : Name) : Bool :=
     isExtern environment function ||
     getOriginalConstKind? environment function == some .opaque
 
-/-- The kernel structure, named literally: this module does not import the
-measure library. `Tests/Choir/Deliver/Kernel.lean` checks that the name resolves. -/
+/-- The fully qualified name of the kernel structure. Using its name lets this
+module recognize kernels without importing the measure library. -/
 def kernelName : Name := `Probability.Measure.Kernel
 
 /-- The reducible aliases `kernelHead` expands at most. -/
@@ -325,9 +322,9 @@ partial def retainedIn (environment : Environment) (term : Expr) : MetaM (Array 
 def Retention.of (term : Expr) : MetaM Retention := do
   return { term, shown := ← addMessageContext m!"{term} : {← inferType term}" }
 
-/-- What exposure did beside the full rules: the terms the first pass retained,
-one per cache miss, the runtime-substituted parents it kept folded, and the
-retained terms the second pass exposed. -/
+/-- Count the kernel terms marked on cache misses, the calls kept intact
+because of those marks, and the marked terms that required exposure in the
+second pass. -/
 structure Exposure where
   result : Expr
   skips : Array Retention
@@ -421,11 +418,9 @@ def exposePass (value : Expr) (retain : Bool) :
       return .visit unfolded.headBeta)
   return (exposed, ← retentions.get, ← deferred.get)
 
-/-- Expose `value`'s program to the compiler, as the module comment describes.
-The first pass retains; the second exposes, by the full rules and in its own
-scope, each marked term that survives into the result, which removes every
-mark, and then applies the full rules' unfolding decision to each
-runtime-substituted parent, whose arguments are now exposed. -/
+/-- Extract the program from `value`. First delay reduction of kernel terms
+that a projection may discard. Then expose the surviving terms in their local
+contexts and reconsider calls with runtime implementations. -/
 def exposeKeeping (value : Expr) : MetaM Exposure := do
   let environment ← getEnv
   let (first, skips, deferred) ← exposePass value true
@@ -597,29 +592,19 @@ realization changed it. -/
 def realizeCode (value : Expr) : MetaM (Expr × Option Expr) := do
   realizeCodeLoop (← getEnv) {} value none
 
-/-- Turn a derived inference program (such as `answer.exhibit` from a verified
-`request`) into a named, executable `λCh` definition that you can compile, run
-with `#run`, or plot with `#show`, while keeping a kernel-checked equality link
-back to the proven specification.
+/-- `#deliver exact := filter` extracts the program in an inference answer and
+defines `exact` to be that program. We can also select the program explicitly,
+e.g. `#deliver exact : [ℝ>0] ⊢ Prob (ℝ × ℝ≥0) := filter.exhibit`.
 
-`#deliver` unpacks proof wrappers and noncomputable helper terms so the
-resulting top-level definition can be compiled to native or WebAssembly code
-without breaking its mathematical connection to the original answer.
+The term must specify a single λCh program of concrete type. It can contain
+proofs along with the program, as in `plan : {p // P p}`. In that case
+`#deliver code := plan` selects `plan.val`. The resulting definition is equal
+to the selected program by `rfl`.
 
-**Obligations.** Supply a `λCh` program or an answer whose exhibit contains
-one program and no other data. The program must have a concrete type `Γ ⊢ …`
-with no unresolved metavariables. The resulting definition equals the
-selected program by `rfl`. Delivery records that program in
-`Ch.Registry.Provenance.deliveredTerms`. When realization simplifies
-noncomputable helpers, the kernel checks
-`name.eq_realized : @name = @name.realized` and compiled code executes
-`name.realized` via `csimp`.
-
-**Surface spelling.** `#deliver exact := filter` selects the one program in
-an answer, including one packaged with proofs. A projection also works, as in
-`#deliver exact : [ℝ>0] ⊢ Prob (ℝ × ℝ≥0) := filter.exhibit`. For a rewrite
-or another certified program `plan : {p // P p}`, `#deliver code := plan`
-selects its program. -/
+The command records the program in `Ch.Registry.Provenance.deliveredTerms`.
+When the compiler needs a simplified implementation, the kernel checks
+`name.eq_realized : @name = @name.realized` and `csimp` selects
+`name.realized` for execution. -/
 @[api commands]
 syntax (name := deliverCommand) "#deliver " ident (" : " term)? " := " term : command
 

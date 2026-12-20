@@ -103,9 +103,9 @@ end AssignmentSafe
 
 variable {source target : Syntax.Core.Ctx} {judgment : Syntax.Core.Judgment}
 
-/-- CALL. A callee safe on a region, called at arguments safe on a target
-region whose environments land in the callee's, is safe there, with the
-callee's meaning at the arguments' environment. -/
+/-- A call is safe on any region where its arguments are safe and the
+resulting environments lie in the callee's region of safety. It has the
+callee's meaning at those environments. -/
 theorem call_safe (callee : Syntax.Core.Phrase source judgment)
     {arguments : Assignment target source} {region : Region source} {targetRegion : Region target}
     (safeArguments : AssignmentSafe arguments targetRegion)

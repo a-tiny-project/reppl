@@ -67,8 +67,8 @@ noncomputable abbrev newestCell {param : Ty} (keep count : Nat) (place : Val Δ 
     (statistic : Val (param :: L) Rows) : Cell Δ L Nodes :=
   ⟨Rows, fitDraws keep, param, place, (newestFit keep count).subst (onto statistic)⟩
 
-/-- NEWEST. A network cell of `keep + turn` nodes is cut to its newest `keep`,
-under reads carried along the cut. -/
+/-- Keep the newest `keep` nodes of a network cell of size `keep + turn` and
+carry the reads along the restriction. -/
 theorem same_of_newest (keep turn : Nat) {param : Ty} {place : Val Δ param}
     {statistic : Val (param :: L) Rows} {rest : Cells Δ L} {Γ : Ctx}
     {reads reads' : Reads Δ (Nodes :: L) Γ} (stepped : Stepped (dropAt turn) reads reads') :
@@ -89,8 +89,8 @@ theorem same_of_newest (keep turn : Nat) {param : Ty} {place : Val Δ param}
             | .head => rfl).symm))
     stepped
 
-/-- NEWEST, at a root. A root network cell of `keep + turn` nodes is cut to the
-root cell of its newest `keep`, at the rows `newestFit` gives its place. -/
+/-- Restrict a root network cell with `keep + turn` nodes to the newest `keep`
+nodes. `newestFit` gives the rows for the new root's place. -/
 theorem same_of_newest_root (keep turn : Nat) {place : Val Δ Rows} {rest : Cells Δ L} {Γ : Ctx}
     {reads reads' : Reads Δ (Nodes :: L) Γ} (stepped : Stepped (dropAt turn) reads reads') :
     Frame.Same

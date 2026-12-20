@@ -21,23 +21,16 @@ namespace RePPL.Choir.Dialect.Limits
 
 open RePPL.Ch RePPL.Ch.Syntax.Type
 
-/-- Memory budget for dynamic data structures (such as lists of observations
-`List ℝ` or trees) during a single compiled sampler call, measured in 64-bit
-words so execution stays inside a predictable, bounded arena.
+/-- Bound the space a call uses for data such as lists of observations or
+trees. We measure space in 64-bit words. The arena holds both the input and
+the data allocated during the call.
 
-`words` caps total arena storage for both imported inputs and data allocated
-during the call, while `inputWords` bounds the size of incoming declared-data
-arguments. This budget is separate from state-loop iteration limits (`Loops`)
-and the native workspace byte budget.
+For a program that uses declared data, supply a capacity `words ≤ 2^63 - 1`.
+If the argument contains declared data, also specify `inputWords := some k`
+with `k ≤ words`. The loop budget and native workspace limit are separate.
 
-**Obligations.** Required whenever a lowered module uses declared data: `words`
-must be at most `2^63 - 1`, and `inputWords` must be `some k` with `k ≤ words`
-whenever the program's argument contains declared data (`none` supplies no
-input bound, rather than an unlimited one).
-
-**Surface spelling.** Passed via `(data := some ⟨1 <<< 16, none⟩)` or
-`(data := some { words := 1 <<< 16, inputWords := some (listWords .real 8) })`
-to `compileClosed`, `compileOpen`, or `compileAt`. -/
+For example, pass `data := some { words := 1 <<< 16, inputWords := some
+(listWords .real 8) }` to `compileOpen` for a list of at most eight reals. -/
 @[api execution]
 structure DataPolicy where
   /-- Total arena capacity in 64-bit words, at most `2^63 - 1`. Zero is valid
@@ -50,18 +43,10 @@ structure DataPolicy where
 
 def DataPolicy.wordBound : Nat := 2 ^ 63 - 1
 
-/-- Reason why Choir declined to emit a compiled module before running it
-because the supplied `DataPolicy` did not cover the program's declared-data
-memory needs (`missing`, `unbounded`, or out-of-range word counts).
-
-Catching missing or undersized policies statically avoids silent truncation and
-keeps compile-time configuration errors distinct from runtime arena exhaustion.
-
-**Obligations.** Resolved before compilation by supplying a valid `DataPolicy`
-covering both total arena capacity and any declared-data input size.
-
-**Surface spelling.** Returned inside module-writing errors or surfaced by
-`compileClosed`, `compileOpen`, or `compileAt` as an `IO` error message. -/
+/-- A missing or inconsistent bound on the data a program uses.
+`compileClosed`, `compileOpen` and `compileAt` report a configuration error
+before the program runs. A call that exhausts a valid arena reports exhaustion
+at runtime. -/
 @[api execution]
 inductive DataRefusal where
   /-- The module contains declared data but no `DataPolicy` was supplied. -/

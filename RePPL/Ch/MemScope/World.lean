@@ -418,7 +418,6 @@ theorem read_world (entry : Entry) (lower : World)
           (storedRun entry lower equality at_ world heap kernel)
   | _, .refl _, heap, miss, kernel => by
       let cellMap := Cache.cells entry.key entry.result heap lower.length
-      -- The kernel of the value read and the table, under the lower world's prior.
       let reading : Hom (Space.product (Meaning.Space.Types.space entry.result) entry.table)
           (SFinite.object Z) :=
         under (prior lower)

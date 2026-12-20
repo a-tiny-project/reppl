@@ -43,12 +43,16 @@ public meta import RePPL.Inference.Marginal.Replay
 public import RePPL.Inference.Marginal.Posterior
 public import RePPL.Inference.Marginal.TableVMap
 
-/-! # RePPL.Marginal
+/-! # Integrating out latent variables
 
-Exact symbolic marginalization and Rao-Blackwellization library: analytically
-integrate out conjugate and linear-Gaussian latent variables (producing a
-verified `Collapsed` residual program via `marginalize`) before running
-sampling or optimization on any remaining parameters. -/
+Suppose we draw a coin's bias from a beta distribution and observe several
+flips. We can compute the likelihood of those observations by integrating over
+the bias instead of sampling it.
+
+`marginalize` constructs a program for the variables that remain and a proof
+relating it to the original model (`Collapsed`). We can run inference on that
+smaller program. The library includes rules for conjugate families and linear
+Gaussian models. -/
 
 @[expose] public section
 

@@ -481,7 +481,6 @@ result loss`, as an arm reads its child, `(adevStep p).plan environment result l
 or as a promoted bind reads its total normalizer's source, `(adevStep
 (normalizeTotal p)).inner environment result loss`. -/
 @[trust_claim] def adevPlanArguments? (plan : Expr) : Option (Array Expr) := do
-  -- A dependent plan states its next site applied to the earlier result.
   match plan.consumeMData.headBeta.getAppFnArgs with
   | (`RePPL.Inference.ADEV.Plan.adevBuild, arguments) =>
       guard (arguments.size == 7)
@@ -1547,7 +1546,6 @@ def closeBuildableSafe (program region : Expr) : Lean.Elab.Tactic.TacticM Bool :
     unless ← isDefEq (← inferType held) (← instantiateMVars (← inferType evidence)) do
       return false
     evidence.mvarId!.assign held
-    -- The side condition is an `autoParam` around an abbreviated equation.
     let some (_, left, right) := (← whnfR (← instantiateMVars (← inferType buildable))).eq?
       | return false
     let left ← instantiateMVars left

@@ -5,32 +5,30 @@ public import Examples.Domains.Cognition.Relational.Source
 
 meta import RePPL.Inference.Core.Tactic.Options
 
-/-! # Infinite relational model (Kemp et al., 2006)
+/-! # An infinite relational model
 
-The model assigns each entity a cluster and learns relationships between clusters. Every entity
-type has a CRP partition. A type appearing twice in a relation or in several relations keeps the
-same partition. Each relation has independent Beta-distributed block rates. Observed false
-tuples contribute failure likelihoods; missing tuples contribute nothing.
+How can two relations share information about the same entities? In the model
+of Kemp, Tenenbaum, Griffiths, Yamada and Ueda, [Learning systems of concepts
+with an infinite relational
+model](https://charleskemp.com/papers/KempTGYU06.pdf), AAAI (2006), 381–388,
+each entity type has a single partition. We use that partition everywhere the
+type occurs, including twice in the same relation.
 
-This file provides the conditional generative model with runtime positive concentration and Beta
-shapes, explicit entity types and observation masks. Shared allocations and relations of
-different arities compose through the modelling language. The source uses memoized infinite
-sticks and persistent entity assignments. It does not replace the CRP with a fixed number of
-classes. `logHyperprior` records the paper’s exponential concentration penalty and improper
-shape penalty for optimization; the improper penalty is not used as a probability sampler.
+A Chinese restaurant process gives the distribution over partitions. We
+represent it with memoized stick breaking and keep each entity's assignment
+across observations. Each relation has independent beta-distributed rates for
+its blocks. An observed false tuple contributes a failure likelihood. A
+missing tuple contributes a factor of one.
 
-The reusable pieces live in `Examples/Domains/Cognition/Relational/`: `Data.lean` gives typed
-signatures and tuples, and `Source.lean` gives allocations, forward relation generation, and
-scored observations. Inference must use existing general routes unchanged. Missing
-representation and inference support remain unimplemented. This directory adds no
-paper-specific sampler or collapse library.
+We supply the positive concentration and beta shapes, the entity types and the
+observation masks at runtime. `logHyperprior` gives the exponential penalty on
+the concentration and the improper penalty on the shapes for optimization. The
+latter cannot serve as a probability distribution for sampling.
 
-No paper figure or table has yet been regenerated. The original source and data are external,
-with URLs and digests in `SOURCES.json`. Their redistribution licenses are unknown.
-
-Kemp, C., Tenenbaum, J. B., Griffiths, T. L., Yamada, T., and Ueda, N. (2006). Learning systems
-of concepts with an infinite relational model. AAAI, 381–388.
-<https://charleskemp.com/papers/KempTGYU06.pdf>. -/
+`Examples.Domains.Cognition.Relational.Data` describes the relation signatures
+and tuples. `Source` implements assignments, forward simulation and scoring.
+The example specifies the conditional model. The original data and posterior
+results are outside its scope. -/
 
 set_option reppl.derive.production true
 

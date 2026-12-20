@@ -1707,66 +1707,36 @@ namespace Phrase
 
 end Phrase
 
-/-- A deterministic expression inside a generative model, such as a parameter,
-arithmetic formula, density value, pair, or function, that computes a value of
-type `ty` from the variables in `context` without drawing random numbers or
-reweighting runs.
+/-- A λCh value expression of type `ty` with free variables in `context`. For
+example, `ch% x, y ⊢ x + y` computes a sum. Evaluating the expression itself
+makes no random draws and applies no scores.
 
-Formally, `Val context ty` abbreviates `Phrase context (.val ty)`.
-
-**Obligations.** Syntactic typing alone does not certify measurability or
-purity. Inference rules and base evaluation require `ValueMeasurable` or `Pure`
-evidence when interpreting a `Val`.
-
-**Surface spelling.** Written as `Γ ⊢ τ` (or `ch def f (x : ℝ) ⊢ ℝ := ...`) in
-`ch def` signatures and `ch%` quotations. -/
+`Val context ty` abbreviates `Phrase context (.val ty)`. Rules that require
+purity or measurability ask separately for `Pure` or `ValueMeasurable`. -/
 @[api programs]
 abbrev Val (context : Ctx) (ty : Type.Ty) : Type := Phrase context (.val ty)
 
-/-- A generative model or probabilistic computation in RePPL (`λCh`) that takes
-inputs typed by `context`, performs random draws and optional likelihood
-weighting, and produces outcomes of type `ty`. Its `grade` records whether the
-program is a normalized probability distribution (`.prob`) or an unnormalized
-weighted measure (`.sfin`).
+/-- A λCh computation that takes inputs in `context` and produces outcomes of
+type `ty`. The grade distinguishes a probability computation (`Γ ⊢ Prob τ`)
+from a possibly unnormalized model (`Γ ⊢ Measure τ`).
 
-Formally, `Code context grade ty` abbreviates
-`Phrase context (.code grade ty)`.
-
-**Obligations.** Well-typed syntax does not by itself assert safety or
-finiteness. Semantic judgments (`Meaning.Safe`, `FirstOrderContext`) supply the
-premises under which a `Code` denotes its kernel.
-
-**Surface spelling.** Written as `Γ ⊢ Prob τ` (grade `.prob`) or `Γ ⊢ Measure τ`
-(grade `.sfin`) via `ch def` and `do`-notation. -/
+`Code context grade ty` abbreviates `Phrase context (.code grade ty)`. Safety
+and conditions on the context, such as `FirstOrderContext`, enter separately
+when we prove that a computation denotes a kernel. -/
 @[api programs]
 abbrev Code (context : Ctx) (grade : Type.Grade) (ty : Type.Ty) : Type :=
   Phrase context (.code grade ty)
 
-/-- A typed list of value expressions supplied as arguments to a primitive
-`λCh` computation constructor in `context`.
-
-Formally, `Args context types` abbreviates `Phrase context (.args types)`.
-
-**Obligations.** Tuple length and element types must match the primitive's
-declared `parameters` list statically.
-
-**Surface spelling.** Constructed internally by `ch%` and `ch def` elaboration
-when applying primitive draws or operations. -/
+/-- The arguments of a primitive operation. The list `types` fixes their
+number, order and types. The elaborators for `ch%` and `ch def` construct
+these arguments from the expressions in the call. -/
 @[api programs]
 abbrev Args (context : Ctx) (types : List Type.Ty) : Type := Phrase context (.args types)
 
-/-- Draw a continuous random number uniformly between `0` and `1`, serving as
-the foundational source of randomness from which continuous and discrete
-distributions in RePPL are built.
-
-Typed as a probability-graded computation
-`Code context .prob (.real .unitInterval)`.
-
-**Obligations.** Requires no parameters and has total probability mass `1` in
-every environment.
-
-**Surface spelling.** Written `let u ← uniform` inside a `ch def` `do`-block
-(the two-argument `uniform a b` shifts and scales this primitive to `[a, b]`). -/
+/-- `let u ← uniform` draws `u` uniformly from the unit interval. For example,
+returning the Boolean `u < p` gives a Bernoulli draw with probability `p` of
+returning true. The two-argument form `uniform a b` shifts and scales a unit
+draw. -/
 @[api programs]
 def Uniform {context : Ctx} : Code context .prob (.real .unitInterval) := .prim .uniform .argsNil
 
@@ -1916,14 +1886,8 @@ Boolean condition (`if cond then a else b`). -/
     (row : Type.Domain.divRow d e = some r) :
     Val context (.real d) → Val context (.real e) → Val context (.real r) :=
   Phrase.div row
-/-- Test whether one real-valued model quantity is strictly less than another
-in the same numeric domain, returning a Boolean (`Val context .bool`) for
-branching or indicator events.
-
-**Obligations.** Both operands must share the same `Type.Domain` `d` (widen
-with `toReal` when comparing across distinct domains).
-
-**Surface spelling.** Written `x < y` inside `ch def` and `ch%` expressions. -/
+/-- `x < y` compares two reals in the same domain and returns a Boolean. Use
+`toReal` to compare values from different domains. -/
 @[api programs, match_pattern] abbrev lt {context : Ctx} (d : Type.Domain) :
     Val context (.real d) → Val context (.real d) → Val context .bool :=
   Phrase.lt d
@@ -1957,31 +1921,14 @@ type `Val context (.tensor shape element)`. -/
     (op : Reduction) (numeric : Numeric element) :
     Val context (.tensor shape element) → Val context element :=
   Phrase.reduce op numeric
-/-- Build a fixed-shape vector or tensor deterministically by giving a formula
-for the entry at each coordinate index, without performing random draws or
-likelihood scoring.
-
-Formally, `Val.tabulate` evaluates a `Val (.index shape :: context) element`
-over every position in `shape` to produce `Val context (.tensor shape element)`.
-
-**Obligations.** The body must be a value expression (`Val`) in context
-`.index shape :: context`. Use `Code.vmap` when each entry needs its own random
-draw or score.
-
-**Surface spelling.** Written `tabulate fun i => ...` inside `ch def` and `ch%`. -/
+/-- `tabulate fun i => ...` builds a tensor by evaluating a value expression
+at each coordinate `i`. The shape determines the type of `i`. Use `Code.vmap`
+when each entry requires a draw or a score. -/
 @[api programs, match_pattern] abbrev tabulate {context : Ctx} {shape : Type.Shape} {element : Type.Ty} :
     Val (.index shape :: context) element → Val context (.tensor shape element) :=
   Phrase.tabulate
-/-- Look up a single element of a fixed-shape vector or tensor at a statically
-checked coordinate index, with bounds verified at compile time.
-
-Formally, indexes a `Val context (.tensor shape element)` by a
-`Val context (.index shape)` to yield `Val context element`.
-
-**Obligations.** The index's shape must match the tensor's `shape` statically,
-eliminating out-of-bounds failures.
-
-**Surface spelling.** Written `xs[i]` inside `ch def` and `ch%`. -/
+/-- `xs[i]` returns the entry of `xs` at coordinate `i`. The index and tensor
+share a shape, so the type of `i` ensures that it is in bounds. -/
 @[api programs, match_pattern] abbrev tensorIndex {context : Ctx} {shape : Type.Shape} {element : Type.Ty} :
     Val context (.tensor shape element) → Val context (.index shape) → Val context element :=
   Phrase.tensorIndex
@@ -2025,19 +1972,9 @@ use `Code.foldM`. -/
       PLift (results.getD sort .unit = result) →
       Val context result :=
   Phrase.fold
-/-- Package a probabilistic computation as a reusable recipe (a thunk) that can
-be passed around or returned as data without executing it yet. Each time the
-thunk is forced with `Code.force`, the stored model runs afresh with independent
-random draws.
-
-Formally, suspends `Code context grade result` into
-`Val context (.thunk grade result)`, keeping both its grade and result type.
-
-**Obligations.** Requires only syntactic typing of the suspended body. Running
-the stored computation requires `Code.force`.
-
-**Surface spelling.** Written `thunk (do ...)` inside `ch def` and `ch%`
-expressions. -/
+/-- `thunk (do ...)` suspends a computation so that we can pass it to a
+function or return it as a value. The type records its grade and result type.
+Each `force` evaluates the body again, making fresh draws. -/
 @[api programs, match_pattern] abbrev thunk {context : Ctx} {grade : Type.Grade} {result : Type.Ty} :
     Code context grade result → Val context (.thunk grade result) :=
   Phrase.thunk
@@ -2058,18 +1995,8 @@ theorem _root_.RePPL.Ch.Syntax.Type.Shape.reciprocalCount_nonneg (shape : Type.S
 
 namespace Code
 
-/-- Finish a probabilistic step by returning a deterministic value with
-certainty (a Dirac point mass at `value`), adding no randomness or likelihood
-reweighting.
-
-Typed as a probability-graded computation `Code context .prob result` with
-total mass `1`.
-
-**Obligations.** Requires only syntactic typing of the returned value
-expression.
-
-**Surface spelling.** Written `return v` or `pure v` inside a `ch def`
-`do`-block. -/
+/-- `return v` and `pure v` yield `v` with probability one. The resulting
+computation denotes a point mass at `v`. -/
 @[api programs, match_pattern] abbrev ret {context : Ctx} {result : Type.Ty} :
     Val context result → Code context .prob result :=
   Phrase.ret
@@ -2090,19 +2017,10 @@ Formally, `Code.lift` upgrades `Code context .prob result` to
 @[match_pattern] abbrev lift {context : Ctx} {result : Type.Ty} :
     Code context .prob result → Code context .sfin result :=
   Phrase.lift
-/-- Chain two steps of a generative model in sequence: run the first step, bind
-its sampled value into scope for the second step, and integrate over the
-intermediate outcome to obtain the combined distribution or measure.
-
-Formally, `Code.bind` performs Kleisli sequencing of `Code context left first`
-and `Code (first :: context) right result`, yielding grade
-`Grade.join left right`.
-
-**Obligations.** The composite remains `prob`-graded only when both steps have
-grade `.prob`. Any `sfin` step (such as `score`) yields grade `.sfin`.
-
-**Surface spelling.** Written `let x ← m` followed by `body` in a `ch def`
-`do`-block. -/
+/-- In a `do` block, `let x ← m` runs `m` and binds its result to `x` for the
+rest of the block. The law of the composite integrates the law of the
+remaining computation over the outcomes of `m`. `Grade.join` combines the two
+grades, so the result has grade `.prob` exactly when both computations do. -/
 @[api programs, match_pattern] abbrev bind {context : Ctx} {first result : Type.Ty} {left right : Type.Grade} :
     Code context left first →
       Code (first :: context) right result →
@@ -2123,23 +2041,13 @@ def atGrade {context : Ctx} {result : Type.Ty} :
     (grade : Type.Grade) → Code context .prob result → Code context grade result
   | .prob, code => code
   | .sfin, code => Phrase.lift code
-/-- Reweight the current execution path by how well it explains observed data,
-multiplying the run's measure weight by a nonnegative likelihood factor (such as
-a normal density evaluated at an observation). Paths with weight zero are ruled
-out, and normalizing the resulting weighted measure yields the Bayesian
-posterior.
+/-- `score w` multiplies the weight of an execution by `w : ℝ≥0` and returns
+unit. An execution with weight zero contributes no mass.
 
-Formally, `Code.score` takes a nonnegative real expression
-`Val context (.real .nonneg)` and produces `Code context .sfin .unit` whose law
-is that weight times the unit point mass.
-
-**Obligations.** The weight argument must have domain `.nonneg` (`ℝ≥0`). Use
-`toNNReal` for strictly positive densities such as `normalDensity`. Because
-`score` has grade `.sfin`, models containing it have type `Measure τ` rather
-than `Prob τ`.
-
-**Surface spelling.** Written `score (toNNReal (normalDensity pos r y))` inside
-a `ch def ... ⊢ Measure τ` `do`-block. -/
+For example, `score (toNNReal (normalDensity pos r y))` weights a draw of
+`pos` by the likelihood of observing `y`. Scoring gives the model grade
+`.sfin`. If its total mass is finite and positive we can normalize the
+resulting measure to obtain the posterior. -/
 @[api programs, match_pattern] abbrev score {context : Ctx} :
     Val context (.real .nonneg) → Code context .sfin .unit :=
   Phrase.score
@@ -2163,21 +2071,12 @@ body with the index bound at the head of its context. -/
 @[match_pattern] abbrev superpose {context : Ctx} {index result : Type.Ty} :
     Key index → Code (index :: context) .sfin result → Code context .sfin result :=
   Phrase.superpose
-/-- Create a random lookup table (stochastic memoization) that assigns each
-distinct key its own latent draw on first access and returns that same value
-whenever the key is queried again, allowing models to represent an unbounded
-collection of persistent latent properties (such as object attributes or
-nonparametric clusters).
+/-- `let f ← mem fun k => ...` samples a random function. Repeated calls to
+`f` at the same key return the same value. Distinct keys have independent
+draws, and evaluating `mem` again gives a fresh function.
 
-Formally, `Code.mem` returns `Code context .prob (.arrow key result)` whose law
-draws independently at each key while sharing draws for repeated queries of the
-same key. Each fresh call to `mem` creates an independent random table.
-
-**Obligations.** Requires a `Key key` witness certifying countable key
-representation and a `prob`-graded body (`Code (key :: context) .prob result`).
-
-**Surface spelling.** Written `let f ← mem fun k => ...` inside a `ch def`
-`do`-block. -/
+The body has grade `.prob` in a context extended by the key. `Key key`
+supplies a countable representation of the key type. -/
 @[api programs, match_pattern] abbrev mem {context : Ctx} {key result : Type.Ty} :
     Key key → Code (key :: context) .prob result → Code context .prob (.arrow key result) :=
   Phrase.mem
@@ -2193,35 +2092,19 @@ ranks. -/
       Code (key :: .arrow key (.sum .unit result) :: context) .prob result →
       Code context .prob (.arrow key result) :=
   Phrase.memRec
-/-- Run the same probabilistic sub-model independently across every element of
-a fixed-shape vector or tensor, returning a tensor of outcomes of the same shape
-(the plate pattern for independent observations or latent components).
-
-Formally, `Code.vmap` executes `Code (argument :: context) grade result` at
-each lane of `Val context (.tensor shape argument)`, denoting the product of the
-per-lane laws.
-
-**Obligations.** Preserves the body's `grade` (`prob` or `sfin`) and static
-`shape`. Separate lanes draw independently.
-
-**Surface spelling.** Written `let ys ← vmap xs fun x => ...` inside a `ch def`
-`do`-block. -/
+/-- `let ys ← vmap xs fun x => ...` runs the body independently at each entry
+of `xs`. The output tensor has the same shape as `xs`, and the computation has
+the body's grade. Its law is the product of the laws at the individual
+entries. -/
 @[api programs, match_pattern] abbrev vmap {context : Ctx} {shape : Type.Shape} {argument result : Type.Ty}
     {grade : Type.Grade} :
     Val context (.tensor shape argument) →
       Code (argument :: context) grade result →
       Code context grade (.tensor shape result) :=
   Phrase.vmap
-/-- Run a suspended computation packaged by `Val.thunk`, performing its random
-draws and any likelihood scoring right now.
-
-Formally, turns `Val context (.thunk grade result)` back into
-`Code context grade result` with the same grade and law.
-
-**Obligations.** Forcing a thunk built with `Val.thunk` evaluates the stored
-body directly with no memoization across calls.
-
-**Surface spelling.** Written `let x ← force t` inside a `ch def` `do`-block. -/
+/-- `let x ← force t` runs a suspended computation and binds its result to
+`x`. The grade is the one recorded by `Val.thunk`. Forcing the same thunk
+twice runs the body twice. -/
 @[api programs, match_pattern] abbrev force {context : Ctx} {grade : Type.Grade} {result : Type.Ty} :
     Val context (.thunk grade result) → Code context grade result :=
   Phrase.force

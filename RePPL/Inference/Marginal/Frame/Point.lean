@@ -32,8 +32,8 @@ open RePPL.Inference.Marginal.Frame.HeadCell (entry_head)
 
 variable {Γ Δ L : Ctx} {T : Ty}
 
-/-- POINT. A head cell whose law is a point is removed, where the reads at that
-point are the reads of the frame without it. -/
+/-- We can remove a head cell concentrated at one point when the reads at that
+point agree with the reads of the remaining frame. -/
 theorem same_of_point {cell : Cell Δ L T} {rest : Cells Δ L} {reads : Reads Δ (T :: L) Γ}
     {reads' : Reads Δ L Γ}
     (value : Safe cell.place Measure.Set.univ → Safe cell.statistic Measure.Set.univ →
@@ -136,8 +136,8 @@ theorem law_of_ret {S : Ty} {draw : Code [S] .prob T} (drawSafe : Safe draw Meas
   subst returns
   exact law_ret result drawSafe resultSafe input
 
-/-- RETURN. A head cell whose family returns a value of its statistic is
-removed, and every read takes that value for its latent. -/
+/-- If the head cell returns a function of its statistic, replace the latent
+variable by that value in every read and remove the cell. -/
 theorem same_of_ret {cell : Cell Δ L T} {rest : Cells Δ L} {reads : Reads Δ (T :: L) Γ}
     (result : Val [cell.stat] T) (resultSafe : Safe result Measure.Set.univ)
     (returns : cell.family.draw = Phrase.ret result) :

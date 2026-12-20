@@ -4,10 +4,11 @@ public import RePPLRun.Candidate
 
 @[expose] public section
 
-/-! The state `#run` keeps between commands: the clock its timings count from,
-and the executors a process's imports register. `RePPLRun` imports this module
-as `meta`, so every module that can run `#run` or `#run_clock` runs these
-references' initializers. -/
+/-! # State shared by consecutive runs
+
+`#run_clock` records a starting time and `#run` looks up the executors
+registered by imported modules. The meta import in `RePPLRun` initializes both
+references before either command runs. -/
 
 set_option autoImplicit false
 
@@ -17,19 +18,18 @@ namespace RePPLRun.State
 
 initialize runClock : IO.Ref (Option Nat) ← IO.mkRef none
 
-/-- What an executor reports of a candidate it ran: a clause for the
-provisional message, such as `1000 calls ran`, and its timing lines. -/
+/-- The executor's contribution to the provisional report, e.g. `1000 calls
+ran`, and the timing measurements for that run. -/
 structure Execution where
   summary : String
   timing : Array String
 
-/-- Something that executes a candidate's written module, given the clock's
-start. It throws, with a message naming the run, when the module does not
-compile or a call fails. -/
+/-- Compile and execute the candidate's written program. The start time is in
+nanoseconds. Report a compilation or execution failure by throwing an error
+that names the run. -/
 structure Executor where
   execute : Candidate → (clock : Nat) → CommandElabM Execution
 
-/- An executor enters the registry only through `registerExecutor`. -/
 initialize executorRegistry : IO.Ref (Array (Name × Executor)) ← IO.mkRef #[]
 
 end RePPLRun.State

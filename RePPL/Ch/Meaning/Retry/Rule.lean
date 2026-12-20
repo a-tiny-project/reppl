@@ -59,7 +59,7 @@ with the attempt's meaning at the environment. -/
     (fun _ member => member) safe
   exact ⟨stepSafe, equal⟩
 
-/-- RETRY. A retry is safe wherever its attempt is. -/
+/-- Retrying is safe wherever a single attempt is safe. -/
 @[trust_claim] theorem retry_safe
     (attempt : Syntax.Core.Phrase context (.code .prob (.sum .unit ty)))
     {region : Safe.Region context} (safe : Safe attempt region) :
@@ -69,7 +69,7 @@ with the attempt's meaning at the environment. -/
     (Safe.Invariant.anyState .unit region) Safe.Invariant.anyState_measurable
     (fun point => point.property) stepSafe (Safe.Invariant.anyState_stays stepSafe)
 
-/-- RETRY, reflected. An attempt is safe wherever its retry is. -/
+/-- A single attempt is safe wherever retrying it is safe. -/
 @[trust_claim] theorem retry_attempt_safe
     (attempt : Syntax.Core.Phrase context (.code .prob (.sum .unit ty)))
     {region : Safe.Region context} (safe : Safe (Surface.Derived.Retry.retry attempt) region) :
@@ -159,8 +159,8 @@ the `n`th power. -/
     rw [rejectedMass]
     exact rejectBelow
 
-/-- RETRY, promoted. Where every environment's attempt accepts with positive
-probability, the retry has mass one there and promotes to a probability law. -/
+/-- If an attempt has positive probability of success at each environment, the
+retry has mass one there and we can promote it to a probability program. -/
 @[trust_claim] theorem promote_retry_safe
     (attempt : Syntax.Core.Phrase context (.code .prob (.sum .unit ty)))
     {region : Safe.Region context} (safe : Safe attempt region)

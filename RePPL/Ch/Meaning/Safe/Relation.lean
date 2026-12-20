@@ -4,7 +4,6 @@ import RePPL.Ch.Syntax.EvalSimp
 public import RePPL.Ch.Meaning.FirstOrder.Data
 public import RePPL.Ch.Meaning.Space.Relation
 public import RePPL.Ch.Meaning.Safe.Region
--- seal owner: proves `meaningOn_related` by walking `denoteOn`'s body.
 import all RePPL.Ch.Meaning.Safe.Core
 import all RePPL.Ch.Meaning.Safe.Meaning
 meta import Trust.Claim

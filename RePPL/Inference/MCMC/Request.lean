@@ -51,18 +51,15 @@ a measure is invariance of each positive multiple. -/
     (∀ parameter point, Measure.IsProbability (kernel parameter point)) ∧
       ∀ parameter, KernelInvariant (target parameter) (kernel parameter)
 
-/-- Surface request name for a target-invariant Markov transition kernel:
-delivers normalized `Prob` λCh code `(context, ty) ⊢ Prob ty` that maps a
-current state to a next state while leaving `program`'s (possibly unnormalized)
-`Measure` law invariant at every parameter.
+/-- `InvariantSampler p` asks for a Markov transition that leaves the measure
+denoted by `p` invariant. The program takes a current state and samples the
+next state. An answer proves at every parameter that the target measure is
+well defined, each transition has mass one and applying the transition to the
+target recovers the target, including its scale.
 
-An answer discharges safe denotation of `program`, Markov (`Prob`) realization
-of the transition exhibit, and exact target-law invariance. Invariance alone
-makes no ergodicity, irreducibility, or mixing-rate claim.
-
-Surface syntax: `request k : InvariantSampler p := by apply_rule mh ...`
-(elaborating to `Algorithms.Requests.Encoded.InvariantAnswer`), composable via
-`invariantThen`, `invariantCycle`, and `sweepAt`, and extracted via `#deliver k`. -/
+We can compose these transitions with `invariantThen`, `invariantCycle` and
+`sweepAt`. Invariance by itself tells us neither whether the chain converges
+from an arbitrary initial state nor how quickly it mixes. -/
 @[api requests]
 def InvariantSampler : Core.RequestMetadata.State.Algorithms.Command.RequestName := {}
 
@@ -84,18 +81,17 @@ namespace Encoded
 
 variable (source environment) (currentType : FirstOrder current)
 
-/-- Encoded `Answer` type alias behind `InvariantSampler target`: wraps
-`Invariant.Law.invariantAt` over the inferred `Encoding source environment`,
-delivering normalized `Prob` transition code on `target`'s result type that
-preserves `target`'s unnormalized `Measure` law at every encoded parameter.
+/-- `request k : InvariantSampler target := ...` asks for a Markov transition
+that preserves the target measure, including its scale.
 
-Discharges safe denotation of `target`, Markov `Prob` realization of the
-transition exhibit, and kernel invariance (without claiming convergence or
-ergodicity). Produced by MCMC rules (`mh`, `hmc`, `involutive`,
-`refreshInvariant`, `particleGibbs`) and consumed by rejuvenation rules.
+The answer gives a `Prob` program on the target's result type. It proves
+safety of the target, realization of the transition kernel and invariance at
+each encoded parameter. Establishing convergence to the target from an
+arbitrary initial state requires a separate argument.
 
-Surface users write `request k : InvariantSampler target := ...` rather than
-supplying `source`, `environment`, and `encoding` directly. -/
+Rules such as `mh`, `hmc`, `involutive`, `refreshInvariant` and
+`particleGibbs` construct these transitions. A rejuvenation step in sequential
+Monte Carlo can use any transition with this guarantee. -/
 @[api requests]
 abbrev InvariantAnswer {grade : Grade} (target : Code context grade current)
     (encoding : Encoding source environment := by infer_encoding) :=

@@ -39,19 +39,14 @@ The witness must be jointly measurable and reconstruct every source fiber. -/
     ENNRealMeasurable (Space.product source result) (fun pair => density pair.1 pair.2) ∧
       ∀ input, Measure.IsDensity (kernel input) (reference input) (density input)
 
-/-- Surface request name for exact finite Radon-Nikodym density code of a λCh
-program against a reference measure (defaulting to the result type's stock
-reference measure when omitted). Delivers pure λCh code returning a finite
-nonnegative number at every parameter and point.
+/-- `Density p ν` asks for a function of the model parameters and the result
+whose integral against `ν` recovers the measure denoted by `p`. The answer
+proves that the measure is well defined and that the supplied code implements
+a jointly measurable, finite, nonnegative density.
 
-An answer discharges safe denotation of the program, existence of a jointly
-measurable density reconstructing the target fiberwise against the reference,
-and realization by the delivered finite λCh code (including support conditions
-when the reference is another program's law `law q`).
-
-Surface syntax: `request d : Density p := derive`, `request d : Density p ν := derive`,
-or `request d : Density p (law q) := derive` (elaborating to
-`Encoded.ChurchDensityCodeAnswer`). -/
+`Density p` uses the default reference measure for the result type. We can
+also use another program's law as the reference, e.g. `Density p (law q)`. In
+that case the proof must account for the support of `q`. -/
 @[api requests]
 def _root_.RePPL.Inference.Exact.Requests.Density : Core.RequestMetadata.State.Algorithms.Command.RequestName :=
   {}
@@ -109,18 +104,13 @@ finiteness obligation through realization. Signed integrals require the separate
   Core.Request.request delivery fun kernel value =>
     ∀ input, lintegral (kernel input) integrand = value input
 
-/-- Request specification for the exact finite signed integral of a
-parameter-dependent real integrand `integrand : α → β → Carrier` against a
-measure-valued kernel, parameterized by a caller-supplied delivery interface
-`delivery`.
+/-- Ask for the integral of a real-valued function against a kernel. Both the
+function and the measure may depend on the input.
 
-Satisfaction requires `HasRealIntegral (kernel input) (integrand input) (value input)`
-at every parameter, which enforces that both positive and negative parts have
-finite integrals so divergent expressions cannot be silently subtracted.
-
-Underlying specification for `Requests.Plan.ChurchRealIntegralAnswer`. Surface
-users state nonnegative integrals with `request ... : Integral p f := ...` or
-build signed-integral answers via `ChurchRealIntegralAnswer`. -/
+At every input, `HasRealIntegral` requires the positive and negative parts to
+have finite integrals and the returned value to equal their difference. The
+interface `delivery` specifies how to implement this value.
+`ChurchRealIntegralAnswer` specializes the request to λCh. -/
 @[api requests, implicit_reducible] def realIntegralRequest (delivery : Core.Request.Interface (α → Carrier))
     (integrand : α → β → Carrier) : Core.Request (Kernel source result) :=
   Core.Request.request delivery fun kernel value =>

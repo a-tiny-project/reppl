@@ -68,19 +68,13 @@ def normalized {context : Ctx} : Val (Weights dimension :: context) (Weights dim
   ch% draws ⊢ (fun (sum : ℝ>0) => tabulate fun (index : Fin [dimension + 1]) => draws[index] / sum)
     (total draws dimension (Nat.le_refl dimension))
 
-/-- Draws a random vector of positive category probabilities summing to `1` over
-`dimension + 1` categories, using positive `concentration` pseudo-counts to set
-both the expected proportions and how tightly samples cluster around them.
+/-- `code dimension concentration` draws a vector of probabilities for
+`dimension + 1` categories. The shape of the tensor fixes the number of
+categories. Each entry of `concentration` must be positive.
 
-Implemented as one rate-1 Gamma draw per lane (`Gamma.Code.gamma`), each divided
-by their total. The lane count `dimension` is a static Lean parameter, while
-`concentration` is a `λCh` tensor value of positive reals (`Weights dimension`).
-
-**Obligations.** Every concentration entry must have positive real type `ℝ>0`,
-guaranteeing strictly positive total mass and probability grade with no extra
-side conditions.
-
-**Surface spelling.** `RePPL.Distributions.Dirichlet.Code.code dimension concentration`. -/
+For each category we draw an independent gamma variate with that shape
+parameter and rate one. Dividing each draw by their sum gives a vector of
+positive entries that sum to one. -/
 @[api distributions]
 def code {context : Ctx} (dimension : Nat) (concentration : Val context (Weights dimension)) :
     Code context .prob (Weights dimension) :=

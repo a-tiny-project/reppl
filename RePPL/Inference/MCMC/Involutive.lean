@@ -378,11 +378,10 @@ theorem body_safe {auxiliaryCode : (context, state) ⊢ Prob auxiliary}
                   (Safe.ret (Safe.binary _ (Safe.var _) (Safe.var _)))))
               (Safe.bind (Safe.prim _ Safe.argsNil) (Safe.ret moveSafe)))))))
 
-/-- LAW READING. At an environment where both density codes are Dirac laws,
-the involutive step's law section is `SFinite.involutiveStep` of the auxiliary
-code's law section, the involution there, and the Metropolis acceptance of the
-extended density of the weights they are Dirac at. It holds at any context,
-state type and auxiliary type. -/
+/-- Fix an environment where both density programs return point masses. The
+law of the step is `SFinite.involutiveStep` applied to the auxiliary law, the
+involution and the Metropolis acceptance probability for the extended density
+at the two returned weights. -/
 theorem body_sectionLaw {auxiliaryCode : (context, state) ⊢ Prob auxiliary}
     {involution : Val (auxiliary :: state :: context) (.product state auxiliary)}
     {targetDensity : (context, state) ⊢ Prob ℝ≥0}
@@ -622,11 +621,11 @@ noncomputable def drawWeight
       (QuasiBorel.Space.pair (QuasiBorel.Space.first (space state) (space auxiliary))
         (Hom.constant _ X x)))
 
-/-- THE INVOLUTIVE RULE AT THE LAW. A density code for the model against `ν`,
-a density code for the auxiliary kernel against `μ`, and an involution of the
-state beside the auxiliary value that, at every encoded environment, is an
-involution and preserves `ν ⊗ μ`, answer invariance with the involutive step.
-It holds at any context, grade, state type, auxiliary type and encoding. -/
+/-- Suppose we have a density for the target with respect to `ν` and a density
+for the auxiliary kernel with respect to `μ`. At each encoded environment we
+require a transformation of the state and auxiliary value that is its own
+inverse and preserves `ν ⊗ μ`. The involutive step then leaves the target
+invariant. -/
 @[macro_inline, trust_claim] def involutiveAt {encode : Hom X (environment context)}
     {reference : X.Carrier → SFinite.Law (space state)}
     {auxiliaryReference : X.Carrier → SFinite.Law (space auxiliary)}

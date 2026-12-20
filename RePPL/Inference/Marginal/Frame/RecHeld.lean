@@ -91,9 +91,9 @@ theorem putAt_apply (statistic : (space (RecStat key result param)).Carrier) (at
   rw [Safe.Values.var_apply, Safe.Values.var_apply]
   rfl
 
-/-- UNFOLD at a statistic. A key the store does not hold, whose body law is
-`answer` at every table agreeing with the store, is drawn once from `answer`
-and the table continues at the store with that entry in front. -/
+/-- Suppose the store lacks a key and the body has law `answer` at that key
+for every consistent table. Draw from `answer` once and continue with the
+entry at the front of the store. -/
 theorem drawLaw_answered (statistic : (space (RecStat key result param)).Carrier)
     (at_ : (space key).Carrier) (free : clamp B.keyed statistic.1 at_ = Sum.inl ())
     (answer : (Space.Monad.laws .prob (space result)).Carrier)
@@ -201,9 +201,9 @@ def Answers {param' : Ty} (place : Val Δ param') (statistic : Val (param' :: L)
             (Safe.Meaning.meaning place placeSafe residual, latent)).2, ()) =
         answer (Safe.Meaning.meaning place placeSafe residual, latent)
 
-/-- ALIAS of an entry. A key the store does not hold, whose body returns a
-value of the cells drawn before the table at every table agreeing with the
-store, is held as that value. -/
+/-- An absent key can refer to a value of cells drawn before the table. We can
+keep that value directly if the body returns it for every table consistent
+with the store. -/
 theorem aliases {param' : Ty} {place : Val Δ param'} {statistic : Val (param' :: L) (RecStat key result param)}
     {at_ : Val (param' :: L) key} {shown : Val (param' :: L) result} {rest : Cells Δ L}
     {reads : Reads Δ (.arrow key result :: L) Γ}

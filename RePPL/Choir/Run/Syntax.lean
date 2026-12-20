@@ -13,19 +13,22 @@ meta import RePPL.Meta.CoreSpecialization
 
 set_option compiler.relaxedMetaCheck true
 
-/-! The run declaration's syntax and its numeric literals.
+/-! # Parameters of a run
 
-`#run name := term` names a run of the program `term` denotes.
-`#run name := term with x ∈ [lower, upper] := default, ...` also names the slots
-of its context that controls move, outermost first (`RePPL.Choir.Run.Schema`).
+A run can specify a range and a default value for each input of a program. For
+example, in `#run draws := sampler with keep ∈ [0, 1] := 3/4` we can vary
+`keep` from zero to one, starting at `3/4`. Write the parameters in the order
+they occur in the source, outermost first.
 
-A bound or default is a literal: a natural or a decimal, optionally negated and
-optionally divided by a natural, as in `3/4`, `0.75`, `-2.5e-1` or `1/3`. Its
-value is an exact fraction, rounded once to the nearest double, ties to even
-(`nearest`). Rounding its numerator and denominator first and dividing would
-round twice: `9007199254740993/3` is `3002399751580331` exactly, while dividing
-the nearest doubles gives `3002399751580330.5`. A literal past the largest
-finite double is refused. Negative zero is read as zero. -/
+Bounds and defaults can be integers or decimals, optionally negated and
+optionally divided by a natural number. We parse `3/4`, `0.75` and `-2.5e-1`
+as exact fractions, then round once to the nearest double, breaking ties
+toward an even significand.
+
+Rounding the operands before dividing can change the answer. For example,
+`9007199254740993/3` is exactly `3002399751580331`, but dividing the nearest
+doubles gives `3002399751580330.5`. We reject overflow and represent negative
+zero as zero. -/
 
 set_option autoImplicit false
 
@@ -36,30 +39,33 @@ namespace RePPL.Choir.Run.Syntax
 /-- A numeric literal of a run's parameter clause. -/
 syntax runNumber := ("-")? (num <|> scientific) ("/" num)?
 
-/-- `name ∈ [lower, upper] := default`: one slot a control moves. -/
+/-- A name, interval and default value for one input of a program. -/
 syntax runParameter := ident " ∈ " "[" runNumber ", " runNumber "]" " := " runNumber
 
-/-- Compile and run a delivered probabilistic sampler directly from a Lean file
-or notebook, measuring compilation time, first-draw latency, and sampling
-throughput, with optional interactive parameter ranges (`with x ∈ [lo, hi] :=
-default`).
+/-- Use `#run myRun := mySampler` to prepare a sampler while Lean checks the
+declarations it uses. Import `RePPLRun` to see the size of the written module
+and the verdict on the program. Import `Church.Run` to execute the sampler as
+well.
 
-**Obligations.** `term` must elaborate to a probability-graded `λCh` program
-lowerable by Choir. Each optional `name ∈ [lower, upper] := default` clause
-binds a parameter slot in the program's context with a default value inside the
-declared bounds. Execution uses the registered `Church.Run.runExecutor` when
-`Church.Run` is imported.
-
-**Surface spelling.** `#run myRun := mySampler` or
-`#run myRun := mySampler with rate ∈ [0.1, 5.0] := 1.0`. -/
+Supply a probability-graded λCh program that Choir can lower. For a sampler
+with one real input we can write `#run myRun := mySampler with rate ∈ [0.1,
+5.0] := 1.0`. If we specify ranges, each input needs a range and a default in
+that range. -/
 @[api commands]
 syntax (name := runCommand)
   "#run " ident " := " term (" with " runParameter,+)? : command
 
-/-- The double nearest `numerator / denominator`, ties to even, or none when it
-is past the largest finite double. The quotient is scaled by a power of two to
-53 significant bits, or to the subnormal scale `2^-1074`, and its remainder
-decides the last bit, so the fraction is rounded once. -/
+/-- Round a fraction with a positive denominator to the nearest double,
+breaking ties toward an even significand. Return `none` on overflow.
+
+The difference of the operands' binary logarithms gives an initial shift with
+quotient in `[2^51, 2^53)`. Shift once more if necessary to get 53 significant
+bits, stopping at the subnormal scale `2^-1074`. The remainder determines the
+last bit.
+
+For a subnormal result the mantissa gives the bits directly. Otherwise the
+leading bit is implicit and the biased exponent is `1075 - scale`. The largest
+finite result is `(2^53 - 1) * 2^971`. -/
 def nearest (numerator denominator : Nat) : Option Float := do
   if numerator == 0 || denominator == 0 then return 0
   let divide (shift : Int) : Nat × Nat × Nat :=
@@ -69,7 +75,6 @@ def nearest (numerator denominator : Nat) : Option Float := do
     else
       let scaled := denominator <<< (-shift).toNat
       (numerator / scaled, numerator % scaled, scaled)
-  -- The quotient at this shift lies in [2^51, 2^53).
   let mut shift : Int := 52 - ((numerator.log2 : Int) - denominator.log2)
   if (divide shift).1 < 2 ^ 52 then shift := shift + 1
   if shift > 1074 then shift := 1074
@@ -77,22 +82,21 @@ def nearest (numerator denominator : Nat) : Option Float := do
   let up := 2 * remainder > divisor || (2 * remainder == divisor && quotient % 2 == 1)
   let quotient := if up then quotient + 1 else quotient
   let (mantissa, scale) := if quotient == 2 ^ 53 then (2 ^ 52, shift - 1) else (quotient, shift)
-  -- The largest finite double is (2^53 - 1) * 2^971.
   if scale < -971 then none
-  -- A mantissa below 2^52 is subnormal, at scale 1074, and is its own bits.
-  -- Otherwise the biased exponent is 1075 - scale, and the leading bit is implicit.
   if mantissa < 2 ^ 52 then return Float.ofBits mantissa.toUInt64
   let biased := (1075 - scale).toNat
   return Float.ofBits ((biased <<< 52) + (mantissa - 2 ^ 52)).toUInt64
 
-/-- A numerator and denominator rounded once to the nearest double. -/
+/-- Check the denominator and round the fraction once, reporting division by
+zero or overflow. -/
 def rounded (numerator denominator : Nat) : Except String Float := do
   if denominator == 0 then throw "a literal divides by zero"
   let some value := nearest numerator denominator
     | throw "a literal is past the largest finite double"
   return value
 
-/-- Read a literal as the double it is rounded to, with its spelling. -/
+/-- Return the rounded value of a literal together with its original spelling.
+-/
 def readNumber (stx : Syntax) : Except String (Float × String) := do
   let negative := !stx[0].getArgs.isEmpty
   let body := stx[1]
@@ -113,7 +117,7 @@ def readNumber (stx : Syntax) : Except String (Float × String) := do
   let value ← rounded numerator (denominator * divisor)
   return (Schema.canonical (if negative then -value else value), if negative then "-" ++ text else text)
 
-/-- A parameter clause as written, its literals rounded. -/
+/-- Parse a parameter clause and round its bounds and default. -/
 def readClause (stx : Syntax) : Except String Schema.Clause := do
   let name := stx[0].getId.eraseMacroScopes.toString
   let (lower, _) ← readNumber stx[3]

@@ -264,21 +264,13 @@ theorem reference_eq :
   rw [finPower_counting]
   rfl
 
-/-- Probability distribution for the vector of category counts obtained across
-`trials` independent categorical draws with category weights `weights` (the
-*Multinomial* distribution), modeling multi-choice response histograms or word
-counts.
+/-- The joint distribution of the category counts in `trials` independent
+draws from a categorical distribution with weights `weights`.
 
-Semantic specification kernel (`noncomputable`) from `(weights, trials)` to
-static-length tensors of natural counts `countSpace count`, defined by weighting
-the discrete tensor counting measure by the multinomial probability mass
-function.
-
-**Obligations.** Coincides with the `Probability` multinomial law at every
-nonnegative weight tensor and draw count (`kernel_apply`).
-
-**Surface spelling.** Referenced in semantic proofs and density specifications
-as `RePPL.Distributions.Multinomial.Law.kernel`. -/
+The kernel weights counting measure on tensors of natural numbers by the
+multinomial probability mass function. `kernel_apply` identifies it with the
+multinomial law in `Probability` for every tensor of nonnegative weights and
+every trial count. -/
 @[api distributions, trust_claim] noncomputable def kernel :
     Kernel (multinomialEnvironment count).space (countSpace count) :=
   Kernel.withDensity (Kernel.const (multinomialEnvironment count).space (reference count))

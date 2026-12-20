@@ -81,20 +81,13 @@ pair of counts, and the counts are countable. -/
             unitInclusion_measurable))))
     reorder)
 
-/-- Probability distribution for the total number of successes observed across
-`trials` independent yes/no trials that each succeed with probability `success`
-(the *Binomial* distribution).
+/-- The distribution of the number of successes in `trials` independent coin
+flips with success probability `success`.
 
-Semantic specification kernel (`noncomputable`) from `(success, trials)` to
-discrete natural counts `Space.discrete Nat`, defined by weighting the counting
-reference measure on `ℕ` by the binomial probability mass function.
-
-**Obligations.** Verified against the `Probability` binomial law at every
-`success : UnitInterval` and `trials : Nat` via `kernel_apply`, and certified
-normalized via `kernel_isProbability`.
-
-**Surface spelling.** Referenced in semantic proofs and density requests as
-`RePPL.Distributions.Binomial.Law.kernel`. -/
+This kernel weights counting measure on `ℕ` by the binomial probability mass
+function. `kernel_apply` identifies it with the binomial law in `Probability`
+and `kernel_isProbability` proves normalization for every probability and
+trial count. -/
 @[api distributions, trust_claim] noncomputable def kernel : Kernel binomialEnvironment.space (Space.discrete Nat) :=
   Kernel.withDensity
     (Kernel.const binomialEnvironment.space

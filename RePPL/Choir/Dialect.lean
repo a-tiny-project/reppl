@@ -92,24 +92,15 @@ end
 
 instance : DecidableEq Attr := Attr.decEq
 
-/-- Iteration-bound policy for compiling probabilistic programs that contain
-state loops (such as rejection samplers or iterative transitions): `within
-attempts` caps each loop at a fixed maximum number of steps and reports
-exhaustion if it does not finish in time, while `exact` lets the loop run until
-it accepts with no fixed step cap.
+/-- Choose how many attempts a guarded loop can make. For example, a rejection
+sampler with `.within 128` reports exhaustion after 128 unsuccessful attempts.
+With `.exact` the sampler continues until it accepts. Termination in this case
+depends on the program.
 
-Choosing `within attempts` guarantees bounded runtime per sample and makes
-exhaustion explicit in the output type, whereas `exact` samples from the
-uncapped loop distribution whenever termination holds almost surely.
-
-**Obligations.** When lowering a program that contains state loops or bounded
-data operations with `within attempts`, callers must pass an exhaustion-wrapped
-signature (`sum unit answer`) to `compileClosed` or `compileOpen`, or set
-`exhausts := true` in `compileAt`.
-
-**Surface spelling.** A `Nat` literal coerces to `.within attempts` (for
-example, `compileAt exactAt 128 (exhausts := true)`), or write `.exact`
-explicitly. -/
+A natural number denotes `.within` that many attempts. When a loop or bounded
+data operation can exhaust its budget, include exhaustion in the result type
+(`sum unit answer`) for `compileClosed` or `compileOpen`. With `compileAt` use
+`exhausts := true`. -/
 @[api execution]
 inductive Loops where
   /-- Run each state loop at most this many times. -/

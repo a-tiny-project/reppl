@@ -68,8 +68,6 @@ with the density code's mean weight at each draw as density. -/
   refine (Measure.eq_iff_lintegral _ _).mpr fun function measurable => ?_
   have weighted := weighted_integrand_measurable measurable
   have raw := ENNRealMeasurable.comp weighted weightMeasurable
-  -- The step's own code is `importance.body`, which the bind law reads only
-  -- after unfolding, so its law is stated at the step first.
   have step : stepMeaning.kernel input =
       (samplerMeaning.kernel input).bind
         (inner.kernel.precomp (fun point => (point, input)) atPoint) :=
@@ -82,7 +80,6 @@ with the density code's mean weight at each draw as density. -/
   rw [Kernel.precomp_apply,
     FirstOrderInterpretation.kernel_bind_apply (.real .nonneg) inner output (point, input),
     Measure.lintegral_bind _ _ raw]
-  -- Each weight `w` drawn at the point returns the draw `(point, w)`.
   have returned : ∀ weight : base.Refined .nonneg,
       lintegral
           ((output.kernel.precomp (fun value => (value, (point, input)))

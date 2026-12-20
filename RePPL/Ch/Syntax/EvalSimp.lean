@@ -48,13 +48,12 @@ The kernel may still compute the evaluator under any of them. A meta-program tha
 
 namespace RePPL.Ch.Syntax.EvalSimp
 
-/-- The arm equations of `Phrase.eval`. -/
+/-- The equations for the individual arms of `Phrase.eval`. `arm_equations`
+adds these equations and their simplification procedure directly. We guard
+both `phrase_eval` and `phrase_eval_proc` at the same meta phase as their
+registration to prevent adding other rules through the attributes. -/
 register_simp_attr phrase_eval
 
--- `register_simp_attr` registers the attribute, and its simproc attribute
--- `phrase_eval_proc`, at the meta phase, so the guard runs there too.
--- `arm_equations` adds to the sets' extensions directly, so the two attributes
--- written in source are the only other ways in, and both are refused.
 meta initialize
   for attributeName in [`phrase_eval, `phrase_eval_proc] do
     let some implementation := (← Lean.attributeMapRef.get)[attributeName]?
@@ -118,12 +117,13 @@ meta def evaluatorUnsealer? (env : Environment) : Option Name :=
 /-- The modules the gate has checked for an `import all` of `evaluatorOwner`. -/
 meta initialize checkedModules : IO.Ref NameSet ← IO.mkRef {}
 
-/-- The places in `tree` that read the evaluator's body, each with the name it
-reads by: a term naming `Phrase.eval` that is a `simp`, `rw`, `unfold` or
-`delta` rule of `tactic`, the innermost tactic around it, and a term naming
-one of the body's equations. A rule is elaborated inside the tactic that names
-it, and a macro's rule inside the tactic the macro writes, so the innermost
-tactic's rules are the only rules the term can be. -/
+/-- Find references to the body of `Phrase.eval` in `tree`. These include
+terms that name its equations and uses of the evaluator itself as a rule for
+`simp`, `rw`, `unfold` or `delta`.
+
+A macro can introduce a tactic, so we check each term against the innermost
+tactic that contains it. A single name in `rw` can elaborate to several
+equations. We report the source position once. -/
 meta partial def bodyReads (tactic : Syntax) (found : Array (Syntax × Name)) :
     InfoTree → Array (Syntax × Name)
   | .context _ tree => bodyReads tactic found tree
@@ -136,8 +136,6 @@ meta partial def bodyReads (tactic : Syntax) (found : Array (Syntax × Name)) :
         | .ofTermInfo term =>
             match term.expr.constName? with
             | some name =>
-                -- A name elaborates to several terms at one place, as `rw` adds each
-                -- equation it rewrites by, so each place is reported once.
                 if !(name == sealedEvaluator || bodyEquation name) ||
                     found.any (sameRange term.stx ·.1) then
                   found

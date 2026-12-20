@@ -15,18 +15,11 @@ namespace RePPL.Distributions.Prelude.Bernoulli
 
 open RePPL.Ch
 
-/-- Simulates a single yes/no event (a biased coin flip) that succeeds (`true`)
-with probability `p` and fails (`false`) with probability `1 - p`.
+/-- `bernoulli p` returns `true` with probability `p` and `false` with
+probability `1 - p`. For example, `let b ← bernoulli 0.5` flips a fair coin.
 
-Definitionally equal to `Code.flip p` (`Prob 𝔹`) built by comparing a primitive
-`uniform` draw against `p`.
-
-**Obligations.** The parameter `p` must have unit-interval type `𝕀` (`[0, 1]`),
-guaranteeing a valid probability law at every input with no extra side
-conditions.
-
-**Surface spelling.** `let b ← bernoulli 0.5` or `let b ← bernoulli p` inside a
-`ch def` `do`-block (available under `open RePPL`). -/
+The parameter `p : 𝕀` lies in the unit interval. `Code.flip` draws a uniform
+value in that interval and compares it with `p`. -/
 @[api distributions]
 ch def bernoulli (p : 𝕀) ⊢ Prob 𝔹 := do
   let u ← uniform

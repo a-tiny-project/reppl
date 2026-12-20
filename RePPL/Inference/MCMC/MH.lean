@@ -275,10 +275,9 @@ theorem hastingsMove_apply (moveSafe : Ch.Meaning.Safe (Code.hastingsMove (conte
   simp only [Measure.boolIndicator, decide_eq_true_eq]
   rfl
 
-/-- LAW READING. At an environment where both density codes are Dirac laws,
-the Hastings step's law section is Metropolis–Hastings of the proposal's law
-section, with the Metropolis acceptance of the flux of the weights they are
-Dirac at. It holds at any context and any state type. -/
+/-- Fix an environment where both density programs give point masses. The step
+has the Metropolis–Hastings law with the given proposal and the Metropolis
+acceptance probability computed from the flux of the two returned weights. -/
 theorem hastingsStep_sectionLaw {proposal : (context, ty) ⊢ Prob ty}
     {targetDensity : (context, ty) ⊢ Prob ℝ≥0} {proposalDensity : (context, ty, ty) ⊢ Prob ℝ≥0}
     (proposalSafe : Ch.Meaning.Safe proposal Measure.Set.univ)

@@ -63,23 +63,18 @@ structure RuleSegment where
   label : String := ""
   deriving Inhabited, Repr
 
-/-- Visualize a Simulation-Based Calibration (SBC) check as a rank histogram so
-you can spot posterior bias, under-dispersion, or over-dispersion at a glance:
-when an inference algorithm is well-calibrated, the rank of the true simulated
-parameter among posterior draws is uniformly distributed, so the blue bars sit
-near the dashed expected line and inside the shaded simultaneous confidence
-band.
+/-- Suppose we draw a parameter and an observation from the model. Where does
+the parameter fall among independent draws from the posterior given the
+observation? With no ties, each rank is equally likely. We can repeat the
+experiment with our inference algorithm and compare the observed rank counts
+with this prediction.
 
-Groups `ranks` across `cells` discrete rank positions into `bins` histogram
-bars (defaulting to `min cells 20`), drawing a simultaneous Bonferroni binomial
-confidence band at error rate `alpha` alongside the uniform expectation rule.
+The dashed line gives the expected count in each bin under uniform ranks. The
+shaded region is a simultaneous band from binomial quantiles with a Bonferroni
+correction at error rate `alpha`. By default we use `min cells 20` bins.
 
-**Obligations.** Requires `cells ≥ 2`, non-empty `ranks` with every entry
-`< cells`, and `0 < alpha < 1`. Invalid inputs return a `Plot` carrying a
-non-empty `problem` diagnostic.
-
-**Surface spelling.**
-`Plot.rankHistogram ranks (cells := 20) (bins := 20) (alpha := 1 / 20)`. -/
+Supply at least one rank, with `cells ≥ 2`, each rank less than `cells` and `0
+< alpha < 1`. Otherwise `Plot.problem` records the error. -/
 @[api execution]
 def Grammar.Plot.rankHistogram (ranks : Array Nat) (cells : Nat)
     (bins : Nat := 0) (alpha : Rat := 1 / 20)
@@ -166,23 +161,17 @@ def Grammar.Plot.rankHistogram (ranks : Array Nat) (cells : Nat)
     ]
   }
 
-/-- Plot a simultaneous ECDF difference calibration curve (Säilynoja, Bürkner,
-and Vehtari 2022) to check whether simulated posterior ranks follow the uniform
-distribution without choosing a histogram bin width. A well-calibrated sampler
-keeps the empirical curve `ECDF(z) - z` near zero and completely inside the
-shaded confidence oval across all fractional ranks `z ∈ [0, 1]`.
+/-- Compare the empirical distribution of simulated ranks with the uniform
+distribution without choosing a histogram bin width. At each fractional rank
+`z` we plot the difference `ECDF(z) - z`.
 
-Computes the exact rational dynamic-programming simultaneous confidence band at
-nominal error rate `alpha` over `cells` discrete rank positions, coloring the
-curve blue when every point stays inside the band and purple when any point
-exits it.
+Following Säilynoja, Bürkner and Vehtari (2022), we use dynamic programming
+with rational arithmetic to calibrate a simultaneous band at nominal error
+rate `alpha`. The curve is blue if it stays in the band and purple if it
+leaves the band at any rank.
 
-**Obligations.** Requires `cells ≥ 2`, non-empty `ranks` with every entry
-`< cells`, and `0 < alpha < 1`. Invalid inputs return a `Plot` carrying a
-non-empty `problem` diagnostic.
-
-**Surface spelling.**
-`Plot.rankECDF ranks (cells := 20) (alpha := 1 / 20)`. -/
+Supply at least one rank, with `cells ≥ 2`, each rank less than `cells` and `0
+< alpha < 1`. Otherwise `Plot.problem` records the error. -/
 @[api execution]
 def Grammar.Plot.rankECDF (ranks : Array Nat) (cells : Nat)
     (alpha : Rat := 1 / 20) (calibrationSteps : Nat := 20)
@@ -249,17 +238,10 @@ def Grammar.Plot.rankECDF (ranks : Array Nat) (cells : Nat)
     ]
   }
 
-/-- One data point in a sandwich or divergence-bound plot, recording a
-horizontal setting `x` (such as particle count `N`) together with lower and
-upper bound values, an optional point estimate, and optional vertical error bars
-around each bound.
-
-**Obligations.** Every numeric coordinate present in a `BoundPoint` must be a
-finite `Float`. When rendered on a logarithmic x-axis, `x` must be strictly
-positive.
-
-**Surface spelling.**
-`{ x := 16, lower := -2.1, upper := -1.8, lowerErrorLow := some (-2.3), lowerErrorHigh := some (-1.9) }`. -/
+/-- A lower and upper bound at one value of `x`, e.g. at a particular particle
+count. We can also give a point estimate of the quantity being bounded and an
+error bar for each bound. All coordinates must be finite. On a logarithmic
+axis `x` must be positive. -/
 @[api execution]
 structure BoundPoint where
   x : Float
@@ -273,17 +255,9 @@ structure BoundPoint where
   label : String := ""
   deriving Inhabited, Repr
 
-/-- Package a certified rational confidence interval `(lo, hi)` at horizontal
-coordinate `x` (with an optional rational point estimate) as a `BoundPoint`
-ready for `Plot.sandwich` or `Plot.divergenceBounds`.
-
-Converts rational bounds to `Float` at the display boundary while keeping the
-underlying interval certification in exact rational arithmetic.
-
-**Obligations.** `x` must be finite.
-
-**Surface spelling.**
-`BoundPoint.ofInterval 32 (bettingBoundsBounded 0 10 xs (1 / 20)) (some (ratMean xs))`. -/
+/-- Plot a rational interval at a finite coordinate `x`, optionally with a
+point estimate. We convert the endpoints and estimate to floating point for
+display. -/
 @[api execution]
 def BoundPoint.ofInterval (x : Float) (bounds : Rat × Rat)
     (estimate : Option Rat := none) (label : String := "") : BoundPoint :=
@@ -293,19 +267,13 @@ def BoundPoint.ofInterval (x : Float) (bounds : Rat × Rat)
     estimate := estimate.map ratToFloat,
     label }
 
-/-- Package a two-sided estimator sandwich (such as ELBO below log evidence and
-EUBO above it, or SDOS and AIDE divergence bounds) into a `BoundPoint` when both
-the lower and upper bounds are themselves estimated with certified rational
-confidence intervals.
+/-- Suppose we estimate both a lower and an upper bound on the log evidence.
+Each estimate has its own confidence interval.
+`BoundPoint.ofCertifiedSandwich` uses the two estimates for the heights of the
+curves at `x` and the intervals for their error bars.
 
-Uses `lowerEstimate` and `upperEstimate` as the main curve heights (falling
-back to the outer endpoints of `lowerInterval` and `upperInterval`) and stores
-both certified intervals as vertical error bars.
-
-**Obligations.** `x` must be finite.
-
-**Surface spelling.**
-`BoundPoint.ofCertifiedSandwich 64 elboCI euboCI (some elboMean) (some euboMean)`. -/
+Supply a finite `x`. If an estimate is missing, we use the lower endpoint for
+the lower bound or the upper endpoint for the upper bound. -/
 @[api execution]
 def BoundPoint.ofCertifiedSandwich (x : Float)
     (lowerInterval upperInterval : Rat × Rat)
@@ -320,14 +288,8 @@ def BoundPoint.ofCertifiedSandwich (x : Float)
     upperErrorHigh := some (ratToFloat upperInterval.2),
     label }
 
-/-- Convert an extended-real confidence interval into a finite `BoundPoint` for
-plotting, returning `none` when either endpoint certifies `+∞` so infinite
-bounds are skipped cleanly instead of producing nonfinite SVG coordinates.
-
-**Obligations.** `x` must be finite.
-
-**Surface spelling.**
-`BoundPoint.ofExtended? 32 (extendedBettingBounds 0 10 xs (1 / 20))`. -/
+/-- Plot an interval at a finite `x` if both endpoints are finite. An infinite
+endpoint gives `none` so we can omit that point from the plot. -/
 @[api execution]
 def BoundPoint.ofExtended? (x : Float) (bounds : ExtendedBound × ExtendedBound)
     (estimate : Option Rat := none) (label : String := "") : Option BoundPoint :=
@@ -347,21 +309,13 @@ def validateBoundPoint (p : BoundPoint) (logX : Bool) : Option String :=
       some "sandwich requires finite estimate and error-bar coordinates"
     else none
 
-/-- Plot lower and upper bounds bracketing a target quantity (such as ELBO and
-EUBO bracketing log model evidence, or certified confidence intervals) across a
-parameter such as particle count `N`, shading the gap between them so you can
-see how tightly the bounds close as compute increases.
+/-- How does the gap between two bounds change as we increase the number of
+particles? `Plot.sandwich` draws both curves and shades the region between
+them. We can add error bars for each bound, a curve of point estimates and a
+horizontal reference line.
 
-Draws paired lower and upper curves with points, a shaded band between them,
-optional vertical error bars around each bound, an optional dashed point
-estimate, and an optional horizontal reference line.
-
-**Obligations.** `points` must be non-empty with finite coordinates. When
-`logX := true`, every `p.x` must be strictly positive. Invalid inputs return a
-`Plot` carrying a non-empty `problem` diagnostic.
-
-**Surface spelling.**
-`Plot.sandwich points (title := "Evidence sandwich") (lowerLegend := "ELBO") (upperLegend := "EUBO")`. -/
+Supply at least one `BoundPoint` with finite coordinates. If `logX` is set,
+each `x` must be positive. `Plot.problem` records any error. -/
 @[api execution]
 def Grammar.Plot.sandwich (points : Array BoundPoint)
     (title : String := "Bound sandwich") (subtitle : String := "")
@@ -457,21 +411,10 @@ def Grammar.Plot.sandwich (points : Array BoundPoint)
     layers
   }
 
-/-- Plot certified upper and lower bounds on posterior approximation divergence
-(such as ELBO/EUBO gaps or SDOS/AIDE bounds in nats) as a function of particle
-count `N`, showing how quickly an approximate sampler approaches the exact
-posterior toward zero divergence.
-
-Specializes `Plot.sandwich` with a logarithmic x-axis (`logX := true`),
-y-axis anchored at zero (`includeZeroY := true`), and a dashed zero-divergence
-reference line.
-
-**Obligations.** `points` must be non-empty with finite values and strictly
-positive `x` when `logX := true`. Invalid inputs return a `Plot` carrying a
-non-empty `problem` diagnostic.
-
-**Surface spelling.**
-`Plot.divergenceBounds points (title := "SMC KL divergence bounds") (lowerLegend := "SDOS lower") (upperLegend := "AIDE upper")`. -/
+/-- Plot bounds on a divergence with a reference line at zero. By default the
+horizontal axis shows particle count on a logarithmic scale and the vertical
+axis shows divergence in nats. As in `Plot.sandwich`, supply a nonempty array
+of finite points with positive `x` on a logarithmic scale. -/
 @[api execution]
 def Grammar.Plot.divergenceBounds (points : Array BoundPoint)
     (title : String := "Divergence bounds") (subtitle : String := "")

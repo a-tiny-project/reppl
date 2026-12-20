@@ -14,24 +14,16 @@ set_option autoImplicit false
 
 namespace RePPL.Ch.Syntax.Type
 
-/-- The numeric support range of a real-valued quantity in a generative model,
-building parameter constraints like positive standard deviations (`ℝ>0`),
-nonnegative weights (`ℝ≥0`), and probabilities in `[0, 1]` (`𝕀`) directly into
-the static type.
+/-- The values a real-valued expression can take. For example, a standard
+deviation must be positive (`ℝ>0`), a weight must be nonnegative (`ℝ≥0`), and
+a probability belongs to the unit interval (`𝕀`).
 
-Carrying these subsets (`all`, `nonneg`, `positive`, `nonzero`, `aboveMinusOne`,
-and `unitInterval`) in `Ty.real` lets model expressions like `log`, division,
-and `score` stay total on well-typed inputs instead of failing at runtime on
-invalid parameter ranges.
-
-**Obligations.** Domain-sensitive operations (such as `log` on `.positive`,
-division on `.nonzero`, `log1p` on `.aboveMinusOne`, or `score` on `.nonneg`)
-require matching domains or an explicit checked cast (`toPositive?`,
-`toNNReal?`).
-
-**Surface spelling.** Written in `ch def` signatures as `ℝ` (`.all`), `ℝ≥0`
-(`.nonneg`), `ℝ>0` (`.positive`), `ℝ≠0` (`.nonzero`), `ℝ>-1` (`.aboveMinusOne`),
-and `𝕀` (`.unitInterval`). -/
+`Ty.real` records this domain so that an operation can require precisely the
+inputs on which it is defined. For example, `log` takes a positive argument,
+division takes a nonzero denominator (`ℝ≠0`), and `log1p` takes an argument
+greater than minus one (`ℝ>-1`). For an unrestricted real (`ℝ`), use a checked
+conversion such as `toPositive?` or `toNNReal?` when the operation requires a
+smaller domain. -/
 @[api programs]
 inductive Domain where
   /-- Every real. -/

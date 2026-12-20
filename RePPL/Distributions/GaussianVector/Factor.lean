@@ -214,19 +214,13 @@ ch def stepValue (mean : List ℝ) (covariance : List (List ℝ)) (state : State
 ch def answerValue (mean : List ℝ) (covariance : List (List ℝ)) (state : StateTy) ⊢ ResultTy :=
   assembleFn mean covariance state
 
-/-- Converts a multivariate Gaussian specified by a `mean` vector and
-`covariance` matrix into a sequential linear-Gaussian belief network (Cholesky
-regression rows), allowing sampling and exact Kalman conditioning without
-repeated matrix inversions.
+/-- `factor mean cov` expresses a multivariate Gaussian as a sequence of
+linear regressions. Each row describes the conditional distribution of one
+coordinate given the preceding coordinates.
 
-Deterministic `λCh` Cholesky-style factorization returning `Prob ResultTy`.
-
-**Obligations.** Succeeds (`inr rows`) when `covariance` is square, symmetric,
-positive-definite, and length-matched to `mean`. On invalid inputs it returns
-`inl` naming the first failed structural or positivity check without crashing.
-
-**Surface spelling.**
-`let res ← RePPL.Distributions.GaussianVector.Factor.factor mean cov`. -/
+The covariance matrix must be square, symmetric and positive definite, with
+one row per entry of `mean`. The factorization returns `inr rows` on success
+and `inl` with the first failed check otherwise. -/
 @[api distributions]
 ch def factor (mean : List ℝ) (covariance : List (List ℝ)) ⊢ Prob ResultTy := do
   let mut state : StateTy := inr []

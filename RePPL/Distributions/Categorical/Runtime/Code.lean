@@ -107,20 +107,15 @@ ch def decoder (weights : Weights) (tally : Summary) (u : 𝕀) ⊢ ℕ :=
   let level := threshold
   scan
 
-/-- Picks an integer index `0, ..., n - 1` from a dynamically sized list of
-nonnegative weights, choosing each position in proportion to its weight (useful
-when the number of alternatives varies at runtime, such as in Chinese Restaurant
-or Pitman-Yor cluster assignments).
+/-- `pick weights` uses one uniform draw to select a position in a list of
+nonnegative weights. The number of alternatives can vary at runtime, as it
+does when we assign an observation to a cluster.
 
-Dynamic-length categorical sampler returning `Prob ℕ` from a runtime
-`List ℝ≥0` using a single uniform draw, falling back to uniform over the list
-positions when total weight is zero.
-
-**Obligations.** Accepts any `List ℝ≥0`. For static-length tensors prefer
-`categorical count weights`, which returns a static-shape index.
-
-**Surface spelling.**
-`let i ← RePPL.Distributions.Categorical.Runtime.Code.pick weights`. -/
+The result is a zero-based natural number. For a nonempty list, selection is
+proportional to weight, with a uniform draw over positions if every weight is
+zero. An empty list returns zero with probability one. For a fixed number of
+categories, `categorical count weights` returns an index with the
+corresponding static bound. -/
 @[api distributions, trust_claim] ch def pick (weights : Weights) ⊢ Prob ℕ := do
   let tally := summary
   let u ← uniform

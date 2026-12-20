@@ -24,7 +24,7 @@ open Safe (Region)
 
 variable {context : Syntax.Core.Ctx} {region : Region context}
 
-/-- ROLL. A roll reads as the tree of its layer's reading. -/
+/-- Build a tree from the interpretation of its root layer. -/
 @[trust_claim] theorem roll {children : Syntax.Type.Children}
     {fields : Syntax.Type.Fields children} {sort : Nat}
     {child : Syntax.Core.Phrase context (.val (Syntax.Type.Ty.layer children fields sort))}
@@ -36,7 +36,7 @@ variable {context : Syntax.Core.Ctx} {region : Region context}
     (Safe.rollOn_apply child (Safe.roll reads.safe) reads.safe point).trans
       (congrArg (Space.Data.roll fields sort) (reads.apply reads.safe point))⟩
 
-/-- UNROLL. An unroll reads as the root layer of its tree's reading. -/
+/-- Unrolling a tree exposes its root layer. -/
 @[trust_claim] theorem unroll {children : Syntax.Type.Children}
     {fields : Syntax.Type.Fields children} {sort : Nat}
     {child : Syntax.Core.Phrase context (.val (.data children fields sort))}
@@ -48,7 +48,8 @@ variable {context : Syntax.Core.Ctx} {region : Region context}
     (Safe.unrollOn_apply child (Safe.unroll reads.safe) reads.safe point).trans
       (congrArg (Space.Data.unroll fields sort) (reads.apply reads.safe point))⟩
 
-/-- FOLD. A fold reads as the fold of its tree's reading under its algebra's. -/
+/-- Interpret a fold by applying the algebra's reading to the tree's reading
+recursively. -/
 @[trust_claim] theorem fold {children : Syntax.Type.Children}
     {fields : Syntax.Type.Fields children} {results : List Syntax.Type.Ty} {sort : Nat}
     {algebra : Syntax.Core.Phrase context (.val (Syntax.Type.Ty.algebra fields results))}
@@ -68,9 +69,8 @@ variable {context : Syntax.Core.Ctx} {region : Region context}
         (Prod.ext (treeReads.apply treeReads.safe point)
           (algebraReads.apply algebraReads.safe point)))⟩
 
-/-- LIST VIEW. A view reads as the root layer of its list's reading: at each
-point, nothing for the empty list and the head beside the tail for a cell
-(`Safe.List.listViewOn_apply`). -/
+/-- Inspect the root of the list. An empty list gives no element and a
+nonempty list gives its head and tail. See `Safe.List.listViewOn_apply`. -/
 @[trust_claim] theorem listView {element : Syntax.Type.Ty}
     {child : Syntax.Core.Val context (.list element)}
     {reading : Hom region.space (Space.Types.space (.list element))}

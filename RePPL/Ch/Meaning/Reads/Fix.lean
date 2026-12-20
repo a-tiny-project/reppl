@@ -30,8 +30,8 @@ open Fix.Law (FixReads fixOperator)
 variable {context : Syntax.Core.Ctx} {state result : Syntax.Type.Ty}
   {region : Safe.Region context}
 
-/-- FIX. A `fix` reads as the least law of its body's operator on an
-invariant, at its initial value's reading beside the environment. -/
+/-- Interpret `fix` by taking the least law of the body's operator on an
+invariant. Evaluate that law at the initial value in the given environment. -/
 @[trust_claim] theorem fix {init : Syntax.Core.Phrase context (.val state)}
     {body : Syntax.Core.Phrase (state :: .arrow state (.thunk .sfin result) :: context)
       (.code .sfin result)}

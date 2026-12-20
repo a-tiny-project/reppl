@@ -556,9 +556,9 @@ regions, restriction at a fixed invariant, and the empty domain. -/
 
 mutual
 
-/-- THE LAWS of every phrase, by one structural recursion: coherence,
-restriction and the empty domain together, each construct's arm reading its
-children's laws. -/
+/-- Prove coherence, restriction and the characterization of safety on the
+empty region together by structural recursion. For each constructor we use the
+three results for its children. -/
 @[trust_claim] theorem phrase_laws :
     {context : Syntax.Core.Ctx} →
       {judgment : Syntax.Core.Judgment} →
@@ -1016,7 +1016,8 @@ children's laws. -/
         (fun given => Safe.normalizeTotal ((phrase_laws body).empty.mpr given))
 termination_by structural _ _ phrase => phrase
 
-/-- THE LAWS of a `fix` body's reading, by the same recursion. -/
+/-- The same recursion proves the three properties for readings of a `fix`
+body. -/
 @[trust_claim] theorem fixRead_laws :
     {state result : Syntax.Type.Ty} →
       {context current : Syntax.Core.Ctx} →

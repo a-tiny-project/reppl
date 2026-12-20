@@ -42,7 +42,6 @@ namespace Examples.Papers.Baker2009.Model
 
 open RePPL.Ch Examples.Domains.Cognition
 
--- ANCHOR: inverse-planning
 ch def m1 {g : Nat} [NeZero g] (theta : ℝ≥0^[g])
     (emissions : List (ℝ≥0^[g])) ⊢ Measure (Fin [g]) := do
   let goal ← categorical theta
@@ -68,7 +67,6 @@ ch def m2 {g : Nat} [NeZero g] (theta : ℝ≥0^[g]) (gamma : 𝕀)
 ch def heuristic {g : Nat} [NeZero g] (theta : ℝ≥0^[g])
     (lastEmission : ℝ≥0^[g]) ⊢ Measure (Fin [g]) :=
   Planning.posterior theta lastEmission
--- ANCHOR_END: inverse-planning
 
 ch def complexGoal {g : Nat} [NeZero g] (kappa : 𝕀)
     (theta : ℝ≥0^[g]) ⊢ Measure (List (Fin [g])) := do

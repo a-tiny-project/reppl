@@ -276,10 +276,9 @@ theorem lookup_liftWeaken (bound : Ty) (value : (space result).Carrier)
       lookup boundVar ((value, image) : (environment (result :: context)).Carrier) := by
   cases boundVar <;> rfl
 
-/-- WEAKENING. A scalar density answer for a program answers for the program
-beneath a binder it does not read, at the encoding extended by the binder's
-value, against the reference read at the parameter. It holds at any encoding.
--/
+/-- A scalar density for a program remains valid under an unused binder. For
+any encoding, extend the encoded environment with the bound value and evaluate
+the reference at the original parameter. -/
 @[macro_inline, trust_claim] def weaken (bound : Ty) {encode : Hom X (environment context)}
     {reference : X.Carrier → SFinite.Law (space result)} {grade : Grade}
     {program : Code context grade result}
@@ -303,10 +302,9 @@ value, against the reference read at the parameter. It holds at any encoding.
         (Safe.Meaning.rename_at answer.exhibit.value answer.exhibit.safe _ _ _ _
           (lookup_liftWeaken bound value point.1 (encode point.2)))
 
-/-- WEAKENING. A code density answer for a program answers for the program
-beneath a binder it does not read, at the encoding extended by the binder's
-value, against the reference read at the parameter. Its code is the answer's
-read beneath the binder. It holds at any encoding. -/
+/-- We can reuse density code under an unused binder by weakening the code as
+well as the program. Extend the encoded environment with the bound value and
+evaluate the reference at the original parameter. -/
 @[macro_inline, trust_claim] def codeWeaken (bound : Ty) {encode : Hom X (environment context)}
     {reference : X.Carrier → SFinite.Law (space result)} {grade : Grade}
     {program : Code context grade result}

@@ -83,7 +83,6 @@ hit, any value on a miss. -/
             ((s, FirstOrder.List.encode (element := .product .nat result) c), x)) :
     Safe.Meaning.meaning (m.cached observeCached ys) (MemoChain.cached_safe ready cachedSafe) =
       Safe.Meaning.meaning (m.source ys) (MemoChain.source_safe ready) := by
-  -- Backward over the remaining inputs, at each state and cache satisfying the invariant.
   have runs : ∀ (ys : List input) (ready : MemoChain.Ready m ys),
       (∀ y (member : y ∈ ys) (v : (Space.Types.space result).Carrier)
           (ka : (Space.Types.space (.product .nat aux)).Carrier)

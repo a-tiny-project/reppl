@@ -12,7 +12,8 @@ package church where
 
 require reppl from "../.."
 
-/-- Read the native package's compiler requirement only when a build fails. -/
+/-- Read the required Zig version from the native package after a build
+failure. -/
 def churchZigPin (manifest : FilePath) : IO String := do
   for line in (← IO.FS.readFile manifest).splitOn "\n" do
     match line.splitOn "=" with
@@ -31,8 +32,9 @@ def churchZigRequirement (pin : String) : String :=
     require's 'with' clause and run 'lake -R build'. \
     Prebuilt native artifacts are not available."
 
-/-- Keep successful builds to one Zig process. On failure, explain a missing
-compiler or a version mismatch before reporting the compiler's diagnostics. -/
+/-- Build the native archive with a single invocation of Zig. If it fails,
+check for a missing compiler or a version mismatch and report Zig's
+diagnostics. -/
 def buildChurchArchive (manifest : FilePath) (args : IO.Process.SpawnArgs) : LogIO Unit := do
   withLogErrorPos do
   logVerbose (mkCmdLog args)
@@ -54,15 +56,14 @@ def buildChurchArchive (manifest : FilePath) (args : IO.Process.SpawnArgs) : Log
         logOutput out logInfo
         error s!"external command '{args.cmd}' exited with code {out.exitCode}"
 
-/-- The Zig target and CPU of the native archive on this host, or none on a
-host church does not support. Linux keeps glibc 2.26 as its floor. On Apple
-silicon the floor is macOS 11.4, the first release with the MAP_JIT write
-callback through which the engine publishes its code.
+/-- Select a Zig target and CPU for the native archive, or return `none` on an
+unsupported host.
 
-The CPU floor is one with a fused multiply-add instruction, which CORE-MATH's
-routines call. On x86_64 that is x86-64-v3 (Haswell, 2013): below it every
-multiply-add becomes a call to compiler_rt's software `fma`, which the archive
-bundles and which misrounds subnormal answers. Every aarch64 CPU has one. -/
+CORE-MATH uses fused multiply-add. On x86-64 we target x86-64-v3 because the
+software implementation in `compiler_rt` can round subnormal results
+incorrectly. AArch64 supports the instruction in the baseline target. On Apple
+silicon we target macOS 11.4 for the `MAP_JIT` write callback the runtime uses
+to install compiled code. -/
 def churchZigTarget : Option (String × String) :=
   if Platform.isLinux && Platform.target.startsWith "x86_64-" then
     some ("x86_64-linux-none", "x86_64_v3")
@@ -106,30 +107,24 @@ def stageChurchBroker (prefixDir buildDir : FilePath) (withBroker : Bool) : LogI
       if ← brokerSrc.pathExists then IO.FS.removeFile brokerSrc
       if ← brokerDst.pathExists then IO.FS.removeFile brokerDst
 
-/-- One archive holds the native `church` dialect and the Lean shim.
+/-- Build the native Church implementation and its Lean interface into a
+single archive.
 
-Zig decides whether the archive is current, and this recipe asks it on every
-run, both at the workspace root and as a dependency. The archive comes out of
-the reppl package's Zig build graph, which takes in its dependencies and
-theirs, and Zig's cache is keyed by the content of every one of them and of the
-toolchain. A trace kept here would have to list that closure by hand. An
-earlier version did, and it went stale twice: once for a sibling module under
-`src`, which left a crash in code that had already been repaired, and once for
-a change in the `sys` package that the list never named. Lake traces only the
-archive Zig returns, by content, so what links against it is relinked exactly
-when its bytes change.
+Zig tracks the sources, transitive dependencies and toolchain that determine
+the contents of the archive. We ask Zig to check its cache on each build,
+including when another package depends on Church. Lake tracks the resulting
+archive by content, so it relinks a consumer when the bytes change.
 
-The child inherits the whole environment, so a compiler setting such as
-`ZIG_LIB_DIR` reaches the archive build. The archive uses `ReleaseSafe` to optimize the compiler and runtime while
-retaining Zig's safety checks. Developers can choose `Debug` for source
-iteration with `lake -R -KchurchOptimize=Debug build`. Lake caches these
-configuration options; `lake -R build` restores the `ReleaseSafe` default.
-When church is a dependency, Lake reads its options from the require's `with`
-clause. A consumer's `-Kzig` option reaches church only if that clause forwards
-it. After changing those options, run `lake -R build` to reconfigure the
-dependency; putting Zig on PATH needs no extra configuration.
+The default build uses `ReleaseSafe`, which optimizes the runtime and retains
+Zig's safety checks. To work on the native code, use `lake -R
+-KchurchOptimize=Debug build`. Lake caches the configuration. Run `lake -R
+build` to restore the default.
 
--/
+The build inherits the environment, including `PATH` and `ZIG_LIB_DIR`. When
+another Lake package requires Church, it can pass options through the
+dependency's `with` clause. For example, a consumer that accepts `-Kzig` must
+forward the option in that clause. Reconfigure with `lake -R build` after
+changing the options. -/
 target churchArchive pkg : FilePath := Job.async do
   let some (zigTarget, zigCpu) := churchZigTarget
     | error s!"church: unsupported host '{Platform.target}'. \
@@ -182,44 +177,31 @@ target macChurch _pkg : Dynlib := do
   let library ← buildLeanSharedLibOfStatic (← churchArchive.fetch) #[] args
   library.mapM fun path => return {path, name := "reppl_church"}
 
-/-- The boundary, compiled rather than interpreted.
+/-- Make native calls available to `#eval` and the Lean language server.
 
-`precompileModules` makes Lake emit this library's Lean code as a shared object
-and load it into whatever elaborates a module that imports it. Without it the
-externs below reach machine code only through a linked executable: the Lean
-server interprets a module, has no linker, and refuses an `#eval` of a call
-with "could not find native implementation of external declaration". The symbol
-it asks for is the Lean compiler's own boxed wrapper for the declaration and
-not the extern's C name, so the archive alone cannot answer it. This library is
-the right place for the setting because it imports nothing. Lake emits one
-shared object for the library and one for its module, and no part of `RePPL`
-is dragged into them. The typed layer is the separate `Church` library below
-for that reason: it imports `RePPL`, and a precompiled library links every
-library it imports as a shared object too.
+When we evaluate a native call in the editor, Lean looks up a boxed wrapper
+that its compiler generates for the external declaration. The archive contains
+the native function. We also need the wrapper, so `precompileModules` compiles
+these Lean modules to shared libraries and loads them when a file imports
+them.
 
-What it costs. One content edit then `lake build` or `lake test` pays a few
-tenths of a second more, for the C compilation of the edited module and two
-small links. The change that is not a rounding error is a change of order
-rather than of amount: the archive used to be a link-time dependency, needed to
-produce an executable and nothing else, and it is now an elaboration-time one.
-A bare `lake build` produced oleans without ever touching it; now no module of
-this package can be elaborated until the shared object exists. On a host whose
-build admission is contended that is the difference between one refused link
-and a package that will not compile at all, and this package's builds claim
-measured admission lanes rather than the default. The measured figures are kept
-out of this comment, where they would go stale. Every `lake build`,
-`lake test`, and editor setup of a module that imports this library also asks
-Zig about the archive once, as the recipe above describes, so an edit to Choir
-reaches `#eval` on the next setup.
--/
+A precompiled library links its dependencies as shared libraries too. We keep
+the external declarations in `ChurchRuntime` and the typed interface in
+`Church` so that using the runtime in the editor does not require compiling
+all of `RePPL` to native code.
+
+The shared library must be available during elaboration. Building, testing or
+opening a dependent module in the editor therefore asks Zig to check the
+archive. An edit to the native implementation takes effect the next time Lean
+loads the module. -/
 lean_lib ChurchRuntime where
   moreLinkLibs := if Platform.isOSX then #[macChurch] else #[]
   roots := #[`ChurchRuntime, `ChurchFailure, `PluckRuntime]
   precompileModules := true
 
-/-- Compiled programs typed by their signature, over `ChurchRuntime`. Its code
-is interpreted in the editor, and every extern it reaches is in the shared
-object above. -/
+/-- The typed interface to a compiled program, indexed by its signature. The
+editor interprets the Lean code and resolves its external calls through
+`ChurchRuntime`. -/
 @[default_target]
 lean_lib Church where
   roots := #[`Church]
@@ -228,8 +210,8 @@ lean_lib Church where
 lean_lib ChurchExamples where
   globs := #[.submodules `ChurchExamples]
 
-/-- The native release self-check: derive a density, lower and compile it,
-then check both Boolean arguments. `lake exe churchSmoke` exits nonzero on a
-mismatch. It imports only shipped libraries. -/
+/-- Run `lake exe churchSmoke` to derive a density, compile it and check the
+results for both Boolean inputs. A mismatch causes the executable to exit with
+an error. -/
 lean_exe churchSmoke where
   root := `ChurchSmoke

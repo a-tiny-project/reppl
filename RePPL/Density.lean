@@ -29,8 +29,14 @@ public import RePPL.Inference.Density.Likelihood.Threshold
 public import RePPL.Inference.Density.Table
 public import RePPL.Inference.Density.Template
 
-/-! # RePPL.Density
+/-! # Computing densities
 
-Density peer guarantee library: Radon-Nikodym density requests, finite density codes, s-finite reference laws, distribution density/realizer certificates, and likelihood support/ceiling registries. -/
+A density is always relative to a reference measure. For example, we can ask
+for a probability mass function by taking counting measure as the reference.
+
+A density request asks for code and a proof that integrating its output
+against the reference recovers the model's measure. The library provides rules
+for s-finite references, certificates for primitive distributions, and facts
+about the support and upper bounds of likelihoods. -/
 
 @[expose] public section

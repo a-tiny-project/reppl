@@ -9,37 +9,30 @@ public import RePPL.Choir.Lower.Fusion.Default
 
 public section
 
-/-! A Church program run as a sampler: compiled from its code, called from a
-seed, and its draws summarized as they come.
+/-! We can compile a probabilistic program once and draw from it many times.
+Use `compileClosed` for a closed term, `compileOpen` for a term with one free
+variable, or `compileAt` for a term with several parameters. In the last case
+we pass the parameters together as `(first, second, …, ())`. If the literals
+are too large to fit in the module, `Hold` stores them separately and
+preserves the calling convention.
 
-`compileClosed` and `compileOpen` lower a program, closed or in one argument,
-and compile its module. `compileAt` takes a program over any context: its one
-argument is the context packed, each parameter paired with the rest
-(`packedTy`), so a caller passes `(first, second, …, ())`, and `exhausts`
-names the wrapped answer. A program with a guarded loop answers `sum unit`
-around its value, `inl ()` when a loop exhausted, so a caller that lowers
-loops names that signature. A program whose literals are past the module's
-bounds is compiled holding them outside its code (`Hold.compile`), at the same
-signature.
+Some programs can exhaust a resource while producing a draw. For example, we
+can bound the number of times a sampler tries to satisfy a predicate. In this
+case the result distinguishes `.inl ()` for exhaustion from `.inr x` for a
+draw of `x`.
 
-`Program.fold` reseeds the generator, calls a program a fixed number of times
-on one argument, and folds the answers. The argument is written once, and each
-call passes back the answer and the workspace the last call answered, so the
-loop allocates neither. `Program.foldLanes` is the same loop over raw words.
-`Program.foldChain` is `fold` on a chain of its own instead of the process's
-generator, so folds on distinct chains may run on any threads.
-`Program.tally` counts a fold's answers by how each reads, the names the exact
-law gives the same values.
+`Program.fold` lets us compute a statistic without storing all the draws. We
+supply an initial value and an update to apply after each call. We can count
+discrete outcomes with `Program.tally`, or use one of three estimators.
 
-Three estimators take one draw at a time:
+- `Mean` estimates the mean and its standard error from independent draws.
+- `Weighted` estimates a mean from importance weights and values.
+- `Batches` estimates the standard error from the variation among batch means,
+  e.g. for draws from a Markov chain.
 
-- `Mean`: a mean and its standard error `√(s² / n)`, by Welford's update.
-- `Weighted`: a self-normalized mean `p̂ = Σ wᵢ fᵢ / Σ wᵢ` and its delta-method
-  standard error `√(Σ wᵢ² (fᵢ - p̂)²) / Σ wᵢ`, kept centered so that shifting
-  every value leaves the error alone.
-- `Batches`: the mean of a correlated sequence, such as a Markov chain's
-  states, and the standard error the spread of its batch means gives.
--/
+Use `Program.foldLanes` to work with the encoded answers or
+`Program.foldChain` to carry the state of the random number generator
+explicitly. -/
 
 set_option autoImplicit false
 
@@ -105,15 +98,12 @@ private def compileCached {context : Syntax.Core.Ctx} {ty : Ty} (kind : UInt8)
     base.push entry
   return program
 
-/-- Lower a closed probability-graded `λCh` program (`⊢ Prob ty`) with loop
-policy `attempts` and compile it to an executable `Native.Program s` (native
-machine code or browser WebAssembly).
+/-- Compile a closed sampler. For example, `Church.Sampler.compileClosed
+mySampler 128` allows 128 attempts. The default signature is `.closed ty`.
 
-**Obligations.** Default signature is `.closed ty`; when the lowered module
-contains state loops, declared-data allocations, or positions, supply
-`s := ⟨.unit, .sum .unit ty⟩` and a `DataPolicy` via `data` for declared data.
-
-**Surface spelling.** `let prog ← Church.Sampler.compileClosed mySampler 128`. -/
+If a state loop, a data allocation or a position can exhaust a resource, use
+`s := ⟨.unit, .sum .unit ty⟩` so the caller can distinguish exhaustion from a
+draw. Supply a `DataPolicy` in `data` for declared data. -/
 def compileClosed {ty : Ty} (code : ⊢ Prob ty) (attempts : Loops := 0) (s : Signature := .closed ty)
     (budget : UInt64 := Native.defaultWorkspaceBudget) (data : Option DataPolicy := none)
     (closureFrameBytes : Option Nat := none) (closureHeapBytes : Option Nat := none)
@@ -123,15 +113,10 @@ def compileClosed {ty : Ty} (code : ⊢ Prob ty) (attempts : Loops := 0) (s : Si
     Hold.prepare code attempts s data (fun _ => lowerWithinResult attempts code)
       closureFrameBytes closureHeapBytes
 
-/-- Lower a single-argument probability-graded `λCh` program
-(`[argument] ⊢ Prob ty`) with loop policy `attempts` and compile it to an
-executable `Native.Program s`.
-
-**Obligations.** Default signature is `⟨argument, ty⟩`; supply
-`s := ⟨argument, .sum .unit ty⟩` whenever the lowered entry has exhaustion
-sites (`regionLoops = true`), and pass `data` whenever declared data is used.
-
-**Surface spelling.** `let prog ← Church.Sampler.compileOpen exactAt 128`. -/
+/-- Compile a sampler with one parameter of type `argument`. By default the
+program returns a value of type `ty`. If `regionLoops` is true, use `s :=
+⟨argument, .sum .unit ty⟩` to account for exhaustion. Supply `data` for
+declared data. -/
 def compileOpen {argument ty : Ty} (code : [argument] ⊢ Prob ty) (attempts : Loops := 0)
     (s : Signature := ⟨argument, ty⟩) (budget : UInt64 := Native.defaultWorkspaceBudget)
     (data : Option DataPolicy := none) (closureFrameBytes : Option Nat := none) (closureHeapBytes : Option Nat := none)
@@ -169,17 +154,13 @@ operations may exhaust, `inl ()` on exhaustion and `inr` of its value. -/
   | false, ty => ty
   | true, ty => .sum .unit ty
 
-/-- Lower and compile a probability-graded `λCh` program over any multi-parameter
-context (`context ⊢ Prob ty`) by packing all parameters into a single nested
-tuple argument `(first, second, …, ())`.
+/-- Compile a sampler with an arbitrary context of parameters. We pass them as
+a single argument of type `packedTy context`, pairing each parameter with the
+remaining parameters and ending with `()`.
 
-**Obligations.** Set `exhausts := true` whenever the lowered program contains
-state loops, lists, or positions (wrapping the result as `Unit ⊕ ty`, where
-`.inl ()` signals exhaustion and `.inr v` holds the draw), and supply `data`
-when the program allocates declared data.
-
-**Surface spelling.**
-`let prog ← compileAt exactAt 128 (exhausts := true) (data := some ⟨1 <<< 16, none⟩)`. -/
+Set `exhausts := true` for state loops, lists or positions. The program then
+returns `.inl ()` on exhaustion and `.inr x` on a draw of `x`. Supply `data`
+when the program allocates declared data. -/
 def compileAt {context : Syntax.Core.Ctx} {ty : Ty} (code : context ⊢ Prob ty) (attempts : Loops := 0)
     (exhausts : Bool := false) (budget : UInt64 := Native.defaultWorkspaceBudget)
     (data : Option DataPolicy := none) (closureFrameBytes : Option Nat := none) (closureHeapBytes : Option Nat := none)
@@ -191,15 +172,12 @@ def compileAt {context : Syntax.Core.Ctx} {ty : Ty} (code : context ⊢ Prob ty)
     Hold.prepare packed attempts s data (fun _ => lowerWithinAtResult attempts packed)
       closureFrameBytes closureHeapBytes
 
-/-- Low-level sampling loop reseeding the process RNG with `seed`, invoking
-`program` `count` times on raw encoded argument bytes `arguments` while reusing
-uniquely referenced answer and workspace buffers across calls, and folding each
-raw answer buffer through `step`.
+/-- Seed the process generator with `seed` and call `program` on the same
+encoded argument `count` times. Starting with `init`, apply `step` to the
+current state and the bytes of each answer.
 
-**Obligations.** `arguments` must match `s.argument.lanes * 8` bytes; `step`
-must not retain references to the reused answer buffer across iterations.
-
-**Surface spelling.** `prog.foldLanes argBytes 42 10000 init step`. -/
+Supply `s.argument.lanes * 8` bytes. To reuse the answer buffer on the next
+call, avoid retaining a reference to it in `step`. -/
 def _root_.Church.Native.Program.foldLanes {s : Signature} {α : Type} (program : Native.Program s)
     (arguments : ByteArray) (seed : UInt64) (count : Nat) (init : α) (step : α → ByteArray → IO α) :
     IO α := do
@@ -212,14 +190,10 @@ def _root_.Church.Native.Program.foldLanes {s : Signature} {α : Type} (program 
     state ← step state answer
   return state
 
-/-- High-level sampling loop reseeding the process RNG with `seed`, calling
-`program` `count` times on typed `argument`, and folding each decoded answer
-into `init` via `step`.
-
-**Obligations.** Encodes `argument` once under the program's atom table and
-reuses answer and workspace buffers. A decoding failure raises an `IO` error.
-
-**Surface spelling.** `derived.fold (noise, ()) 1 32 #[] fun acc ans => ...`. -/
+/-- Seed the process generator and draw `count` samples at `argument`.
+Starting with `init`, apply `step` to the current state and each draw in turn.
+We encode the argument once and reuse the answer and workspace buffers. If we
+cannot decode an answer we raise an `IO` error. -/
 def _root_.Church.Native.Program.fold {s : Signature} {α : Type} (program : Native.Program s)
     (argument : s.argument.Native) (seed : UInt64) (count : Nat) (init : α)
     (step : α → s.answer.Native → IO α) : IO α := do
@@ -245,17 +219,14 @@ def _root_.Church.Native.Program.fold {s : Signature} {α : Type} (program : Nat
     | .ok value => step state value
     | .error message => throw (IO.userError s!"the church runtime answered {message}")
 
-/-- Thread-safe sampling loop calling `program` `count` times on `argument`
-using explicit `chain : ChainState` instead of the global RNG, returning the
-final folded state paired with the advanced `ChainState`.
+/-- Draw `count` samples at `argument` using the generator state in `chain`.
+Return the result of folding `step` over the samples together with the updated
+chain.
 
-**Obligations.** Distinct concurrent tasks must start from distinct chains (e.g.
-`seedChain seed 0`, `seedChain seed 1`); sharing one chain value replays the
-same random stream. As with `callChain`, inspect the action with `toBaseIO`
-to recover the state on a stop. If `step` throws, the stop holds the buffers
-and chain from the completed draw.
-
-**Surface spelling.** `let (est, chain) ← prog.foldChain arg chain 10000 {} step`. -/
+For concurrent folds, give each task its own stream, e.g. `seedChain seed 0`
+and `seedChain seed 1`. Reusing the same initial chain replays the stream. On
+a stop, inspect the result with `toBaseIO`. If `step` throws, the stop retains
+the buffers and generator state from the completed draw. -/
 def _root_.Church.Native.Program.foldChain {s : Signature} {α : Type} (program : Native.Program s)
     (argument : s.argument.Native) (chain : Native.ChainState) (count : Nat) (init : α)
     (step : α → s.answer.Native → IO α) : ChurchRuntime.ChainIO (α × Native.ChainState) := do
@@ -302,15 +273,9 @@ def _root_.Church.Native.Program.tally {s : Signature} (program : Native.Program
     | some index => return seen.modify index fun row => (row.1, row.2 + 1)
     | none => return seen.push (name, 1)
 
-/-- Online Welford accumulator computing the sample mean (`value`) and standard
-error (`error`) of unweighted scalar draws in constant memory.
-
-**Obligations.** Interpreting `error` as a standard error assumes independent,
-identically distributed finite-variance draws; the accumulator checks neither
-independence nor finiteness of inputs.
-
-**Surface spelling.** Fold with `({} : Church.Sampler.Mean)` and `m.push x`,
-then read `m.value` and `m.error`. -/
+/-- A running estimate of the mean and its standard error. Welford's
+recurrence lets us update both in constant space. The standard error assumes
+independent, identically distributed draws with finite variance. -/
 structure Mean where
   /-- The number of observations. -/
   count : Nat := 0
@@ -326,13 +291,8 @@ private def binaryScale (x : Float) : Float := (1 : Float).scaleB (x.frExp.2 - 1
 
 namespace Mean
 
-/-- Incorporate one new unweighted scalar observation `x` into a running `Mean`
-accumulator using Welford's numerically stable recurrence.
-
-**Obligations.** `x` must be a finite `Float`; NaN or infinite inputs propagate
-into subsequent state.
-
-**Surface spelling.** `mean.push x`. -/
+/-- Update the mean and sum of squared deviations with one finite observation
+`x`. A nonfinite input can affect every subsequent estimate. -/
 def push (mean : Mean) (x : Float) : Mean :=
   let count := mean.count + 1
   let delta := x - mean.value
@@ -354,36 +314,25 @@ which bound nothing. -/
 def variance (mean : Mean) : Float :=
   mean.scaledVariance * mean.scale * mean.scale
 
-/-- Estimated standard error `√(variance / count)` of the running sample mean,
-returning infinity when fewer than two observations have been recorded.
-
-**Obligations.** Valid only under `Mean`'s i.i.d. finite-variance assumptions;
-for correlated Markov-chain draws use `Batches.error`.
-
-**Surface spelling.** `mean.error`. -/
+/-- The estimated standard error `√(variance / count)` of the sample mean
+under the assumptions of `Mean`. We return infinity until we have two
+observations. For correlated draws from a Markov chain see `Batches.error`. -/
 def error (mean : Mean) : Float := Float.sqrt (mean.scaledVariance / mean.count.toFloat) * mean.scale
 
 end Mean
 
-/-- Online centered accumulator for a self-normalized importance-weighted mean
-`p̂ = Σ wᵢ fᵢ / Σ wᵢ` and its delta-method standard error
-`√(Σ wᵢ² (fᵢ - p̂)²) / Σ wᵢ`, invariant to constant shifts in `fᵢ`.
+/-- A running estimate of the self-normalized importance sampling mean `p̂ = Σ
+wᵢ fᵢ / Σ wᵢ` and its standard error. Use `est.push w f` for each draw, then
+read `est.value` and `est.error`. Supply finite values and finite nonnegative
+weights. Both estimates are `NaN` until a draw has positive weight.
 
-For a positive maximum weight `w`, the accumulator divides weights by
-`scale = 2^⌊log₂ w⌋`. The largest scaled weight lies in `[1, 2)`, and
-the scale cancels in both ratios. The scaled and unscaled recurrences
-agree bit for bit while both stay in the normal range.
-A much smaller weight or its square can underflow after scaling, so a
-tiny standard error can round to zero.
-
-**Obligations.** Inputs must have finite nonnegative weights and finite values
-(zero weights are ignored; both `value` and `error` are `NaN` until at least
-one positive weight arrives). Interpreting `error` requires i.i.d. pairs with
-finite second moments.
-
-**Surface spelling.** Fold weighted sampler outputs with
-`({} : Church.Sampler.Weighted)` and `est.push w f`, then read `est.value` and
-`est.error`. -/
+We center the values so that adding a constant to every value leaves the
+standard error unchanged. We also divide the weights by the largest power of
+two no greater than the largest positive weight so far. This factor cancels in
+both estimates and keeps the largest scaled weight in `[1, 2)`. The two
+recurrences agree bit for bit while the operations stay in the normal range. A
+small scaled weight or its square can underflow, in which case a small
+standard error can round to zero. -/
 structure Weighted where
   scaledW : Float := 0
   scaledW2 : Float := 0
@@ -418,14 +367,8 @@ private def rescale (estimate : Weighted) (scale : Float) : Weighted :=
       scaledSpread := estimate.scaledSpread * ratio * ratio
       scale }
 
-/-- Incorporate one weighted sample `(weight, value)` into a `Weighted`
-estimator, updating the centered mean, squared-weight mean, and spread without
-catastrophic cancellation.
-
-**Obligations.** `weight` must be finite and nonnegative and `value` finite;
-a zero weight leaves `estimate` unchanged.
-
-**Surface spelling.** `est.push w x`. -/
+/-- Update the estimate with one finite value and a finite nonnegative weight.
+A draw with zero weight leaves the estimate unchanged. -/
 def push (estimate : Weighted) (weight value : Float) : Weighted :=
   if weight == 0 then estimate
   else
@@ -446,38 +389,31 @@ def push (estimate : Weighted) (weight value : Float) : Weighted :=
         squaredOffset := estimate.squaredOffset + square / scaledW2 * away
         scaledSpread := estimate.scaledSpread + away * (square * (estimate.scaledW2 / scaledW2)) * away }
 
-/-- Self-normalized weighted mean `p̂ = Σ wᵢ fᵢ / Σ wᵢ` reconstructed from the
-centered `origin + offset` representation.
-
-**Obligations.** Returns `NaN` if no positive weight has been pushed.
-
-**Surface spelling.** `est.value`. -/
+/-- The weighted mean `Σ wᵢ fᵢ / Σ wᵢ`, or `NaN` if no weight is positive. -/
 def value (estimate : Weighted) : Float :=
   if estimate.scale == 0 then 0 / 0 else estimate.origin + estimate.offset
 
-/-- Delta-method estimated standard error `√(Σ wᵢ² (fᵢ - p̂)²) / Σ wᵢ` of the
-self-normalized weighted mean.
+/-- The delta method gives the estimated standard error `√(Σ wᵢ² (fᵢ - p̂)²) /
+Σ wᵢ` for independent, identically distributed draws with finite second
+moments of the weight and weighted value.
 
-**Obligations.** Returns `NaN` with zero total weight and `0` after a single
-positive observation; requires i.i.d. weighted draws with finite second moments.
-
-**Surface spelling.** `est.error`. -/
+With no positive weights the estimate is `NaN`. With only one positive weight
+the formula gives zero, even though we have no information about variation
+across draws. -/
 def error (estimate : Weighted) : Float :=
   let between := estimate.squaredOffset - estimate.offset
   Float.sqrt (estimate.scaledSpread + estimate.scaledW2 * between * between) / estimate.scaledW
 
 end Weighted
 
-/-- Online batch-means accumulator grouping consecutive draws into non-overlapping
-batches of length `size` and passing complete batch means into `Mean`, for
-estimating means and standard errors of correlated chains (such as MCMC).
+/-- For a Markov chain we can estimate the standard error of a mean by
+grouping consecutive draws into batches. We apply `Mean` to the means of the
+complete, nonoverlapping batches. An incomplete final batch contributes to
+neither estimate.
 
-**Obligations.** Incomplete trailing batches are omitted; `size` must be chosen
-large enough relative to the chain's mixing time for batch means to be
-approximately uncorrelated (`size = 1` reduces to `Mean`).
-
-**Surface spelling.** Initialize with `({ size := 64 } : Church.Sampler.Batches)`,
-fold with `b.push x`, and read `b.value` and `b.error`. -/
+Choose a positive `size` large enough relative to the mixing time of the chain
+that successive batch means are approximately uncorrelated. For `size = 1` we
+recover `Mean`. -/
 structure Batches where
   /-- The number of observations per complete batch. -/
   size : Nat
@@ -491,12 +427,8 @@ structure Batches where
 
 namespace Batches
 
-/-- Append one scalar draw `x` to the current batch, flushing the completed
-batch mean into `means` whenever `filled` reaches `size`.
-
-**Obligations.** `size` should be positive and `x` finite.
-
-**Surface spelling.** `batches.push x`. -/
+/-- Add the finite observation `x` to the current batch. After `size`
+observations, record their mean and start a new batch. -/
 def push (batches : Batches) (x : Float) : Batches :=
   let sum := batches.sum + x
   let filled := batches.filled + 1
@@ -506,13 +438,9 @@ def push (batches : Batches) (x : Float) : Batches :=
 /-- The mean of the batches filled. -/
 def value (batches : Batches) : Float := batches.means.value
 
-/-- Estimated standard error of `value` computed from the spread of completed
-batch means (`batches.means.error`).
-
-**Obligations.** Returns infinity until at least two full batches have been
-completed; relies on `Batches`'s mixing and batch-size assumptions.
-
-**Surface spelling.** `batches.error`. -/
+/-- The estimated standard error of the mean across complete batches, under
+the assumptions of `Batches`. We return infinity until we have two complete
+batches. -/
 def error (batches : Batches) : Float := batches.means.error
 
 end Batches

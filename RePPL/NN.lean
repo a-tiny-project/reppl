@@ -8,21 +8,26 @@ public import RePPL.NN.Norm
 public import RePPL.NN.Attention
 public import RePPL.NN.Optim
 
-/-! # RePPL.NN
+/-! # Neural networks in λCh
 
-First-class typed `λCh` neural layer and optimizer library:
-- `RePPL.NN.Activations`: tensorized `relu`, `tanh`, `logistic`, exact `gelu`,
-  `silu`, smooth `ADEV`-differentiable variants, and `softmax` / `logSoftmax`.
-- `RePPL.NN.Linear` & `RePPL.NN.MLP`: typed `LinearParams`, `linear` /
-  `batchedLinear` (`Phrase.dotGeneral`), and composable / residual `MLP` builders.
-- `RePPL.NN.Embedding`: `EmbeddingParams` and single/sequence/batch lookup
-  combinators lowering adjoints to bulk `Phrase.scatterAdd`.
-- `RePPL.NN.Norm`: `rmsNorm` and `layerNorm` with positive `eps : Domain.RatIn
-  .positive` variance denominators and zero-`sorry` `ValueSplit` witnesses.
-- `RePPL.NN.Attention`: checkpointed scaled dot-product `attention` and
-  multi-head `TransformerBlock` preserving single-use `scores`/`P` off the
-  primal tape for FlashAttention fusion.
-- `RePPL.NN.Optim`: pure `λCh` `sgdStep` and bias-corrected `adamwStep` over
-  any `Euclidean` parameter tree for device-resident GPU mutable state slots. -/
+We can write a network and its parameter updates as λCh programs. For example,
+`linear` applies a layer to one input and `batchedLinear` applies the same
+parameters to a batch. Both use `Phrase.dotGeneral`. The `MLP` constructors
+compose layers and add residual connections.
+
+* `Activations` includes `relu`, `tanh`, `logistic`, `gelu`, `silu`, `softmax`
+  and `logSoftmax`, as well as smooth variants for differentiating
+  expectations.
+* `Embedding` looks up individual indices, sequences or batches. Its
+  derivative accumulates contributions from repeated indices with
+  `Phrase.scatterAdd`.
+* `Norm` provides `rmsNorm` and `layerNorm` with a positive stabilizing
+  constant and `ValueSplit` proofs.
+* `Attention` implements scaled dot-product attention and a multi-head
+  `TransformerBlock`. Checkpointing lets the backward pass recompute
+  intermediate scores and probabilities, leaving the forward computation
+  available for fusion.
+* `Optim` defines `sgdStep` and the bias-corrected `adamwStep` as pure updates
+  on trees of parameters with a `Euclidean` instance. -/
 
 @[expose] public section

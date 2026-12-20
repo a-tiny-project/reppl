@@ -17,19 +17,12 @@ namespace RePPL.Distributions.Normal.Likelihood
 open RePPL.Ch RePPL.Ch.Syntax.Binding RePPL.Ch.Syntax.Core RePPL.Ch.Carrier.Base RePPL.Ch.Syntax RePPL.Ch.Carrier.Space RePPL.Ch.Meaning.Measurable.Substitution RePPL.Distributions.Normal.Formula
 open Probability.Real Probability.Real.Construction.Dedekind Probability.Analysis
 
-/-- Evaluates the Gaussian likelihood density at an observation `x` under a
-Normal model with mean `μ` and standard deviation `σ`, quantifying how well
-the model prediction `(μ, σ)` explains the observed data point `x`.
+/-- `normalDensity μ σ x` evaluates the normal density at `x` given mean `μ`
+and positive standard deviation `σ`. The theorem `normalDensity_eval`
+identifies the result with `Gaussian.density μ (σ * σ) x`.
 
-Returns a strictly positive real density (`ℝ>0`) evaluated via
-`gaussianFormula x μ (σ * σ)` and proved equal to `Gaussian.density μ (σ * σ) x`
-(`normalDensity_eval`).
-
-**Obligations.** Requires positive standard deviation `σ : ℝ>0`. Wrap with
-`toNNReal` when passing to `score`, which expects a nonnegative weight `ℝ≥0`.
-
-**Surface spelling.** `score (toNNReal (normalDensity pos r y))` inside a
-`ch def ... ⊢ Measure τ` `do`-block (available under `open RePPL`). -/
+The density is strictly positive. To use it as a likelihood weight, convert it
+to a nonnegative real, e.g. `score (toNNReal (normalDensity pos r y))`. -/
 @[api distributions, trust_claim] ch def normalDensity (μ : ℝ) (σ : ℝ>0) (x : ℝ) ⊢ ℝ>0 := gaussianFormula x μ (σ * σ)
 
 /-- The density's peak, which the deviation alone fixes. -/

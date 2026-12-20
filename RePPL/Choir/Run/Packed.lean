@@ -5,20 +5,22 @@ public import RePPL.Ch.Surface.Reflect
 
 @[expose] public section
 
-/-! The program a run lowers, and the form the kernel compares.
+/-! # Passing a program's inputs to the compiler
 
-A run declaration names a program in any context, `Γ ⊢ Prob τ`. `Delivered`
-holds it with its context and result type as one value. A closed program keeps
-its empty context and is lowered as it is. An open context is packed into one
-argument, a variable alone or the head paired with the rest, and the code reads
-each variable out of it. `Packed` is that closed or one-argument program,
-`Delivered.packed` builds it, and `Packed.lower` lowers exactly the code held at
-its closed or one-argument entry.
+A `Delivered` value packages a probabilistic program `Γ ⊢ Prob τ` with its
+context `Γ` and result type `τ`. To compile an open program, we combine the
+variables in `Γ` into one argument and replace each use of a variable by the
+corresponding projection. For one variable we pass its value directly. For two
+or more we pair the first value with the remaining values, recursively.
 
-The kernel compares the whole `Packed` value a run lowered, argument and result
-types included, with `Delivered.packed` of the source term
-(`RePPLRun.Verdict`). Its argument is `Option Ty`, so a closed program
-and one taking an explicit `unit` are different values. -/
+A closed program takes no argument. In `Packed` we record this as `none`,
+which distinguishes a closed program from one with a single argument of type
+`unit`.
+
+`Packed.lower` compiles the resulting program. To check which program we
+compiled, `RePPLRun.Verdict` asks the kernel to compare the entire `Packed`
+value, including both types, with `Delivered.packed` applied to the original
+term. -/
 
 set_option autoImplicit false
 

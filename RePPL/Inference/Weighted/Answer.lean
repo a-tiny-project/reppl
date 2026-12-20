@@ -64,20 +64,16 @@ namespace Encoded
 
 variable (source environment) (currentType : FirstOrder current)
 
-/-- Encoded `Answer` type alias behind `WeightedSampler target` (at particle
-count 1): wraps `Requests.Law.weightedSamplerAt` over `Encoding source environment`,
-delivering normalized `Prob` code returning `(x, w)` whose expected weighted
-point mass equals `target`'s unnormalized `Measure` law at every encoded
-parameter.
+/-- `request s : WeightedSampler target := ...` asks for a probability program
+that returns a draw `X` and a finite nonnegative weight `W`. For every
+nonnegative measurable function `f`, the expectation of `W * f(X)` must equal
+the integral of `f` against the target. Taking `f = 1` shows that the expected
+weight equals the target's total mass, even when that mass is zero.
 
-Discharges safe denotation of `target`, safe `Prob` denotation of the delivered
-weighted code, and exact proper weighting including absolute scale and zero
-mass (without requiring a first-order witness on the result type). Produced by
-rules such as `importance`, `weightedBind`, and `exactBlockWeighted`, and lifted
-to particle populations by `populationOfWeighted` and `smc`.
-
-Surface users write `request s : WeightedSampler target := ...` rather than
-naming `source`, `environment`, and `encoding` explicitly. -/
+The answer proves safety of the model and sampler and this identity at every
+encoded parameter. The result type need not be first order. Rules such as
+`importance`, `weightedBind` and `exactBlockWeighted` construct samplers that
+`populationOfWeighted` and `smc` can use to build particle populations. -/
 @[api requests]
 abbrev WeightedSamplerAnswer {grade : Grade} (target : Code context grade current)
     (encoding : Encoding source environment := by infer_encoding) :=

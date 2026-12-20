@@ -18,27 +18,16 @@ namespace RePPL.Graphics
 
 open Grammar
 
-/-- Virtual orthographic camera for visualizing 3D trajectories, latent
-positions, or viewing rays inside a 2D `Plot`, controlled by horizontal
-`azimuth` and vertical `elevation` angles in radians with `+z` pointing up.
-
-**Obligations.** `azimuth` and `elevation` must be finite angles in radians.
-
-**Surface spelling.** `let cam : Camera3D := {}` or
-`let cam : Camera3D := { azimuth := 0.65, elevation := 0.46 }`. -/
+/-- An orthographic camera with the positive `z` axis pointing up. Give its
+azimuth and elevation as finite angles in radians. -/
 @[api execution]
 structure Camera3D where
   azimuth : Float := 0.65
   elevation : Float := 0.46
   deriving Inhabited, Repr
 
-/-- Project a 3D scene point `(x, y, z)` onto its 2D plotting coordinates
-`(sx, sy)` as seen through orthographic camera `cam`.
-
-**Obligations.** All three input coordinates and the camera angles must be
-finite `Float` values.
-
-**Surface spelling.** `cam.project (x, y, z)`. -/
+/-- The two coordinates at which `cam` projects the point `(x, y, z)`. All
+three coordinates must be finite. -/
 @[api execution]
 def Camera3D.project (cam : Camera3D) (point : Float × Float × Float) : Float × Float :=
   let (x, y, z) := point
@@ -48,17 +37,10 @@ def Camera3D.project (cam : Camera3D) (point : Float × Float × Float) : Float 
   let se := Float.sin cam.elevation
   (ca * x - sa * y, -se * (sa * x + ca * y) + ce * z)
 
-/-- Draw a subtle horizontal reference floor grid at elevation `zFloor` under
-camera `cam` to give 3D scatter plots and trajectories clear depth and spatial
-orientation.
-
-Spans `xRange` by `yRange` with `steps` subdivisions per axis (clamped to at
-least `1`), returning plot layers styled with `color` and `opacity`.
-
-**Obligations.** `xRange` and `yRange` must have finite endpoints and `opacity`
-must lie in `[0, 1]`.
-
-**Surface spelling.** `cam.gridLayers (-4, 4) (-4, 4) (zFloor := -2)`. -/
+/-- Project a grid in the plane `z = zFloor`. For example, `cam.gridLayers
+(-4, 4) (-4, 4) (zFloor := -2)` gives us a floor under a trajectory. We divide
+each range into `max steps 1` intervals. Supply finite endpoints and an
+opacity in `[0, 1]`. -/
 @[api execution]
 def Camera3D.gridLayers (cam : Camera3D) (xRange yRange : Float × Float)
     (zFloor : Float := 0) (steps : Nat := 4) (color : Color := .gray)
@@ -80,19 +62,14 @@ def Camera3D.gridLayers (cam : Camera3D) (xRange yRange : Float × Float)
       y2 := fun seg => some (.number seg.2.2) }
     (.rule 1) color "" opacity]
 
-/-- Reconstruct the 3D point at depth `tau` along the viewing ray consistent
-with a 2D linear camera observation `(u, v)`, for visualizing the line of
-possible 3D locations that explain a single image measurement.
+/-- Which points in space could have given rise to the observation `(u, v)`?
+For a linear camera with independent rows `rowU` and `rowV`, the solutions of
+`rowU · p = u` and `rowV · p = v` form a line.
 
-Computes the minimum-norm point solving `rowU · p = u` and `rowV · p = v` in
-the span of `(rowU, rowV)`, then steps by `tau` along the unit cross product
-`rowU × rowV`.
-
-**Obligations.** `rowU`, `rowV`, `u`, `v`, and `tau` must be finite `Float`
-values, with `rowU` and `rowV` linearly independent. Degenerate parallel rows
-return `(0, 0, 0)`.
-
-**Surface spelling.** `viewingRayPoint rowU rowV u v tau`. -/
+At `tau = 0` we return the point on this line closest to the origin.
+Increasing `tau` moves the point at unit speed in the direction of `rowU ×
+rowV`. Supply finite inputs. We return the origin when the Gram determinant or
+the length of the cross product is too small to compute the line reliably. -/
 @[api execution]
 def viewingRayPoint (rowU rowV : Float × Float × Float) (u v tau : Float) :
     Float × Float × Float :=
@@ -115,19 +92,13 @@ def viewingRayPoint (rowU rowV : Float × Float × Float) (u v tau : Float) :
     let pz := alpha * uz + beta * vz + tau * (dz / dNorm)
     (px, py, pz)
 
-/-- Visualize a set of 2D camera measurements as dashed 3D viewing-ray segments
-projected through display camera `cam`, showing where rays from multiple
-viewpoints intersect around a latent 3D object.
+/-- Draw the viewing lines for a collection of observations. Each pair
+`((rowU, rowV), (u, v))` determines a line in space. We use `viewingRayPoint`
+to find its endpoints at `tauMin` and `tauMax` and project that segment with
+`cam`.
 
-Maps each observation `((rowU, rowV), (u, v))` to a segment spanning ray depths
-`[tauMin, tauMax]` using `viewingRayPoint` and `cam.project`.
-
-**Obligations.** `tauMin`, `tauMax`, every projection row vector, and every
-`(u, v)` reading must be finite, with linearly independent `(rowU, rowV)` pairs
-and `opacity` in `[0, 1]`.
-
-**Surface spelling.**
-`cam.rayLayer rays (-2.5) 2.5 .orange "3D viewing rays"`. -/
+Use independent rows for each observing camera, finite coordinates and depths,
+and an opacity in `[0, 1]`. -/
 @[api execution]
 def Camera3D.rayLayer (cam : Camera3D)
     (rays : Array (((Float × Float × Float) × (Float × Float × Float)) × (Float × Float)))

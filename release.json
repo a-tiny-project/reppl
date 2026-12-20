@@ -2,7 +2,7 @@
   "name": "reppl",
   "title": "RePPL",
   "license": "MIT",
-  "version": "v26.12.0",
+  "version": "v26.12.1",
   "downloads": [
     {
       "name": "reppl-lafi-preprint.pdf",
@@ -10,7 +10,7 @@
     },
     {
       "name": "reppl-site.tar.gz",
-      "sha256": "51212c39e5561e03e8f49157459e7138656b5075814e986b402b3a58c7293afe"
+      "sha256": "ef6899a97fdf103abed720f2bdda42bfe5810e72f4e9528df9d93162bfa92b90"
     }
   ],
   "language": "lean",

@@ -219,15 +219,14 @@ table does, whose handle is bound under the masked spelling. -/
 def taken (names : List Name) (name : Name) : Bool :=
   names.contains name || names.contains (maskedName name)
 
-/-- Name the binder a node introduces, preferring the metadata the elaborator
-left and otherwise inventing one that no enclosing binder uses. A binder that
-hoisting generates, such as `logarithm.1`, prints as its root `logarithm`, since
-the check against `names` already keeps it from capturing a program variable. -/
+/-- Choose a binder name from the elaborator's metadata when possible. For a
+name introduced by hoisting, e.g. `logarithm.1`, start with `logarithm`.
+Checking the names in the enclosing context avoids capture. At most
+`names.length` candidates can already occur there. -/
 def binderName (names : List Name) (body : Expr) (anonymous : Bool) : Name := Id.run do
   let hint := ((Marks.displayName? body).getD .anonymous).getRoot
   if !hint.isAnonymous && hint != `_ && !taken names hint then return hint
   if hint == `_ || (hint.isAnonymous && anonymous) then return `_
-  -- At most `names.length` candidates can already occur in the context.
   for index in [:names.length + 1] do
     let candidate := Name.mkSimple s!"x{index}"
     if !taken names candidate then return candidate
@@ -300,9 +299,10 @@ partial def ctxSpine (context : Expr) (fuel : Nat := Core.depthLimit) : List Exp
       (ty :: entries, tail)
   | _, _ => ([], context.consumeMData)
 
-/-- Whether the variable `index` places out from the head of the context of the
-phrase `e` may occur in `e`. A part this cannot read counts as an occurrence,
-so `false` is exact. -/
+/-- Can the variable at position `index` in the context occur in `e`? A
+weakened phrase has no access to the variable it skips. We count a subterm we
+cannot inspect as a possible occurrence, so a negative answer rules out the
+variable. -/
 partial def mayMention (index : Nat) (e : Expr) (fuel : Nat := Core.depthLimit) : MetaM Bool := do
   match fuel with
   | 0 => return true
@@ -323,7 +323,6 @@ partial def mayMention (index : Nat) (e : Expr) (fuel : Nat := Core.depthLimit) 
         | some (inner, _) =>
           let (innerOuter, innerTail) := ctxSpine (← Meta.whnfR inner)
           unless innerTail == tail do return true
-          -- A weakened phrase cannot see the variable at all.
           if innerOuter.length + index < outer.length then continue
           if ← mayMention (innerOuter.length + index - outer.length) argument fuel then
             return true
@@ -803,7 +802,10 @@ meta section
 
 mutual
 
-/-- Print a value. `names` names the context, innermost first. -/
+/-- Print a value using the names in its context, innermost first. Different
+Church tensor shapes can have the same Lean carrier. Where the surrounding
+syntax supplies no expected type, e.g. the tensor operand of an index
+operation, print the Church type with the literal. -/
 partial def printVal (names : List Name) (e : Expr) : DelabM Term := do
   if let some (callee, arguments) ← callShown? e then
     if Options.pp.church.inline.get (← getOptions) then
@@ -1011,9 +1013,6 @@ partial def printVal (names : List Name) (e : Expr) : DelabM Term := do
       `($(mkIdent `scatterAdd) $(← printVal names baseTensor) $(← printVal names indices)
         $(← printVal names updates))
   | some ("literal", #[context, ty, form, value]) =>
-      -- The same Lean carrier can have different Church tensor shapes. Keep the
-      -- Church type when printing a literal inside an untyped expression, such
-      -- as the tensor operand of an index operation.
       let value := value.consumeMData
       if form.isAppOf ``Syntax.Core.LiteralForm.bool ||
           form.isAppOf ``Syntax.Core.LiteralForm.nat ||
@@ -1393,11 +1392,14 @@ partial def printLoopContinuation (names mutable state : List Name) (rest : Expr
   let action ← `($(mkIdent `pure) $value)
   return #[← `(doElem| $action:term)]
 
-/-- A fold the surface wrote, read back as the loop it was written as: the
-`let mut` declarations that are its initial code, `for`, and then `rest?`, the
-body that reads the state the fold returns, or the state's return when the fold
-ends the block. A fold whose parts do not have the shapes its mark names prints
-plainly. -/
+/-- Recover a loop from the fold we generated for it. Print the `let mut`
+declarations that initialize the state, then the `for` loop, then `rest?` or a
+return of the final state.
+
+The initial declarations precede the expression for the list. If their names
+would capture a variable in that expression, reading the printed loop back
+could give us a different fold. We check the scopes and shapes before
+reconstructing the loop and otherwise print the fold directly. -/
 partial def printLoop? (names mutable : List Name) (e : Expr) (rest? : Option Expr)
     (closing : Option (List Name) := none) : DelabM (Option (Array (TSyntax `doElem))) := do
   let some (mark, initial, step, ys) := foldParts? e | return none
@@ -1414,7 +1416,6 @@ partial def printLoop? (names mutable : List Name) (e : Expr) (rest? : Option Ex
     let some declarations ← printDeclarations? names state initial | return none
     statements := declarations
   else
-    -- The state's variables print as the names their current values reach.
     let some value := closingValue? initial | return none
     let some parts := stateParts? value state.length | return none
     let some current := parts.mapM (currentName? names) | return none
@@ -1428,8 +1429,6 @@ partial def printLoop? (names mutable : List Name) (e : Expr) (rest? : Option Ex
   if body.isEmpty then return none
   let items ← body.mapM fun statement => `(Parser.Term.doSeqItem| $statement:doElem)
   let ys ← printListInput names ys
-  -- Declarations that are the initial code come before the list is read, so a
-  -- list that reads their names would not read back as this fold.
   if declared && Core.mentionsAny state ys then return none
   statements := statements.push
     (← `(doElem| for $(mkIdent elementName):ident in $ys do $items*))
@@ -1508,9 +1507,10 @@ partial def printDeclarations? (names state : List Name) (initial : Expr) :
       let some _ := closingValue? e | return none
       return some statements
 
-/-- Print the statements of a `do` block, flattening the `bind` spine.
-`mutable` are the variables a statement may reassign, and `closing` the state
-of the loop body these statements are, if they are one. -/
+/-- Print a `do` block by following its successive `bind`s. `mutable` lists
+the variables we may assign to. Print a reassignment only if its name still
+refers to the mutable binder. In a loop body `closing` describes the state to
+return at the end. -/
 partial def printStatements (names : List Name) (e : Expr) (mutable : List Name := [])
     (closing : Option (List Name) := none) : DelabM (Array (TSyntax `doElem)) := do
   return nameBindings names (← printStatementParts names e mutable closing #[])
@@ -1550,8 +1550,6 @@ partial def printStatementParts (names : List Name) (e : Expr) (mutable : List N
         return ← printStatementParts inner rest mutable closing (printed.push statement)
       if let some (statement, inner, rest) ← printProjections? names source body then
         return ← printStatementParts inner rest mutable closing (printed.push statement)
-      -- A reassignment prints as one when the name its target prints with
-      -- reaches that binder and is mutable here.
       let reassigned? := (reassignsTarget? body).bind fun index => do
         let target ← names[index]?
         guard (mutable.contains target && names.idxOf? target == some index)
@@ -1645,7 +1643,10 @@ partial def printMemRec (names : List Name) (key rank body : Expr) : DelabM Term
   return notationNode "memRecRank" #[mkAtom "mem", mkAtom "rec", mkIdent table, mkAtom "(",
     mkIdent keyName, mkAtom ":", keyType, mkAtom ")", mkAtom "by", rank, mkAtom "↦", body]
 
-/-- Print a computation. -/
+/-- Print a computation. Recognize finite-key `mem` and the canonical retry
+functions by name before inspecting constructors or unfolding a general fixed
+point. This lets us recover the notation even when the elaborator expanded it
+into several operations. -/
 partial def printCode (names : List Name) (e : Expr) (expected := true) : DelabM Term := do
   if let some (callee, arguments) ← callShown? e then
     if Options.pp.church.inline.get (← getOptions) then
@@ -1659,14 +1660,11 @@ partial def printCode (names : List Name) (e : Expr) (expected := true) : DelabM
       let statements ← printStatements inner step
       let body ← statements.mapM fun statement => `(Parser.Term.doSeqItem| $statement:doElem)
       return ← `(collect $pattern:term in $items:term do $body*)
-  -- Finite-key `mem` elaborates to a desugaring, not a `Phrase` constructor,
-  -- so the printer reads it back by name before the constructor dispatch.
   if let (``Derived.Memo.FiniteKey.memo, #[key, _, _, _, body]) := e.consumeMData.getAppFnArgs then
     return ← printMem names key body
   if let some (surface, values) ← surfaceDrawCall? e.consumeMData then
     let printed ← values.mapM (printVal names)
     return ← `($(mkIdent surface) $printed*)
-  -- Canonical retry builders print by name, before any generic fix unfolding.
   match e.consumeMData.getAppFnArgs with
   | (``Derived.Declared.Term.casesCode, #[_, children, fields, sort, _, _, tree, arms]) =>
       if let some step ← declaredCaseHead? fields e then return ← printCode names step expected

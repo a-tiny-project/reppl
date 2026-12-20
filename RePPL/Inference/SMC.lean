@@ -34,40 +34,39 @@ public import RePPL.Inference.SMC.Encoded
 
 set_option compiler.relaxedMetaCheck true
 
-/-! # SMC as a composition of moves over target programs
+/-! # Composing sequential Monte Carlo updates
 
-A sequential Monte Carlo sampler carries a population of weighted draws from
-one target to the next. Here every target is a Church program, and every step
-between two targets is an answer to one request about that pair of programs:
-a `MoveAnswer π π'` exhibits a population program and proves, at every encoded
-parameter, Probability's `StepInvariant` from `π`'s kernel to `π'`'s. Moves compose
-by `step_invariant_comp` (`MoveAnswer.andThen`, written `≫`), and an SMC sampler is an
-initial properly weighted draw per lane followed by one composed move whose last
-target is the model (`smcAnswer`).
+Suppose we have a population of weighted samples from a model conditioned on
+the first `t` observations. How can we use these particles to incorporate
+observation `t + 1`?
 
-The move templates take Church code as parameters and answers about code as
-premises. None takes a weight from its caller. The proofs two of them take are
-named obligations about the caller's code: `PriorityLawAt` for a priority, and
-SMCP3's support condition:
+We represent the two targets by Church programs `π` and `π'`. A *move* is a
+program that takes a population for `π` and returns a population for `π'`.
+`MoveAnswer π π'` pairs this program with a proof that it preserves proper
+weighting (`StepInvariant`) at each encoded parameter.
 
-| template     | premise                                            | contract                    |
-|--------------|----------------------------------------------------|-----------------------------|
-| `propagate`  | a weighted sampler and its sequential equation     | `propagate_lane_law`        |
-| `extend` | a properly weighted sampler for the step program | `propagate` |
-| `importanceStep` | a proposal and the step's density against it   | `importance_law`            |
-| `rejuvenate` | an invariant-kernel answer for the target          | `rejuvenate_step_invariant` |
-| `resample`   | that the target has a law                          | `resample_step_invariant`   |
-| `smcp3Move`  | densities of both targets and of `K` and `L`       | `propagate`                 |
+For example, `extend` updates the target from `π` to `bind π step`. It runs a
+weighted sampler for `step` on each particle and multiplies the particle's
+weight by the weight that sampler returns. In a bootstrap particle filter we
+use the transition before scoring as the proposal. `importanceStep` computes
+the correction from the density that `derive` obtains for the scored step.
 
-`priorityResample` takes the target's safety and a `PriorityLawAt`, and its
-contract is `Requests.Population.Priority.priority_unbiased`. `smcp3Move` is in `SMC/SMCP3.lean`.
+Each rule derives the weights from its premises.
 
-`extend` moves `π` to `bind π step`. The prefix targets of a sequential
-model are these binds, so the model's own steps are the step programs, and the
-weight a lane gains is the weight the step's sampler returns. A bootstrap
-particle filter answers the step's sampler premise with `importanceStep` at the
-step's unscored body, whose density `derive` reads off the scored step.
--/
+| Rule | Premise | Result used in the proof |
+| --- | --- | --- |
+| `propagate` | A weighted sampler and its sequential equation | `propagate_lane_law` |
+| `extend` | A properly weighted sampler for the step | `propagate` |
+| `importanceStep` | A proposal and the density of the step relative to it | `importance_law` |
+| `rejuvenate` | A transition preserving the target | `rejuvenate_step_invariant` |
+| `resample` | A law for the target | `resample_step_invariant` |
+| `priorityResample` | Safety of the target and `PriorityLawAt` | `Requests.Population.Priority.priority_unbiased` |
+| `smcp3Move` | Densities of both targets and both kernels `K` and `L`, and the support condition | `propagate` |
+
+If the output target of one move is the input target of the next, `m₁ ≫ m₂`
+composes them. The proof uses `step_invariant_comp`. To build an SMC sampler,
+`smcAnswer` starts each particle with a properly weighted draw and applies a
+composition of moves ending at the model of interest. -/
 
 open Probability.Measure.Real (nonnegativeBorel)
 
@@ -152,19 +151,15 @@ variable (source environment) {current next : Ty}
 variable (encode : α → Env base context)
   (measurable : MeasurableMap source environment.space encode)
 
-/-- Surface request name for a properly weighted population transition from
-`first` to `second` over `n > 0` particles: delivers normalized `Prob` λCh code
-mapping a population of `n` weighted particles for `first` into a population of
-`n` weighted particles for `second`.
+/-- `Move first second (count := n)` asks for a transition between two
+populations of `n` weighted particles, where `n > 0`. Suppose the expected
+weighted empirical measure of the input population equals the measure denoted
+by `first`. The expected weighted empirical measure after the transition must
+then equal the measure denoted by `second`, including its scale.
 
-An answer discharges safe denotation of both targets, safe `Prob` realization of
-the population transition, and preservation of expected weighted empirical
-measure from `first`'s unnormalized law to `second`'s unnormalized law
-(including absolute scales).
-
-Surface syntax: `request m : Move first second (count := n) := ...` (elaborating
-to `SMC.Templates.Encoded.MoveAnswer`), composed sequentially with `≫` and
-consumed by `smc`. -/
+An answer proves that both targets are well defined and that the transition
+samples from a probability law with this property. We can compose moves with
+`≫` and use them in `smc`. -/
 @[api requests]
 def Move : Core.RequestMetadata.State.Algorithms.Command.RequestName := {}
 
@@ -175,18 +170,14 @@ abbrev MoveAnswer (count : Nat) [NeZero count] {left right : Grade}
   SMC.Population.Target.MoveAnswer (Exact.Encoded.lawEncoding measurable) count count
     first second
 
-/-- Encoded `Answer` type alias behind `Move first second (count := n)`: wraps
-`Requests.Population.Target.MoveAnswer` over the inferred `Encoding source environment`,
-delivering normalized `Prob` population transition code of size `count > 0`
-carrying proper weighting from `first` to `second`.
+/-- `request m : Move first second (count := n) := ...` asks for a transition
+on populations of `n > 0` particles. Given a population properly weighted for
+`first`, the returned `Prob` program must produce a population properly
+weighted for `second`.
 
-Discharges safe denotation of `first` and `second`, `Prob` realization of the
-transition exhibit, and preservation of expected weighted empirical measures
-across every encoded parameter.
-
-Surface users write `request m : Move first second (count := n) := ...` and
-chain moves with `m₁ ≫ m₂`, letting elaboration infer `source`, `environment`,
-and `encoding`. -/
+The answer proves safety of both targets, realization of the transition and
+the required identity for the expected weighted empirical measure at each
+encoded parameter. Use `m₁ ≫ m₂` to compose compatible moves. -/
 @[api requests]
 abbrev Encoded.MoveAnswer (count : Nat) [NeZero count] {left right : Grade}
     (first : Code context left current) (second : Code context right next)

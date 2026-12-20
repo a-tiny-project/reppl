@@ -25,24 +25,19 @@ meta import RePPL.Meta.CoreSpecialization
 
 set_option compiler.relaxedMetaCheck true
 
-/-! `derive`'s abstraction walks, checked against the heartbeat limit.
+/-! A reflected term can share a subterm along many paths. For example, the
+string data for eight coin flips has about 1,100 distinct nodes. Visiting each
+node once per path would visit about a billion nodes.
 
-Core's `kabstract` walks every path through a term. It keeps no memo, so a
-shared term costs its tree, not its DAG, and it never checks the heartbeat
-limit, so nothing stops the walk until it ends. A reflected term can share one
-subterm along many paths: the coin's string data gives a tree of 10⁹ nodes over
-a DAG of about 1,100 at eight flips.
+Lean 4.35.0's `kabstract` walks each path without checking the heartbeat
+limit. The `abstract` used by `derive` checks that limit every `checkEvery`
+nodes. Within an attempt it checks the attempt's budget. Elsewhere it checks
+the declaration's budget. When we abstract all occurrences (`.all`) we can
+also reuse the result for each shared node.
 
-Every walk `derive` makes itself goes through `abstract` here. User syntax a
-registered cut runs, such as `rw`, still reaches core's.
-`abstract` checks the limit that encloses it every `checkEvery` nodes, so
-inside a candidate's attempt the attempt's budget binds and outside one the
-declaration's does. Under `.all` it also keeps each node's result, so a shared
-term costs its DAG. `rewrite` and `generalize` are core's, with `abstract` in
-place of `kabstract`, and keep core's proof terms.
-
-Each definition copies the core one it names, from Lean v4.35.0.
-Tests/Inference/Core/Tactic/Abstraction.lean checks that they agree. -/
+We adapt `rewrite` and `generalize` from Lean 4.35.0, substituting this
+traversal for `kabstract` and keeping the same proof terms. Tactics written by
+the user, e.g. `rw` inside a registered cut, still use Lean's traversal. -/
 
 set_option autoImplicit false
 
@@ -168,15 +163,12 @@ def abstract (e p : Expr) (occs : Occurrences := .all) : MetaM Expr := do
       | .lam _ d b _ => return e.updateLambdaE! (← visit d offset) (← visit b (offset+1))
       | .forallE _ d b _ => return e.updateForallE! (← visit d offset) (← visit b (offset+1))
       | e => return e
-    -- `pure`, not `return`, in the branches: a `return` would leave `visit`
-    -- before the result is kept.
     let result ← do
       if e.hasLooseBVars then
         visitChildren ()
       else if e.toHeadIndex != pHeadIdx || e.headNumArgs != pNumArgs then
         visitChildren ()
       else
-        -- Saved so that a match `occs` does not select can be rolled back.
         let mctx ← getMCtx
         if (← (typed e <&&> isDefEq e p : MetaM Bool)) then
           let i := (← get).occurrence

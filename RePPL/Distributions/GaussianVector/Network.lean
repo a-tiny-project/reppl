@@ -153,20 +153,13 @@ end Draw
 
 /-! ### The block -/
 
-/-- Draws a correlated vector from a linear-Gaussian belief network (such as a
-state-space trajectory or hierarchical Gaussian model) specified by each node's
-intercept `mean`, linear weights `coefficients` on earlier nodes, and positive
-conditional noise `variances`.
+/-- `gaussianNetwork mean coeffs vars` samples a linear Gaussian network in
+node order. The conditional mean of node `i` is its intercept plus a linear
+combination of the preceding draws. Its conditional variance must be positive.
 
-Checks triangular row-shape alignment before sequentially drawing the vector
-(`Prob ResultTy`) via `networkDraw`.
-
-**Obligations.** `mean`, `coefficients`, and `variances` must agree in length,
-with row `i` holding `i` coefficients. Shape mismatches return `inl index`
-rather than failing at runtime.
-
-**Surface spelling.**
-`let res ← RePPL.Distributions.GaussianVector.Network.gaussianNetwork mean coeffs vars`. -/
+The three inputs must have the same length and row `i` must have `i`
+coefficients, starting with an empty row for node zero. A shape mismatch
+returns `inl index`. Otherwise `networkDraw` samples the nodes in sequence. -/
 @[api distributions]
 ch def gaussianNetwork (mean : List ℝ) (coefficients : List (List ℝ)) (variances : List ℝ>0) ⊢
     Prob ResultTy :=

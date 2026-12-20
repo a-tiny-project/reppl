@@ -89,10 +89,10 @@ value. -/
       exact congrArg (Measure.Measure.dirac _)
         (congrArg Sum.inr (Space.Comparison.toAtomic_ofAtomic o accepted).symm)
 
-/-- BOUNDED RETRY ON THE CARRIERS. At fuel `n`, `withinLaw` of an attempt's
-law, read on the first-order carriers, exhausts with the rejection mass to the
-`n` and accepts through the first `n` terms of the rejection loop of a kernel
-that gives the attempt's law at the same input. -/
+/-- On the first-order carriers, if an attempt has rejection mass `r`, then
+`withinLaw` with a budget of `n` attempts exhausts with mass `rⁿ`. Its
+accepted measure is the sum of the first `n` terms of the rejection loop at
+the same input. -/
 @[trust_claim] theorem lawMeasure_withinLaw
     (same : attempt input = FirstOrder.Values.lawMeasure .prob (.sum .unit o) law) :
     (count : Nat) →
@@ -144,9 +144,9 @@ is first order. -/
       (Surface.Derived.RetryWithin.retryWithin fuel attempt) :=
   ⟨Within.retryWithin_safe fuel attempt fuelSafe a.safe⟩
 
-/-- BOUNDED RETRY KERNEL. A bounded retry's kernel at an environment exhausts
-with the attempt's rejection mass to the fuel there, and accepts through the
-first fuel-many terms of its attempt's rejection loop. -/
+/-- At an input with rejection mass `r` and budget `n`, the retry kernel gives
+mass `rⁿ` to exhaustion and sums the first `n` terms of the rejection loop for
+successful outcomes. -/
 @[trust_claim] theorem
     _root_.RePPL.Ch.Meaning.Safe.FirstOrder.FirstOrderInterpretation.kernel_retryWithin_apply
     (i : Safe.FirstOrder.FirstOrderInterpretation e (.sum .unit o)
@@ -264,9 +264,9 @@ part normalizable. -/
   exact Kernel.retry_prefix_normalizable _ _ _
     (Safe.FirstOrder.FirstOrderInterpretation.retry_conservative (o := o) a) count ρ positive
 
-/-- BOUNDED RETRY SUCCESS. Normalizing a bounded retry's accepted part, at
-positive fuel and positive acceptance mass, recovers its attempt's normalized
-accepted part, whatever the fuel. -/
+/-- For any positive budget and positive acceptance mass, conditioning a
+bounded retry on success gives the same law as conditioning a single attempt
+on success. -/
 @[trust_claim] theorem
     _root_.RePPL.Ch.Meaning.Safe.FirstOrder.FirstOrderInterpretation.retryWithin_normalize_success
     (i : Safe.FirstOrder.FirstOrderInterpretation e (.sum .unit o)

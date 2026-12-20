@@ -5,12 +5,14 @@ public meta import RePPL.Inference.Derive.Command
 public import RePPL.Inference.Derive.Replay
 public meta import RePPL.Inference.Derive.Replay
 
-/-! # RePPL.Derive
+/-! # Writing an inference script
 
-Interactive inference derivation commands and proof search: declare an
-inference target with `request`, search automatically with `derive`, apply
-specific inference combinators with `apply_rule`, or refute an unsound
-request. Specialized candidate providers and budget theorems live in
-`RePPL.Derive.{ADEV,Exact,Weighted,Export,Budget}`. -/
+Use `request` to specify what we want to compute for a model. The tactic
+`derive` searches for a composition of inference rules that satisfies the
+request. To choose a particular rule, use `apply_rule` and solve the resulting
+subproblems in the script.
+
+A failed search leaves a proof obligation. In some cases we can go further and
+prove that the request has no solution. -/
 
 @[expose] public section

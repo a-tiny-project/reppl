@@ -5,36 +5,30 @@ public import RePPL.Choir.Dialect.Limits
 
 public section
 
-/-! The Church runtime answered by a page.
+/-! # Running a sampler in a web page
 
-A Lean that runs inside a web page has no native archive. Its host answers
-`hostCall name bytes` by name, and the declarations here answer the runtime's
-entries through it, each under the entry's own symbol, so a file that imports
-this module compiles a program and draws from it with the code it would run
-natively. The host compiles the module's bytes to WebAssembly and keeps the
-program; its handle here is the number the host gave it.
+Lean running in a page can ask the host to compile and run a program.
+`hostCall name bytes` identifies the operation and passes its encoded
+arguments. The host compiles the module to WebAssembly, keeps the program and
+returns a numeric handle. Each declaration here exports the same symbol as the
+corresponding entry in the native archive. Linking both implementations would
+define the symbol twice.
 
-An exported declaration owns its arguments, where the entries it answers
-borrow some of theirs. The host's interpreter retains an argument the entry
-borrows and the answer owns before it passes it.
+The page supports compilation, workspace queries, calls, reseeding and
+capacity queries for samplers whose results have no declared data. A sampler
+can take declared data as input and build and fold lists internally. The host
+checks and places each input segment in the workspace arena and adjusts its
+references. The host keeps the workspace, so the Lean value contains zeros of
+the required size, or no bytes for an arena held on the host.
 
-The entries a sampler reaches when its answer is not declared data are
-answered: compile, compile by route, needs, workspace, data workspace, call,
-call with declared data, reseed and capacity. Such a sampler may take declared
-data arguments and build and fold lists of its own: the host reports the data
-arena the module was written with, validates and places each input segment into
-the arena inside the workspace the host keeps, and rebases input references. A refused
-compile is thrown with the host's reason and carries no refusal record. The
-host has one compiler, so a compile by route answers the automatic route on
-the CPU and refuses any other route or backend. A workspace is kept by the
-host, so the one that crosses here is zeros of the stated size (or empty for
-declared-data workspaces whose arena lives in the host). Every other
-entry a page can reach from `Church.Sampler` (declared-data answers, chains, held
-literals, a captured segment) refuses by name, and `ChurchTests.PageStandIns`
-fails the build when one has no declaration here.
-No native target imports this module: beside the archive its symbols would be
-defined twice.
--/
+The page offers the automatic compilation route on the CPU. A failed
+compilation raises an error with the host's reason. Explicit alternatives,
+declared-data results, chains, held literals and captured segments report
+which operation is unavailable.
+
+Lean's exported declarations own their arguments. For each argument the native
+entry borrows, the host interpreter retains a reference before passing it to
+the exported declaration. -/
 
 set_option autoImplicit false
 
@@ -42,8 +36,8 @@ namespace Church.Page
 
 open RePPL.Choir.Dialect
 
-/-- Ask the host that runs this Lean for the answer to `name`. Outside such a
-host there is none to ask. -/
+/-- Ask the page hosting Lean to perform operation `name` on the bytes in
+`input`. -/
 @[extern "tiny_host_call"]
 opaque hostCall (name : @& String) (input : @& ByteArray) : IO ByteArray
 

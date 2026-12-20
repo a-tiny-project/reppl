@@ -205,11 +205,10 @@ theorem extended_marginal {prior : context ⊢ Measure theta}
     SFinite.map_pure]
   rfl
 
-/-- PSEUDO-MARGINAL. A kernel invariant for the extended model, which draws `θ`
-from the prior and `ŵ` from an estimator and scores `ŵ`, answers marginal
-invariance for the collapsed model `bind prior inner` when the estimator is an
-unbiased estimate of the inner model's mass at every `θ` beside the encoded
-environments. The code is the invariant kernel's. -/
+/-- Draw `θ` from the prior, draw a mass estimate `ŵ` at `θ` and score by `ŵ`.
+Suppose that for each `θ` and encoded environment the estimate is unbiased for
+the mass of `inner`. An invariant kernel for this extended model then gives
+marginal invariance for `bind prior inner`. We reuse the kernel's code. -/
 @[macro_inline, algorithm, trust_claim] def pseudoMarginalAt {X : Core.Law.QSpace}
     {encode : Hom X (environment context)} {prior : context ⊢ Measure theta}
     {inner : (context, theta) ⊢ Measure latent}

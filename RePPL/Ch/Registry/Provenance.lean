@@ -87,8 +87,8 @@ def outsideRoots : List Name := [`Tests, `Examples, `dev]
 def outsideLibrary (module : Name) : Bool :=
   (`Examples).isPrefixOf module || outsideRoots.contains module.getRoot
 
-/-- Whether `module` belongs to the fresh suite, `Tests.Fresh`: models and
-requests written for the generality gate. -/
+/-- Does the module belong to the suite of new models and requests used to
+test how well inference rules generalize? -/
 def freshModule (module : Name) : Bool := (`Tests.Fresh).isPrefixOf module
 
 /-- The Lean terms the surface kept, each with the declaration it went into. -/

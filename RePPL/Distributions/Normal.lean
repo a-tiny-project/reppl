@@ -96,11 +96,11 @@ noncomputable def kernel : Kernel parameterSpace borel :=
 noncomputable def density (parameters : Parameters) (value : Carrier) : NNReal :=
   Probability.Analysis.Gaussian.density parameters.val.1 parameters.val.2 value
 
-/-- The reference is real volume, independently of the model parameters. -/
+/-- For every choice of the Gaussian parameters we use Lebesgue measure as the
+reference. Registering the definition with `spelling` lets a certificate
+stated with `Kernel.const` apply to a goal written with `reference`. -/
 noncomputable def reference : Kernel parameterSpace borel := Kernel.const parameterSpace volume
 
-/- A certificate states Lebesgue measure as `Kernel.const`, so a goal against
-`reference` matches it through this equation. -/
 attribute [spelling] reference
 
 /-- The normal density is jointly measurable on the valid parameter domain. -/

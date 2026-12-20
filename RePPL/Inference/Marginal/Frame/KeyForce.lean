@@ -81,8 +81,8 @@ theorem root_bind {D : DrawFamily stat T}
   rw [extend_apply, SFinite.pure_bind]
   rfl
 
-/-- REFINE. A root cell whose law is a draw followed by the cell at a new
-statistic is forced by that draw, and stays, at the new statistic. -/
+/-- If a root cell's law factors into a draw and a cell at an updated
+statistic, we can make the draw and keep the cell at that statistic. -/
 theorem refines {h₀ : Grade} {D : DrawFamily stat T} {place : Val Δ stat} {place' : Val (V :: Δ) stat}
     {rest : Cells Δ L} {reads : Reads Δ (T :: L) Γ} {R₀ : Code Δ h₀ V}
     (drawSafe : Safe place Measure.Set.univ → Safe R₀ Measure.Set.univ)
@@ -103,8 +103,8 @@ theorem refines {h₀ : Grade} {D : DrawFamily stat T} {place : Val Δ stat} {pl
   erw [Hom.comp_apply, Hom.comp_apply, Hom.comp_apply, Cell.kernel_root]
   rfl
 
-/-- FORCE at a key. A table cell whose law, read at a key, is a draw followed by
-the cell at a new statistic, is forced at that key by that draw. -/
+/-- To force a table cell at one key, factor the law at that key into a draw
+followed by the cell at an updated statistic. -/
 theorem forces {D : DrawFamily stat (.arrow key value)} {place : Val Δ stat}
     {place' : Val (value :: Δ) stat} {key' : Val Δ key} {rest : Cells Δ L}
     {reads : Reads Δ (.arrow key value :: L) Γ} {R₀ : Code Δ .prob value}

@@ -67,17 +67,11 @@ meta def factLine (fact : Fact) : String :=
     | .scores, _ => s!"scores family {fact.family.index}"
   s!"{pattern.declaration.getString!}: {source} {what}" ++ (if pattern.named then ", named" else "")
 
-/-- Diagnostic command that prints every conjugate/marginalization theorem
-registered with `@[frame_fact]` as seen by the marginalization planner: its
-theorem name, conclusion role (`draws`, `chains`, or `scores`), distribution
-family index, and parameter pattern (`!` marks translated parameters and `~`
-marks linear reads).
-
-Produces no proof obligations and modifies no environment state, purely inspecting
-the active frame-fact registry.
-
-Surface syntax: write `#frame_facts` at top level in any file importing RePPL
-to check which conjugate updates `marginalize` and `#plan_program` can apply. -/
+/-- Use `#frame_facts` to see which conjugate updates are available to
+`marginalize` and `#plan_program`. For every theorem registered with
+`@[frame_fact]`, the command prints its name, the role of its conclusion
+(`draws`, `chains` or `scores`), the family index and the parameter pattern. A
+`!` marks a translated parameter and a `~` marks a linear read. -/
 @[api commands]
 syntax (name := frameFactsCommand) "#frame_facts" : command
 

@@ -107,13 +107,11 @@ private theorem guardedLog {count : Nat} {value : Carrier} (needed : 0 < count �
         RePPL.Distributions.Functions.Gamma.logChooseValue trials successes := fun chosenPure =>
           (RePPL.Distributions.Functions.Gamma.logChooseOf_eval _ _ chosenPure rfl rfl _).trans
             (by simp only [phrase_eval, Var.get])
-  -- The coefficient: `logChoose` is its logarithm within the trials.
   have coefficient : RePPL.Distributions.Functions.Gamma.logChooseValue trials successes =
       logIntegral (selection.ofRat
         ((Probability.Analysis.Count.Binomial.choose trials successes : Nat) : Rat)) := by
     rw [Probability.Analysis.Count.Binomial.choose_eq_div within,
       ← RePPL.Distributions.Functions.Gamma.exp_logChoose, Probability.Analysis.log_exp]
-  -- The mass's logarithm splits over its three positive factors.
   unfold Probability.Analysis.Count.Binomial.term at support ⊢
   have coefficientNonnegative : le zero
       (selection.ofRat

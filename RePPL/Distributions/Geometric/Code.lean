@@ -61,19 +61,14 @@ success parameters. -/
   let u ← uniform
   finish
 
-/-- Draws the number of independent failures (`0, 1, 2, ...`) before the first
-success when each trial succeeds with probability `p`, modeling waiting counts
-or discrete trial-to-criterion durations.
+/-- `geometric p` counts the failures before the first success in independent
+trials with success probability `p`. A success on the first trial gives zero.
+The sampler applies the inverse distribution function to a single uniform
+draw.
 
-Implemented on natural counts (`Prob ℕ`) by promoting a single uniform inverse-CDF
-draw from `rawGeometric`.
-
-**Obligations.** The unpromoted law has total mass `1` only where `p > 0` (at
-`p = 0` it carries zero mass), so semantic law theorems require positivity of
-`p`.
-
-**Surface spelling.** `let k ← RePPL.Distributions.Geometric.Code.geometric p`
-inside a `ch def` `do`-block. -/
+The law requires `p > 0`. At `p = 0` the first success never occurs and
+`rawGeometric` has mass zero, so we cannot promote it to a probability law
+there. -/
 @[api distributions, trust_claim] ch def geometric (p : 𝕀) ⊢ Prob ℕ :=
   promote rawGeometric
 

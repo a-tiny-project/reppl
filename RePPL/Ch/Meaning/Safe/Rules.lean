@@ -3,7 +3,6 @@ module
 public import RePPL.Ch.Meaning.Safe.List
 public import RePPL.Ch.Meaning.Safe.Meaning
 meta import Trust.Claim
--- seal owner: the rules read the sealed semantics' bodies.
 import all RePPL.Ch.Meaning.Safe.Core
 import all RePPL.Ch.Meaning.Safe.Meaning
 

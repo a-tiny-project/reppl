@@ -41,8 +41,6 @@ section Cached
 
 open Probability Probability.QuasiBorel
 
--- The list carrier must unfold when an imported law matches a semantic list.
--- Keep the annotation local until its Probability owner takes the fix.
 attribute [local implicit_reducible] Probability.QuasiBorel.Space.list
 
 /-- The cache's keys are the seating's labels in first-use order. -/
@@ -454,8 +452,6 @@ private theorem concentration_equal {current : Ctx} {result : Ty}
   exact (congrArg (fun law => SFinite.bind law first) reading).trans
     ((held first second agree).trans (congrArg (fun law => SFinite.bind law second) reading).symm)
 
--- Expand this program through its Code equation, rather than while comparing
--- semantic kernels. This keeps Gaussian syntax out of elaboration's search.
 attribute [local irreducible] Model.cachedStep Model.chain
 
 /-- Restore the Pitman–Yor table across its one fixed runtime step. -/
@@ -679,8 +675,6 @@ theorem cachedStep_reached {priorVariance likelihoodVariance : Val context (.rea
         (likelihoodVariance := likelihoodVariance) priorS likelihoodS)
       (Meaning.Safe.rename _ Meaning.Space.Laws.swap targetS)]
   intro target first second agree
-  -- The code equation spells the state as `Carried`; unfold `Seated` so the
-  -- swap lemma meets the goal syntactically instead of by search.
   delta Model.Seated
   refine rowSwap_concentrated (state := Meaning.Memo.Chain.Carried (.list .nat) (.real .all))
     targetS row (Meaning.FirstOrder.List.encode seating, Meaning.FirstOrder.List.encode cache) outer

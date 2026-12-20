@@ -17,44 +17,31 @@ meta import Trust.Claim
 
 @[expose] public section
 
-/-! # Quadratic `(R, Ω)` site summaries and model-agnostic rolling-buffer consolidation
+/-! # Updating quadratic summaries and revisiting recent observations
 
-General-purpose, model-agnostic building blocks for sufficient-statistic
-consolidation and bounded rolling-buffer rejuvenation plugging into
-`CollapsedIBIS` and `Coherent` SMC:
+How much of the history do we need to keep to update a particle? A quadratic
+contribution to the log density of a scalar parameter can be summarized by its
+linear coefficient `R` and nonnegative precision `Ω`. We can add summaries,
+remove a contribution to form a cavity, or discount past contributions by a
+factor `γ`.
 
-1. **Scalar `(R, Ω)` quadratic site-summary monoid (`QuadSummary`)**:
-   Accumulates residual linear potential `R` and nonnegative precision `Ω ≥ 0`
-   with exponential forgetting (`γ ∈ [0, 1]`) or exact windowing (`γ = 1`),
-   cavity removal, and closed-form ridge/Gaussian solve `w = R / (λ + Ω)`,
-   `v = 1 / (λ + Ω)` with zero learning-rate tuning. Proves exact monoid laws,
-   cavity cancellation, and exact equivalence to sequential scalar Polya-Gamma
-   conjugate updates (`QuadSummary.accumulateList_eq_sequentialPg`), plus scalar
-   Choir-lowerable `ch def` primitives (`quadEmptyFn`, `quadObserveFn`,
-   `quadDecayFn`, `quadCavityFn`, `quadCombineFn`, `quadSolveFn`).
-2. **Explicit typed approximation premise and generic monotone window replay**:
-   `ConsolidationApproxPremise` records buffer length `L`, sweep count
-   `K_sweep`, episode horizon `T`, forgetting factor `γ`, and cavity staleness
-   bound honestly. For ANY observation type `obs`, ANY state type `state`, ANY
-   objective `objective : List obs → state → Carrier`, and ANY window-monotone
-   kernel `step : List obs → state → state`, proves
-   `windowRejuvenation_monotone_of_exactRegime` (exact full-history improvement
-   when `L ≥ T`, `γ = 1`, zero staleness) and `windowRejuvenation_monotone_on_window`.
-3. **Model-agnostic Choir-lowerable rolling-buffer rejuvenation combinators**:
-   Parameterized over arbitrary `obs : Ty` and `state : Ty` with zero hard-coded
-   dense feature dimensions (`pushBufferFn`, `rollingBufferSweepsFn`,
-   `rollingBufferStepFn`, `consolidateLogPopulationWithFn`). Any user or model
-   kernel `List obs → state → state` (dense PG-CAVI, sparse unit codes,
-   `K × K` table updates, or scalar `QuadSummary` replay) plugs into the exact
-   same combinators.
-4. **Stochastic `Prob` window rejuvenation and SMC lifting**:
-   `rollingBufferProbSweeps` (with `rollingBufferProbSweeps_invariant`),
-   `liftWindowRejuvenationCode` (with `liftWindowRejuvenation_invariant` and
-   `invariant_of_bind_invariant`), and `liftConsolidationRefresh` (with
-   `liftConsolidationRefresh_invariant`) lift arbitrary stochastic or
-   deterministic window rejuvenation kernels cleanly into `CollapsedIBIS` and
-   `Coherent` SMC.
--/
+With a zero-mean Gaussian prior of precision `λ > 0`, the posterior mean is `R
+/ (λ + Ω)` and the variance is `1 / (λ + Ω)`.
+`QuadSummary.accumulateList_eq_sequentialPg` relates accumulation to
+sequential scalar Pólya–Gamma updates. The module also proves the monoid and
+cancellation laws and supplies λCh programs for the scalar operations.
+
+For updates that revisit individual observations we can retain a window and
+apply a transition repeatedly to that window. `pushBufferFn`,
+`rollingBufferSweepsFn` and `rollingBufferStepFn` work with any observation
+and state types. The premises record the window length, number of sweeps,
+horizon, discount and bound on the age of the cavity. These determine when a
+result for the window also applies to the full history.
+
+`rollingBufferProbSweeps` takes a stochastic transition. The invariance
+results for `liftWindowRejuvenationCode` and `liftConsolidationRefresh` let us
+use such transitions in `CollapsedIBIS` and `Coherent` sequential Monte Carlo
+programs. -/
 
 set_option autoImplicit false
 
@@ -302,11 +289,9 @@ def iteratedWindowStep {obs state : Type} (step : List obs → state → state) 
   | 0, _, s => s
   | k + 1, window, s => iteratedWindowStep step k window (step window s)
 
-/-- Model-agnostic monotone replay theorem: for ANY observation type `obs`, ANY
-state type `state`, ANY invariant `Inv`, ANY real objective `objective`, and ANY
-window kernel `step` that preserves `Inv` and monotonically improves `objective`
-on `window`, iterating `step` `kSweeps` times preserves `Inv` and monotonically
-improves `objective`. -/
+/-- If a single step on a fixed window preserves `Inv` and never decreases the
+objective, then `kSweeps` repetitions preserve `Inv` and never decrease the
+objective. -/
 @[trust_claim] theorem iteratedWindowStep_monotone {obs state : Type}
     (Inv : List obs → state → Prop)
     (objective : List obs → state → Carrier)
@@ -323,11 +308,10 @@ improves `objective`. -/
       obtain ⟨hinvF, hmonoRest⟩ := iteratedWindowStep_monotone Inv objective step hstep window k _ hinv1
       exact ⟨hinvF, le_trans hmono1 hmonoRest⟩
 
-/-- Exact-regime rolling-buffer rejuvenation theorem (model-agnostic): when the
-typed premise `premise` satisfies `ExactRegime` (`L ≥ T`, `γ = 1`, zero cavity
-staleness), running `premise.sweepCount` sweeps of ANY monotone window kernel
-`step` over `episodes.take premise.bufferLength` leaves the full episode history
-intact and monotonically improves `objective episodes`. -/
+/-- Suppose the buffer covers the full history, the discount is one and the
+cavity has no staleness. Under `ExactRegime` the retained window equals
+`episodes`. Iterating a monotone step therefore preserves the invariant and
+does not decrease the objective for the entire history. -/
 @[trust_claim] theorem windowRejuvenation_monotone_of_exactRegime {obs state : Type}
     (Inv : List obs → state → Prop)
     (objective : List obs → state → Carrier)
@@ -352,11 +336,11 @@ intact and monotonically improves `objective episodes`. -/
   · dsimp only [final]
     rwa [hwin]
 
-/-- Windowed-surrogate monotonicity theorem for approximate streaming regimes
-(`L < T` or `γ < 1`): even when `premise.truncationGap > 0`, running
-`premise.sweepCount` sweeps of ANY monotone window kernel `step` on
-`episodes.take premise.bufferLength` preserves `Inv` and monotonically improves
-`objective` on the retained window. -/
+/-- When the window omits part of the history or we discount past
+contributions, we still have a guarantee for the retained window. Iterating a
+monotone step preserves `Inv` and never decreases the objective on
+`episodes.take premise.bufferLength`, even when `premise.truncationGap` is
+positive. -/
 @[trust_claim] theorem windowRejuvenation_monotone_on_window {obs state : Type}
     (Inv : List obs → state → Prop)
     (objective : List obs → state → Carrier)

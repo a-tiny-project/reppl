@@ -62,10 +62,13 @@ kernel is a faithful Markov coupling of a target-invariant Markov transition on
       (∀ parameter, Kernel.IsCoupling (marginal parameter) (marginal parameter) (coupled parameter)) ∧
       (∀ parameter, Kernel.IsFaithful (coupled parameter))
 
-/-- Surface request name for a faithful Markov coupling of a target-invariant
-transition kernel: delivers normalized `Prob` λCh code
-`(context, τ × τ) ⊢ Prob (τ × τ)` realizing a faithful coupling of an
-`InvariantSampler`-satisfying transition for `program` at every parameter. -/
+/-- `CoupledInvariant p` asks for a program that takes two current states and
+draws their successors together. At every parameter, each marginal follows the
+same Markov transition, which leaves the law of `p` invariant.
+
+The coupling must also be faithful. Starting from `(x, x)`, the pair has the
+same law as drawing once from the transition at `x` and using the result
+twice. -/
 @[api requests]
 def CoupledInvariant : Core.RequestMetadata.State.Algorithms.Command.RequestName := {}
 

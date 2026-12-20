@@ -38,7 +38,6 @@ open RePPL.Ch RePPL.Ch.Syntax.Binding RePPL.Ch.Syntax.Core RePPL.Ch.Syntax.Type 
 open Probability Probability.QuasiBorel
 open Probability.Measure (Set)
 
--- Let rewrite lemmas see the semantic list carrier locally.
 attribute [local implicit_reducible] Probability.QuasiBorel.Space.list
 
 /-! ### Scoring the assignment at the head -/

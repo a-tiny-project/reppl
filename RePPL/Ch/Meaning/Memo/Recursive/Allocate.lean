@@ -393,9 +393,9 @@ theorem allocation_embed (restSafe : Safe rest Measure.Set.univ) (restSafe' : Sa
   · simp only [Hom.comp_apply]
     exact congrArg (Space.Monad.Laws.embed grade _).toFun (restMeaning _ _ _)
 
-/-- ALLOCATE. A recursive table followed by a program that reads it through
-a fetch rewrites to the fetch, then the program's store-passing translation
-from the empty store. -/
+/-- To translate a recursive table followed by a program that reads it through
+a fetch, run the fetch and then the translation of the program with an
+initially empty store. -/
 theorem allocation_lawRefines (restSafe : Safe rest Measure.Set.univ) (restSafe' : Safe rest' Measure.Set.univ)
     (restMeaning : ∀ table fetch input, Safe.Meaning.meaning rest' restSafe' (table, fetch, input) =
       Safe.Meaning.meaning rest restSafe (table, input))
@@ -446,7 +446,7 @@ structure Supplies (code : Code (fetchBase base key result) .prob (.product resu
       (Safe.Meaning.meaning (Val.lam (.thunk code) : Val base (Outer key result))
         (Safe.lam (Safe.thunk safe)) input, input)
 
-/-- ALLOCATE with a supplied fetch: the rest beneath the fetch translates. -/
+/-- Given a fetch, translate the continuation in its scope. -/
 theorem allocateWith_lawRefines (restSafe : Safe rest Measure.Set.univ)
     (memSafe : Safe (Code.memRec keyed order rank body) Measure.Set.univ)
     {code : Code (fetchBase base key result) .prob (.product result (Store key result))}
@@ -484,8 +484,8 @@ theorem Supplies.ofSteps (steps : Steps keyed output order rank bodySafe step) (
     outerAdmits keyed output order rank rankSafe bodySafe steps pure⟩
 
 include rankSafe output bodySafe in
-/-- ALLOCATE, from syntax: the rest beneath the fetch and the body read through
-it translate, and the step is the swapped translation of the body. -/
+/-- Translate the continuation and the table body with access to the fetch.
+Exchanging the arguments of the translated body gives the step. -/
 theorem allocateRec_lawRefines (pure : Pure rank) (restSafe : Safe rest Measure.Set.univ)
     (memSafe : Safe (Code.memRec keyed order rank body) Measure.Set.univ)
     {translated : Code (Store key result :: bodyBase (fetchBase base key result) key result) .prob

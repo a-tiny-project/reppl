@@ -2,21 +2,18 @@ import RePPL.Api
 import Church.Sampler
 import RePPLRun
 
-/-! Run a `#run`'s candidate natively.
+/-! # Executing a sampler from a Lean file
 
-`#run` (`RePPLRun`) prepares a candidate, written bytes included, and
-reports its verdict once the checks resolve. Importing this module registers
-the church runtime as its executor: each run's written module is compiled by
-Choir and called from a fixed seed (`Church/Sampler.lean`), and the
-provisional report counts the calls. The verdict is unchanged by execution,
-because it compares the candidate's packed program with its source, never the
-calls' answers.
+Importing `Church.Run` registers the native executor for `#run`. When we run a
+sampler, Choir compiles the candidate and the executor calls it repeatedly
+from a fixed seed. The provisional report gives the number of calls. Lean
+checks the packed program against the source independently of the values
+sampled.
 
-A run with parameters passes their defaults, in the order the context packs
-them (`RePPL.Choir.Run.Schema.words`). A run of an open program without parameters
-passes zeros. A closed program takes no words.
-
-`church.run.calls` sets how many calls a run makes. -/
+For a parameterized run we pass the default values in the order
+`RePPL.Choir.Run.Schema.words` packs them. For an open program with no
+parameter declarations we fill the input words with zeros. A closed program
+takes no input. -/
 
 set_option autoImplicit false
 
@@ -35,17 +32,13 @@ namespace Church.Run
 
 open RePPL.Choir.Deliver RePPL.Choir.Dialect RePPL.Choir.Dialect.Limits RePPL.Choir.Dialect.Signature RePPL.Choir.Lower RePPL.Choir.Lower.Fragment RePPL.Choir.Lower.Fusion RePPL.Choir.Lower.Wellformed RePPL.Choir.Run RePPL.Choir.Run.Packed RePPL.Choir.Writer RePPL.Choir.Writer.KeySpan RePPL.Choir.Run RePPLRun RePPLRun.State RePPL.Choir.Run.Schema
 
-/-- Default Choir runtime `Executor` registered on importing `Church.Run`,
-compiling each `#run` candidate and executing `church.run.calls` calls
-(default `1000`) from a fixed seed to report compilation, latency, and
-throughput metrics.
+/-- Import `Church.Run` to execute a sampler with `#run name := sampler`. The
+executor compiles the candidate and calls it `church.run.calls` times (1,000
+by default, with at least one call). The packed parameter defaults must fill
+the argument exactly.
 
-**Obligations.** Importing `Church.Run` registers `runExecutor` automatically;
-parameterized runs must supply default values matching the program's packed
-argument lanes.
-
-**Surface spelling.** Activated automatically by `import Church.Run` whenever a
-file elaborates `#run name := sampler`. -/
+When timing is enabled we report the compilation time, latency to the first
+call and throughput over the remaining calls. -/
 def runExecutor : Executor where
   execute candidate clock := do
     let label := candidate.source.label

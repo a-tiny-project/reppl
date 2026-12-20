@@ -21,17 +21,10 @@ universe u
 
 namespace RePPL.Graphics
 
-/-- Visual display tree rendered by `#show` under a notebook cell or in a
-terminal: an SVG figure family (`.figure`), a column-aligned summary table
-(`.table`), a labeled key-value record (`.record`), plain or monospaced text
-(`.text`), or a collapsible section (`.fold`).
-
-**Obligations.** Every row in `.table columns rows` must have `columns.size`
-cells, and every `.figure family` must satisfy the figure grammar's frame-count
-and finite-value checks when encoded.
-
-**Surface spelling.** Constructed directly with `.figure`, `.table`, `.record`,
-`.text`, or `.fold`, or produced automatically by `View.view` inside `#show`. -/
+/-- What `#show` displays. We can combine figures, tables and text into a
+labeled record and put any part of the result in a collapsible section. Tables
+require one cell per column in every row. We check a figure's coordinates and
+frame count when we encode it. -/
 @[api execution]
 inductive Viewing where
   | figure (family : Grammar.Family)
@@ -42,16 +35,13 @@ inductive Viewing where
 
 instance : Inhabited Viewing := ⟨.text ""⟩
 
-/-- Display interface letting any custom summary or simulation result type
-format itself into a `Viewing` tree for `#show`. Built-in instances handle
-`Viewing`, `Grammar.Family`, `Grammar.Figure`, `Grammar.Plot`, `String`, and a
-low-priority fallback via `Repr`.
+/-- How to display a value of type `α` with `#show`. For example, a `View`
+instance for a collection of particles might show a histogram of their
+positions and a table of their weights.
 
-**Obligations.** Supply a total `view : α → Viewing` function whose output
-satisfies `Viewing`'s structural invariants when rendered.
-
-**Surface spelling.** `instance : View MyType := ⟨fun x => .record #[...]⟩`,
-after which `#show x` renders the custom view automatically. -/
+Plots, figures, families, strings and `Viewing` have instances. For other
+types with a `Repr` instance we can fall back on their printed representation.
+-/
 @[api execution]
 class View (α : Type u) where
   view : α → Viewing

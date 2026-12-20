@@ -44,7 +44,8 @@ noncomputable def reversibleAt {X : Core.Law.QSpace} (encode : Hom X (environmen
       (Hom.comp (Laws.embed .prob (space result)) (meaning code safe) point).val :=
   SFinite.ofProbability_probability _
 
-/-- DETAILED BALANCE. A reversible kernel is invariant, with the same code. -/
+/-- Detailed balance implies invariance. The proof of reversibility lets us
+use the same program for an invariant transition. -/
 @[macro_inline, trust_claim] def toInvariant {X : Core.Law.QSpace}
     {encode : Hom X (environment context)} {grade : Grade} {program : Code context grade current}
     (answer : Core.Law.LawAnswer

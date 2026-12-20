@@ -532,9 +532,10 @@ phrase names `again` exactly when the phrase does. -/
 
 mutual
 
-/-- SUBSTITUTION. A phrase safe on a region, under images safe on a target
-region that they send into it, is safe on the target region, and means there
-what it meant at the substituted environment. -/
+/-- Suppose the substitution's images are safe on the target region and take
+it into a region where the phrase is safe. Then the substituted phrase is safe
+on the target region and has the original meaning at the substituted
+environment. -/
 @[trust_claim] theorem denoteOn_subst (kit : SafeKit) :
     {source : Syntax.Core.Ctx} →
       {judgment : Syntax.Core.Judgment} →
@@ -1419,9 +1420,9 @@ what it meant at the substituted environment. -/
                 (normalizeTotal_apply _ safe safe.normalizeTotal_body _).symm)⟩
 termination_by structural _ _ phrase => phrase
 
-/-- SUBSTITUTION for a `fix` body's reading: the substituted body reads, on the
-pulled-back invariant, what the body reads at the point under each target
-point. -/
+/-- For a `fix` body, pull the invariant back along the substitution. The new
+reading at each target point agrees with the body's reading at the
+corresponding source point. -/
 @[trust_claim] theorem fixRead_subst (kit : SafeKit) :
     {state result : Syntax.Type.Ty} →
       {context target current targetCurrent : Syntax.Core.Ctx} →
@@ -1775,8 +1776,8 @@ region. -/
     exact (varOn_apply _ weakened point).trans
       (varOn_apply boundVar safe ⟨point.val.2, projects _ point.property⟩).symm
 
-/-- WEAKENING. A phrase safe on a region stays safe beneath a new binder on
-any region that projects into it, with the same meaning. -/
+/-- Weakening preserves safety and meaning on any region that projects into
+the original region when we drop the new binder. -/
 @[trust_claim] theorem weaken_safe {context : Syntax.Core.Ctx} {judgment : Syntax.Core.Judgment}
     {bound : Syntax.Type.Ty} (phrase : Syntax.Core.Phrase context judgment)
     {region : Region context} {extended : Region (bound :: context)}
@@ -1818,9 +1819,9 @@ binder wherever the value was, by `weaken_safe`. -/
       Safe (substitution boundVar) region) : SafeKit.substitution.Images substitution region :=
   ⟨fun _ => trivial, safe⟩
 
-/-- SUBSTITUTION. Values safe on a target region, whose meanings send it into
-a region where a phrase is safe, keep the phrase safe there, with the meaning
-it had at the substituted environment. -/
+/-- Substitution preserves safety wherever the substituted values are safe and
+send the environment into the original region of safety. Evaluate the original
+phrase in that environment to obtain the new meaning. -/
 @[trust_claim] theorem subst_safe {source target : Syntax.Core.Ctx}
     {judgment : Syntax.Core.Judgment} (phrase : Syntax.Core.Phrase source judgment)
     (substitution : Syntax.Binding.Substitution source target) {region : Region source}
@@ -1832,8 +1833,8 @@ it had at the substituted environment. -/
           meaningOn phrase region safe ⟨images.map point, maps point⟩ :=
   denoteOn_subst SafeKit.substitution phrase substitution region targetRegion images maps safe
 
-/-- BETA. An abstraction applied to a value, safe on a region, is safe there as
-its body instantiated at the value, with the same meaning. -/
+/-- For a safe application of an abstraction to a value, substituting the
+value into the body preserves safety and meaning on the same region. -/
 @[trust_claim] theorem beta_safe {context : Syntax.Core.Ctx} {argument result : Syntax.Type.Ty}
     (body : Syntax.Core.Phrase (argument :: context) (.val result))
     (value : Syntax.Core.Phrase context (.val argument)) {region : Region context}
@@ -1870,8 +1871,8 @@ its body instantiated at the value, with the same meaning. -/
               (lamOn_apply _ safe.app_function safe.app_function.lam_body point _)).symm.trans
             (congrArg (fun meaning => Hom.toFun meaning point) (meaningOn_eq_get _ _ safe)))))⟩
 
-/-- FORCE OF A THUNK. Forcing a thunk is safe on a region exactly where its
-body is, with the body's meaning. -/
+/-- Forcing a thunk is safe exactly where its body is safe and has the same
+meaning there. -/
 @[trust_claim] theorem force_thunk_safe {context : Syntax.Core.Ctx} {grade : Syntax.Type.Grade}
     {result : Syntax.Type.Ty} (body : Syntax.Core.Phrase context (.code grade result))
     (region : Region context) :
@@ -1884,9 +1885,9 @@ body is, with the body's meaning. -/
       Hom.ext fun point =>
         (forceOn_apply _ _ (Safe.thunk safe) point).trans (thunkOn_apply _ _ safe point)⟩
 
-/-- RENAMING, reflected. A phrase renamed by a variable map and safe on a
-region is safe, with the same meaning, on any region that a substitution
-undoing the map sends into it. -/
+/-- Given a substitution that undoes a renaming, recover the original phrase's
+safety and meaning on any region that the substitution maps into the renamed
+phrase's region of safety. -/
 @[trust_claim] theorem rename_safe_reflect {source target : Syntax.Core.Ctx}
     {judgment : Syntax.Core.Judgment} (phrase : Syntax.Core.Phrase source judgment)
     (contextMap : Syntax.Binding.Renaming source target)
@@ -1915,9 +1916,9 @@ undoing the map sends into it. -/
   subst restored
   exact substituted
 
-/-- WEAKEN, reflected. A phrase weakened beneath a new binder and safe on a
-region is safe, with the same meaning, wherever a safe value extends each
-environment into that region. -/
+/-- Suppose a weakened phrase is safe on a region. If a safe value extends
+each environment into that region, the original phrase is safe there with the
+same meaning. -/
 @[trust_claim] theorem weaken_safe_reflect {context : Syntax.Core.Ctx}
     {judgment : Syntax.Core.Judgment} {bound : Syntax.Type.Ty}
     (phrase : Syntax.Core.Phrase context judgment) {region : Region context}

@@ -155,7 +155,6 @@ private theorem coefficient_eval (counts : Fin (count + 1) → Nat) (trials : Na
   have nonnegative := Probability.Analysis.Count.Multinomial.term_nonnegative trials
     probabilityNonnegative (Law.untransport count counts)
   rw [Probability.Analysis.Count.Multinomial.mass, NNReal.toReal_ofReal nonnegative] at support ⊢
-  -- On the support the counts total the draws, and the term is a coefficient times powers.
   have reaches : total (count + 1) (Law.untransport count counts) = trials := by
     refine Classical.byContradiction fun different => ?_
     rw [Probability.Analysis.Count.Multinomial.term, ite_eq_right different] at support
@@ -169,7 +168,6 @@ private theorem coefficient_eval (counts : Fin (count + 1) → Nat) (trials : Na
     (Probability.Analysis.Count.Multinomial.product_nonnegative fun lane =>
       power_nonnegative (probabilityNonnegative lane) _)
     support
-  -- A lane with a positive count has a positive share.
   have shares : ∀ lane,
       0 < Law.untransport count counts lane →
         lt zero (Law.probabilities count weights lane) := fun lane some =>
@@ -197,7 +195,6 @@ private theorem coefficient_eval (counts : Fin (count + 1) → Nat) (trials : Na
       exact one_positive
   rw [log_mul _ _ (Binomial.Mass.positive_of_mul_left coefficientNonnegative support) powers,
     Probability.Analysis.Count.Multinomial.log_product (count + 1) factors]
-  -- The code, read at this environment.
   have coefficientRead : ∀ codePure,
       ((coefficientLog count).eval base codePure (counts, weights, trials, ())).val =
         logIntegral (selection.ofRat
@@ -224,7 +221,6 @@ private theorem coefficient_eval (counts : Fin (count + 1) → Nat) (trials : Na
     intro _
     simp only [weightSum, phrase_eval, Var.get]
     exact reduce_sum count _
-  -- The guards, as the code's evaluator states them.
   have positiveRead : ∀ {value : Carrier} (positive : lt zero value),
       base.classify .positive value = .inr ⟨value, positive⟩ := fun positive =>
         classify_of_holds positive
@@ -238,7 +234,7 @@ private theorem coefficient_eval (counts : Fin (count + 1) → Nat) (trials : Na
   show add _ _ = add _ _
   congr 1
   by_cases positive : lt zero (weightTotal (count + 1) (Law.readWeights count weights))
-  · -- Positive total: each share is the lane's weight over the total.
+  ·
                                                                       rw [positiveRead positive]
                                                                       have own : Law.laneWeights
                                                                             count weights =
@@ -337,7 +333,7 @@ private theorem coefficient_eval (counts : Fin (count + 1) → Nat) (trials : Na
                                                                         rw [none, power_zero,
                                                                           log_one, ofRat_zero,
                                                                           mul_zero]
-  · -- Zero total: every share is one over the number of lanes.
+  ·
                                                                rw [zeroRead positive]
                                                                have vanishes : weightTotal
                                                                      (count + 1)

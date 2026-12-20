@@ -83,8 +83,9 @@ assignment's environment. -/
 
 end AssignmentReads
 
-/-- CALL. A callee read on a region reads, called, on any region whose
-arguments' environment lands in the first, at that environment. -/
+/-- Interpret a call by evaluating the callee's reading in the environment
+supplied by the arguments. These environments must lie in the region where the
+reading holds. -/
 @[trust_claim] theorem Reads.call {callee : Syntax.Core.Phrase source judgment}
     {calleeRegion : Region source}
     {reading : Hom calleeRegion.space (Space.Values.judgmentSpace judgment)}

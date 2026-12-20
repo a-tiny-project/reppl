@@ -84,14 +84,14 @@ namespace Reads
 
 variable {context : Syntax.Core.Ctx} {region : Region context}
 
-/-- EMPTY LIST. The empty list reads as the empty list. -/
+/-- The empty list denotes the empty list in every environment. -/
 @[trust_claim] theorem listNil {element : Syntax.Type.Ty} (region : Region context) :
     Reads (Syntax.Core.Phrase.listNil (context := context) (element := element)) region
       (Hom.constant region.space (Space.Types.space (.list element))
         (FirstOrder.List.encode [])) :=
   ⟨Safe.listNil, fun point => Safe.List.listNilOn_apply Safe.listNil point⟩
 
-/-- LIST CELL. A cell reads as the cell of its head's and tail's readings. -/
+/-- Construct a list cell from the readings of its head and tail. -/
 @[trust_claim] theorem listCons {element : Syntax.Type.Ty}
     {head : Syntax.Core.Val context element} {tail : Syntax.Core.Val context (.list element)}
     {headReading : Hom region.space (Space.Types.space element)}
@@ -104,8 +104,8 @@ variable {context : Syntax.Core.Ctx} {region : Region context}
       headReads.apply, tailReads.apply]
     exact (Safe.List.consValue_apply element _ _).symm⟩
 
-/-- LIST FOLD. A fold reads as the fold of its step's, initial value's and
-list's readings. -/
+/-- Fold the interpretation of the step over the interpreted list, starting
+with the value of the initial expression. -/
 @[trust_claim] theorem listFold {element result : Syntax.Type.Ty}
     {step : Syntax.Core.Val context (.arrow element (.arrow result result))}
     {initial : Syntax.Core.Val context result} {values : Syntax.Core.Val context (.list element)}

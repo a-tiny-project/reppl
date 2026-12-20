@@ -66,18 +66,13 @@ def shapeAfter (shape : Val c (.real .positive)) (total : Val c .nat) : Val c (.
 /-- `b + 1`, a positive rate moved by one observation. -/
 def rateAfter (rate : Val c (.real .positive)) : Val c (.real .positive) := ch% rate + (1 : ℝ>0)
 
-/-- Exact log predictive probability of observing a single Poisson count `k`
-after analytically integrating out an unknown Gamma-distributed event rate with
-parameters `(shape, rate)` (the closed-form negative-binomial log mass).
+/-- Suppose we draw an event rate from a gamma distribution and observe a
+Poisson count `k` at that rate. Integrating out the rate gives a negative
+binomial distribution. `logPredictiveOf k shape rate` constructs a λCh
+expression for its log mass at `k`.
 
-Constructed as a `λCh` value expression in context `c` over `k : Val c .nat`
-and `shape rate : Val c (.real .positive)`.
-
-**Obligations.** Positive `shape` and `rate` ensure all `log` and `lgamma`
-arguments are strictly positive statically.
-
-**Surface spelling.** Embedded in `ch%` constructions as
-`logPredictiveOf k shape rate`. Inside `ch def`, prefer `logPredictiveAt`. -/
+Positive `shape` and `rate` ensure that every argument to `log` and `lgamma`
+is positive. In a `ch def` body use `logPredictiveAt`. -/
 @[api distributions]
 def logPredictiveOf (k : Val c .nat) (shape rate : Val c (.real .positive)) : Val c (.real .all) :=
   ch% ((toReal shape * log rate + (lgamma (shapeAfter shape k) - lgamma shape)) -
@@ -91,19 +86,13 @@ def totalOf (counts : Val c (.list .nat)) : Val c .nat :=
 def logFactorialsOf (counts : Val c (.list .nat)) : Val c (.real .all) :=
   ch% foldr (fun current total => lgamma (shiftedNat current) + total) (0 : ℝ) counts
 
-/-- Exact log marginal likelihood (log model evidence) of a list of observed
-Poisson counts after analytically integrating out their shared Gamma-distributed
-rate `(shape, rate)`, enabling exact conjugate model comparison without sampling
-the latent rate.
+/-- Construct the log marginal likelihood of a list of Poisson counts that
+share one gamma-distributed rate. We integrate out the shared rate once for
+the whole list. The expression is defined for positive `shape` and `rate`,
+including when the list is empty.
 
-Constructed as a `λCh` value expression in context `c` over
-`counts : Val c (.list .nat)` and `shape rate : Val c (.real .positive)`.
-
-**Obligations.** Positive `shape` and `rate` suffice for well-definedness on
-any count list, including the empty list.
-
-**Surface spelling.** Embedded in `ch%` constructions as
-`logEvidenceOf counts shape rate`. Inside `ch def`, prefer `logEvidenceAt`. -/
+Use `logEvidenceOf counts shape rate` to build a λCh expression and
+`logEvidenceAt` in a `ch def` body. -/
 @[api distributions]
 def logEvidenceOf (counts : Val c (.list .nat)) (shape rate : Val c (.real .positive)) :
     Val c (.real .all) :=
@@ -112,32 +101,16 @@ def logEvidenceOf (counts : Val c (.list .nat)) (shape rate : Val c (.real .posi
       logFactorialsOf counts) -
     toReal (shapeAfter shape (totalOf counts)) * log (shapeAfter rate observations)
 
-/-- Evaluates the exact Gamma-Poisson log predictive probability of a single
-count `count` given prior `(shape, rate)` inside a generative program, with the
-unknown rate analytically marginalized out.
-
-Open `λCh` value packaging `logPredictiveOf` over parameters
-`(count : ℕ) (shape rate : ℝ>0)` for direct application inside `ch def`.
-
-**Obligations.** Positive `shape` and `rate` guarantee valid evaluation for
-every natural `count`.
-
-**Surface spelling.** `logPredictiveAt k shape rate` inside a `ch def` body. -/
+/-- In a `ch def` body, `logPredictiveAt k shape rate` gives the log
+probability of a single Poisson count after integrating out a
+gamma-distributed rate. Both gamma parameters must be positive. -/
 @[api distributions]
 def logPredictiveAt : Val [.real .positive, .real .positive, .nat] (.real .all) :=
   ch% count, shape, rate ⊢ logPredictiveOf count shape rate
 
-/-- Evaluates the exact Gamma-Poisson log marginal likelihood (log evidence) of
-a full sequence of counts `counts` given prior `(shape, rate)` inside a
-generative program, with the unknown rate analytically marginalized out.
-
-Open `λCh` value packaging `logEvidenceOf` over parameters
-`(counts : List ℕ) (shape rate : ℝ>0)` for direct application inside `ch def`.
-
-**Obligations.** Positive `shape` and `rate` guarantee valid evaluation for any
-`List ℕ` of observations.
-
-**Surface spelling.** `logEvidenceAt counts shape rate` inside a `ch def` body. -/
+/-- In a `ch def` body, `logEvidenceAt counts shape rate` gives the log
+probability of the sequence `counts` after integrating out the shared rate.
+The gamma prior has positive shape and rate parameters. -/
 @[api distributions]
 def logEvidenceAt : Val [.real .positive, .real .positive, .list .nat] (.real .all) :=
   ch% counts, shape, rate ⊢ logEvidenceOf counts shape rate

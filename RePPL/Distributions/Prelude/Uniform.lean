@@ -15,18 +15,10 @@ namespace RePPL.Distributions.Prelude.Uniform
 
 open RePPL.Ch
 
-/-- Draws a continuous real value equally likely anywhere across the interval
-between `a` and `b`, representing flat prior uncertainty over a bounded range.
-
-Formed as the affine transform `a + (b - a) * toReal u` (`Prob ℝ`) of the
-primitive unit-interval draw `u ← uniform`.
-
-**Obligations.** Defined for all real endpoints `a, b : ℝ` with total mass `1`,
-collapsing to a point mass at `a` when `a = b`.
-
-**Surface spelling.** `let x ← uniform 0 10` inside a `ch def` `do`-block
-(available under `open RePPL`). The zero-argument `uniform` draws on the unit
-interval `𝕀`. -/
+/-- `let x ← uniform 0 10` draws a real uniformly between zero and ten. In
+general, `uniform a b` takes a unit-interval draw `u` and returns `a + (b - a)
+* toReal u`. The endpoints can occur in either order. Equal endpoints give a
+point mass at `a`. -/
 @[api distributions]
 ch def uniform (a : ℝ) (b : ℝ) ⊢ Prob ℝ := do
   let u ← uniform

@@ -21,34 +21,28 @@ meta import RePPL.Meta.CoreSpecialization
 
 @[expose] public section
 
-/-! # Compositional `retained + residual` bounded pruning rules (all 3 modes)
+/-! # Accounting for pruned paths in a circuit
 
-When a circuit evaluator retains only a finite subset of latent paths `S` (such
-as top-`R` latent states), silently zeroing the pruned complement `Sᶜ` drops
-valid observations supported on pruned paths (`t05_silent_pruning_unsound_envelope_sound`).
+Suppose we keep only the `R` most likely latent states. An observation may
+have positive likelihood only in the states we discarded. Assigning zero mass
+to these paths would then assign zero mass to the observation.
 
-This module decomposes any source program's unnormalized s-finite law into
-`retained + residual` (`lawAdd`, `LawSplit`, and the canonical latent-path split
-`latentSplit` for `Code.bind prior body` under a retention predicate `keep`)
-and provides compositional `Answer` rules for all three residual modes:
+`LawSplit` expresses the original measure as a sum of two measures, one for
+the paths we keep and one for the remaining paths. For `Code.bind prior body`,
+`latentSplit` makes this decomposition from a predicate on the latent choice.
+We can use the same decomposition in three ways.
 
-- **Mode (a) — Exact backoff mass** (`prunedExactSumIntegral`,
-  `prunedBackoffIntegral`, `prunedBackoffMass`, `prunedBackoffProbMass`,
-  `prunedBackoffObservableIntegral`, `prunedBackoffWeighted`): recovers exact
-  `Mass`, `Integral`, and `WeightedSampler` answers when the residual law is
-  realized by an exact complement/backoff law or exact residual circuit.
-- **Mode (b) — Deterministic bound** (`IntegralEnvelopeAnswer`,
-  `MassEnvelopeAnswer`, `envelopeOfExact`, `prunedMassEnvelope`,
-  `prunedIntegralEnvelope`, `prunedIntegralEnvelopeOfUpper`, `envelopeAdd`,
-  `envelopeScore`, `envelopeBindResidualBound`): delivers sound lower and upper
-  scalars `(lo, hi)` with `lo ≤ ∫ f dμ ≤ hi` and zero silent zeroing
-  (`IntegralEnvelopeAnswer.no_silent_zeroing`).
-- **Mode (c) — Properly-weighted hybrid estimator** (`prunedHybridWeighted`,
-  `prunedEncodedHybridWeighted`, `prunedHybridMassEstimate`,
-  `prunedHybridMassEstimateOfWeighted`, `prunedHybridObservableEstimate`):
-  combines exact retained sum-product circuits over `S` with a properly-weighted
-  or unbiased residual draw on `Sᶜ`, satisfying `WeightedSampleLaw` and
-  `UnbiasedEstimate`. -/
+- Compute the residual measure exactly. `prunedBackoffMass`,
+  `prunedBackoffIntegral` and `prunedBackoffWeighted` combine the two parts to
+  answer requests for the original measure.
+- Bound the residual contribution. `prunedMassEnvelope` and
+  `prunedIntegralEnvelope` give lower and upper bounds. In particular,
+  `IntegralEnvelopeAnswer.no_silent_zeroing` rules out an upper bound of zero
+  for a positive integral.
+- Estimate the residual contribution by sampling. `prunedHybridWeighted`
+  constructs a properly weighted sampler. `prunedHybridMassEstimate` and
+  `hybridObservableEstimateCode` combine the exact contribution from the
+  retained paths with an unbiased estimate for the remaining paths. -/
 
 set_option autoImplicit false
 
@@ -556,9 +550,9 @@ section ModeA_ExactBackoff
 variable {context : Ctx} {X : QSpace} {encode : Hom X (environment context)}
   {sourceGrade retainedGrade residualGrade : Grade} {result : Ty}
 
-/-- Mode (a) exact additive integral rule: when both the retained circuit and
-residual component admit exact integral answers, their sum answers the full
-source program's unnormalized integral. -/
+/-- If we can integrate exactly over both the retained paths and the remaining
+paths, adding the two integrals gives the integral over the original program.
+-/
 @[macro_inline, trust_claim] def prunedExactSumIntegral
     {source : Code context sourceGrade result}
     {retained : Code context retainedGrade result}
@@ -584,10 +578,10 @@ source program's unnormalized integral. -/
       rfl)
     ⟨exhibit, fun _ => rfl⟩
 
-/-- Mode (a) exact backoff integral rule: when the residual law equals a known
-nonnegative backoff mass `backoffMass` scaling a backoff program `backoff`
-(e.g., complement mass routed to a uniform tail), the exact integral is
-`I_retained + backoffMass * I_backoff`. -/
+/-- Suppose the residual measure equals the measure of `backoff` times a known
+nonnegative scalar `backoffMass`. For example, we may know the mass of a
+uniform tail. The integral over the full program is `I_retained + backoffMass
+* I_backoff`. -/
 @[macro_inline, trust_claim] def prunedBackoffIntegral
     {backoffGrade : Grade}
     {source : Code context sourceGrade result}
@@ -626,7 +620,8 @@ nonnegative backoff mass `backoffMass` scaling a backoff program `backoff`
       rfl)
     ⟨exhibit, fun _ => rfl⟩
 
-/-- Mode (a) encoded `MassAnswer` rule for exact backoff mass. -/
+/-- Compute the total mass of an encoded program from the retained mass and
+the mass of the scaled backoff measure. -/
 @[macro_inline, trust_claim] def prunedBackoffMass {α : Type} {sourceSpace : Measure.Space α}
     {env : FirstOrderContext context} {encoding : Exact.Encoded.Encoding sourceSpace env}
     {backoffGrade : Grade}
@@ -649,9 +644,8 @@ nonnegative backoff mass `backoffMass` scaling a backoff program `backoff`
     Exact.Encoded.MassAnswer sourceSpace env source encoding :=
   prunedBackoffIntegral split retainedMass backoffMass backoffAnswer backoffSafe residualEqBackoff
 
-/-- Mode (a) encoded `MassAnswer` rule specialized to a probability backoff
-tail (total mass `1`), delivering `Z_retained + backoffMass` directly without
-an extra multiplication. -/
+/-- When the backoff distribution has mass one, the total mass is `Z_retained
++ backoffMass`. -/
 @[macro_inline, trust_claim] def prunedBackoffProbMass {α : Type} {sourceSpace : Measure.Space α}
     {env : FirstOrderContext context} {encoding : Exact.Encoded.Encoding sourceSpace env}
     {source : Code context sourceGrade result}
@@ -693,7 +687,8 @@ an extra multiplication. -/
       rfl)
     ⟨exhibit, fun _ => rfl⟩
 
-/-- Mode (a) encoded `ObservableIntegralAnswer` rule for exact backoff mass. -/
+/-- Compute the integral of an observable by adding its integral over the
+retained paths to its integral against the scaled backoff measure. -/
 @[macro_inline, trust_claim] def prunedBackoffObservableIntegral {α : Type}
     {sourceSpace : Measure.Space α} {env : FirstOrderContext context}
     {encoding : Exact.Encoded.Encoding sourceSpace env} {backoffGrade : Grade}
@@ -762,26 +757,28 @@ integral `∫ f d⟦source⟧(encode x)` at every encoded parameter `x`. -/
         ENNReal.le (bounds x).1 (lintegral (target (encode x)).val integrand) ∧
           ENNReal.le (lintegral (target (encode x)).val integrand) (bounds x).2
 
-/-- A completed Mode (b) deterministic integral-envelope answer for `source`. -/
+/-- An answer giving lower and upper bounds on an integral against the measure
+of `source`. -/
 noncomputable abbrev IntegralEnvelopeAnswer {X : QSpace} {context : Ctx}
     (encode : Hom X (environment context)) {grade : Grade} {result : Ty}
     (source : Code context grade result) (integrand : (space result).Carrier → ENNReal) :=
   LawAnswer (integralEnvelopeRequest encode integrand) source
 
-/-- A completed Mode (b) deterministic mass-envelope answer for `source`. -/
+/-- An answer bounding the total mass of `source`. -/
 noncomputable abbrev MassEnvelopeAnswer {X : QSpace} {context : Ctx}
     (encode : Hom X (environment context)) {grade : Grade} {result : Ty}
     (source : Code context grade result) :=
   IntegralEnvelopeAnswer encode source (fun _ => ENNReal.one)
 
-/-- Encoded first-order Mode (b) mass-envelope answer. -/
+/-- Bounds on the total mass of a program with encoded parameters. -/
 noncomputable abbrev EncodedMassEnvelopeAnswer {α : Type} {sourceSpace : Measure.Space α}
     {context : Ctx} {env : FirstOrderContext context} {grade : Grade} {result : Ty}
     (source : Code context grade result)
     (encoding : Exact.Encoded.Encoding sourceSpace env := by infer_encoding) :=
   MassEnvelopeAnswer (Exact.Encoded.lawEncoding encoding.measurable) source
 
-/-- Encoded first-order Mode (b) observable-integral-envelope answer. -/
+/-- Bounds on the integral of an observable for a program with encoded
+parameters. -/
 noncomputable abbrev EncodedObservableEnvelopeAnswer {α : Type} {sourceSpace : Measure.Space α}
     {context : Ctx} {env : FirstOrderContext context} {grade : Grade} {result : Ty}
     (source : Code context grade result)
@@ -791,9 +788,8 @@ noncomputable abbrev EncodedObservableEnvelopeAnswer {α : Type} {sourceSpace : 
   IntegralEnvelopeAnswer (Exact.Encoded.lawEncoding encoding.measurable) source
     (Exact.Encoded.Observable.lawIntegrand observable obsPure)
 
-/-- Soundness of a completed Mode (b) envelope answer: at every encoded
-parameter `x`, the delivered lower and upper scalars bracket the exact
-unnormalized integral `∫ f d⟦source⟧(encode x)`. -/
+/-- At each parameter `x`, the lower and upper bounds returned by the program
+enclose the integral of the observable against the measure at `encode x`. -/
 @[trust_claim] theorem IntegralEnvelopeAnswer.sound {X : QSpace} {context : Ctx}
     {encode : Hom X (environment context)} {grade : Grade} {result : Ty}
     {source : Code context grade result} {integrand : (space result).Carrier → ENNReal}
@@ -823,8 +819,7 @@ unnormalized integral `∫ f d⟦source⟧(encode x)`. -/
   let ⟨lo, hi⟩ := answer.sound safe x
   ENNReal.le_trans lo hi
 
-/-- Zero silent zeroing: whenever the true unnormalized integral is nonzero,
-the certified upper bound is strictly nonzero. -/
+/-- If the integral is positive, the upper bound must also be positive. -/
 @[trust_claim] theorem IntegralEnvelopeAnswer.no_silent_zeroing {X : QSpace} {context : Ctx}
     {encode : Hom X (environment context)} {grade : Grade} {result : Ty}
     {source : Code context grade result} {integrand : (space result).Carrier → ENNReal}
@@ -876,7 +871,7 @@ private theorem ennreal_le_add_right (a b : ENNReal) : ENNReal.le a (ENNReal.add
   have h := ENNReal.add_le_add_left (ENNReal.zero_le b) a
   rwa [ENNReal.add_zero] at h
 
-/-- Any exact `IntegralAnswer` yields a zero-gap Mode (b) envelope `(I, I)`. -/
+/-- An exact integral `I` supplies both bounds of the interval `[I, I]`. -/
 @[macro_inline, trust_claim] def envelopeOfExact {X : QSpace} {context : Ctx}
     {encode : Hom X (environment context)} {grade : Grade} {result : Ty}
     {source : Code context grade result} {integrand : (space result).Carrier → ENNReal}
@@ -900,7 +895,8 @@ private theorem ennreal_le_add_right (a b : ENNReal) : ENNReal.le a (ENNReal.add
       rw [hEq]
       exact ⟨ENNReal.le_refl _, ENNReal.le_refl _⟩ }
 
-/-- Transport a Mode (b) envelope across an exact `CircuitPreservesAnswer`. -/
+/-- Transfer the bounds on an integral across a transformation certified by
+`CircuitPreservesAnswer`. -/
 @[macro_inline, trust_claim] def envelopeOfPreserves {X : QSpace} {context : Ctx}
     {encode : Hom X (environment context)} {sourceGrade compiledGrade : Grade} {result : Ty}
     {source : Code context sourceGrade result} {integrand : (space result).Carrier → ENNReal}
@@ -932,7 +928,8 @@ private theorem ennreal_le_add_right (a b : ENNReal) : ENNReal.le a (ENNReal.add
     rw [← hSame]
     exact hSat
 
-/-- Mode (b) compositional envelope addition across a `LawSplit`. -/
+/-- Add the two lower bounds and the two upper bounds for the measures in a
+`LawSplit`. -/
 @[macro_inline, trust_claim] def envelopeAdd {X : QSpace} {context : Ctx}
     {encode : Hom X (environment context)}
     {sourceGrade retainedGrade residualGrade : Grade} {result : Ty}
@@ -958,9 +955,9 @@ private theorem ennreal_le_add_right (a b : ENNReal) : ENNReal.le a (ENNReal.add
       rw [split.lintegral_eq x integrand, scalarAdd_eval']
       exact ENNReal.add_le_add hiRet hiRes)
 
-/-- Mode (b) deterministic mass-envelope rule: combines exact retained mass
-`Z_S` with a certified upper bound `residualUpper` on the residual mass,
-delivering `[Z_S, Z_S + residualUpper]` without silent zeroing. -/
+/-- The retained mass `Z_S` is a lower bound on the total. Adding
+`residualUpper`, an upper bound on the remaining mass, gives an upper bound on
+the total. -/
 @[macro_inline, trust_claim] def prunedMassEnvelope {X : QSpace} {context : Ctx}
     {encode : Hom X (environment context)}
     {sourceGrade retainedGrade residualGrade : Grade} {result : Ty}
@@ -995,8 +992,8 @@ delivering `[Z_S, Z_S + residualUpper]` without silent zeroing. -/
       rw [scalarAdd_eval']
       exact ENNReal.add_le_add_left (residualBound x) _)
 
-/-- Mode (b) deterministic integral-envelope rule from a direct upper bound on
-the residual integral: delivers `[I_S, I_S + residualIntegralUpper]`. -/
+/-- Given an upper bound on the residual integral, bound the full integral by
+`[I_S, I_S + residualIntegralUpper]`. -/
 @[macro_inline, trust_claim] def prunedIntegralEnvelopeOfUpper {X : QSpace} {context : Ctx}
     {encode : Hom X (environment context)}
     {sourceGrade retainedGrade residualGrade : Grade} {result : Ty}
@@ -1031,9 +1028,9 @@ the residual integral: delivers `[I_S, I_S + residualIntegralUpper]`. -/
       rw [scalarAdd_eval']
       exact ENNReal.add_le_add_left (residualBound x) _)
 
-/-- Mode (b) deterministic integral-envelope rule from a residual mass bound
-`residualMassUpper` and a uniform observable upper bound `integrandUpper`:
-delivers `[I_S, I_S + residualMassUpper * integrandUpper]`. -/
+/-- We can bound the residual integral by multiplying an upper bound on the
+remaining mass by a uniform upper bound on the observable. Adding this product
+to the retained integral gives the upper endpoint of the interval. -/
 @[macro_inline, trust_claim] def prunedIntegralEnvelope {X : QSpace} {context : Ctx}
     {encode : Hom X (environment context)}
     {sourceGrade retainedGrade residualGrade : Grade} {result : Ty}
@@ -1062,8 +1059,8 @@ delivers `[I_S, I_S + residualMassUpper * integrandUpper]`. -/
       rw [scalarMul_eval]
       exact ENNReal.mul_le_mul_right (residualMassBound x) _
 
-/-- Mode (b) score propagation: multiplying by `Code.score weight` scales both
-bounds of an envelope by `weight`. -/
+/-- Scoring by `weight` multiplies both endpoints of the interval by `weight`.
+-/
 @[macro_inline, trust_claim] def envelopeScore {X : QSpace} {context : Ctx}
     {encode : Hom X (environment context)} {grade : Grade} {result : Ty}
     (weight : Scalar context) {body : Code (.unit :: context) grade result}
@@ -1138,11 +1135,12 @@ bounds of an envelope by `weight`. -/
       rw [scalarMul_eval]
       exact ENNReal.mul_le_mul_left hi (ENNReal.finite (weight.eval (encode x))))
 
-/-- Mode (b) compositional latent-path envelope through `bind` and downstream
-scored observations: given an exact integral `I_S` for the retained latent
-paths `keep = true`, a residual prior mass bound `priorResidualUpper`, and an
-upper bound `bodyResidualUpper` on the continuation integral over every pruned
-latent state `keep z = false`, delivers `[I_S, I_S + priorResidualUpper * bodyResidualUpper]`. -/
+/-- Suppose we know the integral `I_S` over the retained latent states of a
+`bind`. On the other states we need two bounds. `priorResidualUpper` bounds
+their total prior mass and `bodyResidualUpper` bounds the integral of the
+continuation at each such state, including subsequent scores. The full
+integral lies between `I_S` and `I_S + priorResidualUpper *
+bodyResidualUpper`. -/
 @[macro_inline, trust_claim] def envelopeBindResidualBound {X : QSpace} {context : Ctx}
     {encode : Hom X (environment context)}
     {priorGrade bodyGrade : Grade} {latent result : Ty}
@@ -1221,7 +1219,8 @@ latent state `keep z = false`, delivers `[I_S, I_S + priorResidualUpper * bodyRe
       rw [ENNReal.mul_comm (ENNReal.finite (priorResidualUpper.eval (encode x)))]
       exact ENNReal.mul_le_mul_left (priorResBound x) _
 
-/-- Encoded Mode (b) mass-envelope convenience wrapper. -/
+/-- Compute bounds on the mass of an encoded program from its retained mass
+and an upper bound on the residual mass. -/
 @[macro_inline, trust_claim] def prunedEncodedMassEnvelope {α : Type}
     {sourceSpace : Measure.Space α} {context : Ctx} {env : FirstOrderContext context}
     {encoding : Exact.Encoded.Encoding sourceSpace env}
@@ -1298,10 +1297,9 @@ private theorem t05Prior_false_mass (safe : Safe t05Prior Set.univ) :
     NNReal.add_right_cancel (ENNReal.finite_injective (hsum.trans h1.symm))
   exact hr.trans (congrArg ENNReal.finite hcancel)
 
-/-- Formal `T05` witness: silent top-1 pruning (`retainedProgram t05Prior t05KeepTop1 t05Likelihood`)
-drops the true observation mass from `49/100` to `0`, whereas Mode (b)'s
-certified envelope soundly brackets `49/100` inside `[0, 49/100]` with strictly
-nonzero upper bound. -/
+/-- Keeping only the most probable state gives the observation mass zero, even
+though its true mass is `49/100`. Accounting for the possible contribution of
+the discarded state gives the interval `[0, 49/100]`. -/
 @[trust_claim] theorem t05_silent_pruning_unsound_envelope_sound :
     let priorSafe : Safe t05Prior Set.univ := codeFlip_safe p51
     let likeSafe : Safe t05Likelihood Set.univ :=
@@ -1540,17 +1538,15 @@ s-finite law by `factor`. -/
   rw [hStep, SFinite.scale_val, Measure.lintegral_smul_measure]
   rfl
 
-/-- Fair `1/2` split parameters for the Mode (c) hybrid properly-weighted
-sampler: with probability `1/2` run the exact retained circuit at weight `2 w`,
-and with probability `1/2` run the residual weighted sampler at weight `2 w`. -/
+/-- Choose either component with probability `1/2` and double the weight of
+its sample to compensate for that choice. -/
 def halfProb : Syntax.Type.Domain.RatIn .unitInterval := ⟨1 /. 2, by decide +kernel⟩
 
 def twoFactor : Syntax.Type.Domain.RatIn .nonneg := ⟨2, by decide +kernel⟩
 
-/-- Executable Mode (c) hybrid weighted sampler combining a retained weighted
-sampler and a residual weighted sampler with an interior split probability
-`threshold ∈ (0, 1)` and inverse weight factors `invTrue = 1/p`,
-`invFalse = 1/(1-p)`. -/
+/-- Draw from the retained sampler with probability `p = threshold` and the
+residual sampler with probability `1 - p`. Multiply the returned weight by the
+reciprocal of the branch probability. We require `0 < p < 1`. -/
 def hybridWeightedCode {context : Ctx} {result : Ty}
     (threshold : Syntax.Type.Domain.RatIn .unitInterval)
     (invTrue invFalse : Syntax.Type.Domain.RatIn .nonneg)
@@ -1624,12 +1620,11 @@ private theorem flip_false_mass {context : Ctx}
     NNReal.add_right_cancel (ENNReal.finite_injective (hsum.trans hcomp.symm))
   exact hr.trans (congrArg ENNReal.finite hcancel)
 
-/-- Mode (c) properly-weighted hybrid sampler rule (general split probability
-`threshold ∈ (0, 1)`): combines a properly-weighted sampler for the retained
-support (e.g., an exact sum-product circuit over `S`) with a properly-weighted
-sampler for the residual complement `Sᶜ`, proving exact `weightedSamplerAt`
-(equivalent to `WeightedSampleLaw` / `ProperlyWeightedLaw 1`) even when either
-component has zero mass. -/
+/-- Suppose each sampler is properly weighted for its part of a `LawSplit`.
+Selecting between them with probabilities `p` and `1 - p` and correcting the
+weight for that selection gives a properly weighted sampler for the original
+measure. For `0 < p < 1` this works even if one of the two measures has mass
+zero. -/
 @[macro_inline, trust_claim] def prunedHybridWeightedWith {X : QSpace} {context : Ctx}
     {encode : Hom X (environment context)}
     {sourceGrade retainedGrade residualGrade : Grade} {result : Ty}
@@ -1755,8 +1750,8 @@ component has zero mass. -/
         exact NNReal.ofRat_congr hInvFalse
       rw [hCancelTrue, hCancelFalse, ENNReal.one_mul, ENNReal.one_mul, ENNReal.add_comm] }
 
-/-- Mode (c) properly-weighted hybrid sampler rule with the default fair `1/2`
-split (`2 w` on each branch). -/
+/-- Mix the retained and residual samplers with equal probability, doubling
+the weight on either branch. -/
 @[macro_inline, trust_claim] def prunedHybridWeighted {X : QSpace} {context : Ctx}
     {encode : Hom X (environment context)}
     {sourceGrade retainedGrade residualGrade : Grade} {result : Ty}
@@ -1770,8 +1765,8 @@ split (`2 w` on each branch). -/
   prunedHybridWeightedWith split halfProb twoFactor twoFactor (by decide +kernel) (by decide +kernel)
     retainedSampler residualSampler
 
-/-- Encoded Mode (c) `WeightedSamplerAnswer` rule, usable directly with
-`request ... : WeightedSampler ... := by apply_rule ...`. -/
+/-- Apply the mixture rule to a `WeightedSampler` request with encoded
+parameters. -/
 @[macro_inline, trust_claim] def prunedEncodedHybridWeighted {α : Type}
     {sourceSpace : Measure.Space α} {context : Ctx} {env : FirstOrderContext context}
     {encoding : Exact.Encoded.Encoding sourceSpace env}
@@ -1787,8 +1782,8 @@ split (`2 w` on each branch). -/
     Weighted.Answer.Encoded.WeightedSamplerAnswer sourceSpace env source encoding :=
   prunedHybridWeighted split retainedSampler residualSampler
 
-/-- First-order `WeightedSampleLaw` certification of the Mode (c) hybrid
-sampler. -/
+/-- The mixture of the two samplers satisfies `WeightedSampleLaw` at each
+input. -/
 @[trust_claim] theorem prunedHybridWeighted_sampleLaw {α : Type}
     {sourceSpace : Measure.Space α} {context : Ctx} {env : FirstOrderContext context}
     {encoding : Exact.Encoded.Encoding sourceSpace env}
@@ -1811,8 +1806,8 @@ sampler. -/
   (Weighted.Law.ofLaw (o := resultType)
     (prunedEncodedHybridWeighted split retainedSampler residualSampler)).satisfaction
 
-/-- Mode (a) exact backoff weighted sampler: combines a retained weighted
-sampler with a backoff weighted sampler scaled by a pure backoff mass scalar. -/
+/-- Mix the retained sampler with a backoff sampler whose weights we scale by
+the mass assigned to the backoff measure. -/
 def scaleWeightByScalarCode {context : Ctx} {result : Ty}
     (factor : Scalar context)
     (sampler : Code context .prob (.product result (.real .nonneg))) :
@@ -1899,9 +1894,8 @@ theorem scaleWeightByScalarCode_weighted {context : Ctx} {result : Ty}
   rw [hStep, SFinite.scale_val, Measure.lintegral_smul_measure]
   rfl
 
-/-- Mode (a) exact backoff weighted sampler rule: scales the backoff sampler's
-weights by `backoffMass` and mixes it with the exact retained circuit sampler
-via `prunedHybridWeighted`. -/
+/-- Multiply the backoff sampler's weights by `backoffMass` and apply
+`prunedHybridWeighted` to this sampler and the retained sampler. -/
 @[macro_inline, trust_claim] def prunedBackoffWeighted {X : QSpace} {context : Ctx}
     {encode : Hom X (environment context)}
     {sourceGrade retainedGrade residualGrade backoffGrade : Grade} {result : Ty}
@@ -1941,8 +1935,7 @@ via `prunedHybridWeighted`. -/
         residualEqBackoff x]⟩
   prunedHybridWeighted split retainedSampler residualSampler
 
-/-- Mode (c) hybrid unbiased mass estimator code: adds the deterministic exact
-retained mass `Z_S` to a stochastic unbiased residual mass draw `e_res`. -/
+/-- Add the exact retained mass to a random estimate of the remaining mass. -/
 def hybridMassEstimateCode {context : Ctx} (retainedMass : Scalar context)
     (residualEst : Code context .prob (.real .nonneg)) :
     Code context .prob (.real .nonneg) :=
@@ -1960,10 +1953,9 @@ private theorem ennreal_finite_measurable :
     ENNRealMeasurable (space (.real .nonneg)).toMeasurable ENNReal.finite :=
   SFinite.weight_measurable SFinite.finiteWeight
 
-/-- Mode (c) hybrid unbiased mass estimator rule (`MassEstimateAnswer` /
-`UnbiasedEstimate`): combines a deterministic exact retained mass `Z_S` (zero
-Monte Carlo variance on the retained support `S`) with an unbiased residual
-mass estimator on `Sᶜ`. -/
+/-- An unbiased estimate of the residual mass plus the exact retained mass
+gives an unbiased estimate of the total. Only the residual estimate
+contributes to the variance. -/
 @[macro_inline, trust_claim] def prunedHybridMassEstimate {X : QSpace} {context : Ctx}
     {encode : Hom X (environment context)}
     {sourceGrade retainedGrade residualGrade : Grade} {result : Ty}
@@ -2117,9 +2109,8 @@ theorem weightProjectionCode_safe {context : Ctx} {result : Ty}
       rw [Ch.Meaning.Square.weightedLane_point, Ch.Meaning.Square.weightedPoint_scale,
         SFinite.mass_scale, SFinite.mass_pure, ENNReal.mul_one] }
 
-/-- Mode (c) hybrid unbiased mass estimator directly combining an exact
-retained mass `Z_S` with a properly-weighted residual sampler `(x_res, w_res)`
-on `Sᶜ`, delivering `let (x, w) ← resSampler; return (Z_S + w)`. -/
+/-- A properly weighted residual sampler supplies an unbiased estimate of the
+residual mass. Given a draw `(x, w)`, return the retained mass plus `w`. -/
 @[macro_inline, trust_claim] def prunedHybridMassEstimateOfWeighted {X : QSpace} {context : Ctx}
     {encode : Hom X (environment context)}
     {sourceGrade retainedGrade residualGrade : Grade} {result : Ty}
@@ -2136,9 +2127,8 @@ on `Sᶜ`, delivering `let (x, w) ← resSampler; return (Z_S + w)`. -/
 def singleCtxSubst {context : Ctx} {a : Ty} (val : Val context a) : Substitution [a] context :=
   (Assignment.cons val .nil).substitution
 
-/-- Mode (c) hybrid unbiased observable-integral estimator code: computes
-`I_S + w_res * obs(x_res)` from exact retained integral `I_S` and a residual
-weighted draw `(x_res, w_res)`. -/
+/-- Estimate the full integral by adding `w * obs x` to the exact retained
+integral, using a draw `(x, w)` from the residual sampler. -/
 def hybridObservableEstimateCode {context : Ctx} {result : Ty}
     (retainedIntegral : Scalar context)
     (observable : Val [result] (.real .nonneg))
@@ -2166,10 +2156,9 @@ theorem hybridObservableEstimateCode_safe {context : Ctx} {result : Ty}
             | tail w => nomatch w)
           (Safe.of_pure obsPure Set.univ)))))
 
-/-- Mode (c) unbiasedness theorem for observable integrals: combining the exact
-retained integral `I_S` with `w_res * obs(x_res)` from a properly-weighted
-residual sampler yields an exact `UnbiasedEstimate` of the full unnormalized
-observable integral `∫ obs d⟦source⟧(encode x)`. -/
+/-- When the residual sampler is properly weighted, adding `w * obs x` to the
+exact retained integral gives an unbiased estimate of the observable's
+integral against the full measure. -/
 @[trust_claim] theorem prunedHybridObservableEstimate_unbiased {X : QSpace} {context : Ctx}
     {encode : Hom X (environment context)}
     {sourceGrade retainedGrade residualGrade : Grade} {result : Ty}

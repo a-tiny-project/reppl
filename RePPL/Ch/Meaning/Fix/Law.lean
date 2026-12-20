@@ -68,16 +68,15 @@ variable {init : Syntax.Core.Phrase context (.val state)}
   {body : Syntax.Core.Phrase (state :: .arrow state (.thunk .sfin result) :: context)
     (.code .sfin result)}
 
-/-- FIX. A `fix` is safe on a region when its initial state is, and its body
-reads on an invariant measurable over the region that holds every initial
-point.
+/-- To establish safety of `fix` on `region` we need a safe initial state and
+an interpretation of the body on an invariant containing every initial point.
+The invariant consists of pairs of a state and an outer environment and must
+be measurable relative to the region of outer environments.
 
-`region` is the set of allowed outer environments. `invariant` is a set of
-state/environment pairs that is measurable relative to those environments.
-`root` puts every initial pair in that set. `reads` supplies a positive
-operator describing how one body step uses an approximating family of
-recursive-call laws. These premises construct the semantic safety evidence
-for the least-law interpretation, without a termination or mass-one premise. -/
+`root` places each initial pair in the invariant. `reads` gives a positive
+operator describing how one step uses approximations to the recursive calls.
+These premises justify the least law even before we prove termination or
+establish that the law has mass one. -/
 @[trust_claim] theorem fix_safe {region : Safe.Region context} (initSafe : Safe init region)
     (invariant : Safe.Invariant state context) (measurable : invariant.MeasurableOver region)
     (root : ∀ point, invariant ((Safe.denoteOn init region).get initSafe point, point.val))
@@ -198,8 +197,8 @@ initial pair. It is a leastness result in the pointwise measure order. -/
   rw [fix_get safe invariant initSafe root reads point]
   exact SFinite.least_least _ bound prefixed _ set @measurable
 
-/-- PROMOTE-FIX. `promote (fix init body)` is safe on a region where `fix` is
-and its zero-based unfoldings reach mass one at every initial point. -/
+/-- We can promote `fix init body` on a region where it is safe if the masses
+of the unfoldings from zero have supremum one at every initial point. -/
 @[trust_claim] theorem fix_promote_safe {region : Safe.Region context}
     (safe : Safe (.fix init body) region) (invariant : Safe.Invariant state context)
     (initSafe : Safe init region)

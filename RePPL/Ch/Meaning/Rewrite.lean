@@ -377,8 +377,8 @@ private theorem nested_measurable {context : Syntax.Core.Ctx} {first bound : Syn
     (Hom.toMeasurable reading innerMeasurable)
   exact @measured
 
-/-- THE BIND LAW at a point, at any continuation region: the source's law
-bound to the continuation's, extended by zero off its region. -/
+/-- At a point, bind the source law to the continuation's law extended by zero
+outside the continuation's region. -/
 private theorem bind_at {context : Syntax.Core.Ctx} {left right : Syntax.Type.Grade}
     {first result : Syntax.Type.Ty} (source : Syntax.Core.Phrase context (.code left first))
     (body : Syntax.Core.Phrase (first :: context) (.code right result))
@@ -483,7 +483,6 @@ two sequences agree. -/
     Hom.toMeasurable
       (Space.productMap (Hom.comp (Space.first _ _) (Space.subtypeVal _ _)) (Hom.identity _))
       bodyMeasurable
-  -- The source values whose continuation stays in the outer continuation's region.
   let kept : Safe.Region (first :: context) := fun point =>
     ∃ member : region point.2,
       ∃ inside : sourceRegion point,
@@ -545,7 +544,6 @@ two sequences agree. -/
           massless⟩
   have keptInside : ∀ point, kept point → sourceRegion point := fun _ ⟨_, inside, _⟩ => inside
   have nextKept : Safe next kept := Safe.safe_restrict next keptInside nextSafe
-  -- The outer continuation reads the outer result beside the environment.
   let lifted : Safe.Region (middle :: first :: context) := fun point =>
     bodyRegion (point.1, point.2.2)
   have keptRegion : ∀ point : kept.space.Carrier, region point.val.2 := fun point =>
@@ -773,7 +771,6 @@ regions: a measurable set that holds the returned value. -/
             ((Safe.Meaning.meaning_apply _ _ _).symm.trans (congrArg
               (Safe.Meaning.meaning value (valueSafe Measure.Set.univ)).toFun
               (Safe.Meaning.renameEnvironment_weaken point.val)))
-  -- The returned value lies in the continuation's region beside each source value.
   have weakInside : ∀ point : sourceRegion.space.Carrier,
       bodyRegion (Safe.Meaning.meaning value (valueSafe Measure.Set.univ) point.val.2,
         point.val) := fun point => by
@@ -794,7 +791,6 @@ regions: a measurable set that holds the returned value. -/
   have pairsMeasurable : (Space.product _ (Space.Types.space first)).toMeasurable.Measurable
       pairs :=
     nested_measurable sourceMeasurable bodyMeasurable (Space.first _ _) (Space.second _ _)
-  -- The bound values beside which the source stays in both continuation regions.
   let kept : Safe.Region (bound :: context) := fun point =>
     ∃ member : region point.2, SFinite.safe programLaws pairs (⟨point.2, member⟩, point.1)
   have keptMeasurable :
@@ -851,7 +847,6 @@ regions: a measurable set that holds the returned value. -/
           (Safe.Meaning.rename_on program (Syntax.Binding.Renaming.weaken bound) weakMaps
               programSafe programKept point).trans
             (congrArg _ (Subtype.ext (Safe.Meaning.renameEnvironment_weaken point.val)))
-  -- The exchanged continuation's region: the original's, read through the exchange.
   let exchanged : Safe.Region (first :: bound :: context) := fun point =>
     ∃ _ : sourceRegion (point.1, point.2.2), bodyRegion (point.2.1, (point.1, point.2.2))
   have exchangedMeasurable :

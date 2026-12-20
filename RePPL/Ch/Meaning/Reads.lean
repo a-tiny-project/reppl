@@ -84,7 +84,7 @@ variable {phrase : Syntax.Core.Phrase context judgment} {region : Region context
     Reads phrase region other :=
   ⟨reads.safe, fun point => (reads.apply reads.safe point).trans (same point)⟩
 
-/-- RESTRICTION. A reading on a region is a reading on any part of it. -/
+/-- A reading on a region also holds on any subset of that region. -/
 @[trust_claim] theorem restrict {smaller : Region context}
     (reads : Reads phrase region reading) (included : ∀ point, smaller point → region point)
     (part : Hom smaller.space (Space.Values.judgmentSpace judgment))
@@ -95,8 +95,9 @@ variable {phrase : Syntax.Core.Phrase context judgment} {region : Region context
     (Safe.meaningOn_restrict phrase included reads.safe point).trans
       ((reads.apply reads.safe _).trans (same point).symm)⟩
 
-/-- SUBSTITUTION. A phrase read on a region reads, substituted, on any region
-its images send into the first, at the substituted environment. -/
+/-- Substitute into a phrase by evaluating its reading at the substituted
+environment. The substitution must map the new region into the original one.
+-/
 @[trust_claim] theorem subst {source target : Syntax.Core.Ctx}
     {phrase : Syntax.Core.Phrase source judgment} {region : Region source}
     {reading : Hom region.space (Space.Values.judgmentSpace judgment)}
@@ -110,8 +111,8 @@ its images send into the first, at the substituted environment. -/
     Safe.Substitution.subst_safe phrase substitution images maps reads.safe
   exact ⟨substituted, fun point => (same point).trans (reads.apply reads.safe _)⟩
 
-/-- RENAMING. A phrase read on a region reads, renamed, on any region whose
-renamed environments the first holds. -/
+/-- Renaming a phrase amounts to renaming the environment in its reading. The
+renamed environments must lie in the original region. -/
 @[trust_claim] theorem rename {source target : Syntax.Core.Ctx}
     {phrase : Syntax.Core.Phrase source judgment} {region : Region source}
     {reading : Hom region.space (Space.Values.judgmentSpace judgment)}
@@ -127,10 +128,9 @@ renamed environments the first holds. -/
     (Safe.Meaning.rename_on phrase contextMap maps reads.safe _ point).trans
       (reads.apply reads.safe _)⟩
 
-/-- RENAMING, of a phrase safe everywhere. Renamed, it reads on any region as
-its meaning at the renamed environment. The reading lifts through no subspace,
-so it rewrites where `rename`'s reading, which carries a membership proof, does
-not. -/
+/-- If a phrase is safe everywhere, we can use its meaning at the renamed
+environment on any region. This form avoids the membership proof in `rename`
+and applies directly when the goal has no subspace restriction. -/
 @[trust_claim] theorem rename_of_safe {source target : Syntax.Core.Ctx}
     (phrase : Syntax.Core.Phrase source judgment) (safe : Safe phrase Measure.Set.univ)
     (contextMap : Syntax.Binding.Renaming source target) (targetRegion : Region target) :
@@ -149,14 +149,14 @@ without its constructs being read again. -/
   restrict (of_safe phrase safe) (fun _ _ => trivial) _ fun _ =>
     Safe.Meaning.meaning_apply phrase safe _
 
-/-- VARIABLE. A variable reads as its environment's entry. -/
+/-- Look up the variable's entry in the environment. -/
 @[trust_claim] theorem var {ty : Syntax.Type.Ty} (boundVar : Syntax.Core.Var context ty)
     (region : Region context) :
     Reads (Syntax.Core.Phrase.var boundVar) region
       (Hom.comp (Space.Types.lookup boundVar) region.inclusion) :=
   ⟨Safe.var boundVar, fun point => Safe.varOn_apply boundVar (Safe.var boundVar) point⟩
 
-/-- PAIR. A pair reads as the pair of its components' readings. -/
+/-- Interpret a pair by pairing the readings of its two components. -/
 @[trust_claim] theorem pair {left right : Syntax.Type.Ty}
     {first : Syntax.Core.Phrase context (.val left)}
     {second : Syntax.Core.Phrase context (.val right)}
@@ -172,7 +172,7 @@ without its constructs being read again. -/
       (Prod.ext (firstReads.apply firstReads.safe point)
         (secondReads.apply secondReads.safe point))⟩
 
-/-- FIRST PROJECTION. -/
+/-- Project the first component of the pair's reading. -/
 @[trust_claim] theorem projectFirst {left right : Syntax.Type.Ty}
     {child : Syntax.Core.Phrase context (.val (.product left right))}
     {reading : Hom region.space (Space.Types.space (.product left right))}
@@ -183,7 +183,7 @@ without its constructs being read again. -/
     (Safe.projectFirstOn_apply child (Safe.projectFirst reads.safe) reads.safe point).trans
       (congrArg Prod.fst (reads.apply reads.safe point))⟩
 
-/-- SECOND PROJECTION. -/
+/-- Project the second component of the pair's reading. -/
 @[trust_claim] theorem projectSecond {left right : Syntax.Type.Ty}
     {child : Syntax.Core.Phrase context (.val (.product left right))}
     {reading : Hom region.space (Space.Types.space (.product left right))}
@@ -194,7 +194,7 @@ without its constructs being read again. -/
     (Safe.projectSecondOn_apply child (Safe.projectSecond reads.safe) reads.safe point).trans
       (congrArg Prod.snd (reads.apply reads.safe point))⟩
 
-/-- TENSOR READ. A read applies the tensor's reading to the index's. -/
+/-- Index the tensor's reading by the value of the index expression. -/
 @[trust_claim] theorem tensorIndex {shape : Syntax.Type.Shape} {element : Syntax.Type.Ty}
     {tensor : Syntax.Core.Phrase context (.val (.tensor shape element))}
     {index : Syntax.Core.Phrase context (.val (.index shape))}
@@ -212,7 +212,8 @@ without its constructs being read again. -/
       (_root_.congr (congrArg _ (tensorReads.apply tensorReads.safe point))
         (indexReads.apply indexReads.safe point))⟩
 
-/-- TABULATION. A tabulation reads as its body's reading, curried at the index. -/
+/-- Currying the body's reading in the index gives the reading of the
+tabulation. -/
 @[trust_claim] theorem tabulate {shape : Syntax.Type.Shape} {element : Syntax.Type.Ty}
     {body : Syntax.Core.Phrase (.index shape :: context) (.val element)}
     {bodyReading : Hom (region.extend (.index shape)).space (Space.Types.space element)}
@@ -226,7 +227,8 @@ without its constructs being read again. -/
     (Safe.tabulateOn_apply body safe bodyReads.safe point index).trans
       (bodyReads.apply bodyReads.safe _)⟩
 
-/-- FUNCTION. A function reads as its body's reading, curried at the argument. -/
+/-- Currying the body's reading in the argument gives the reading of the
+function. -/
 @[trust_claim] theorem lam {argument result : Syntax.Type.Ty}
     {body : Syntax.Core.Phrase (argument :: context) (.val result)}
     {bodyReading : Hom (region.extend argument).space (Space.Types.space result)}
@@ -240,8 +242,7 @@ without its constructs being read again. -/
     (Safe.lamOn_apply body safe bodyReads.safe point value).trans
       (bodyReads.apply bodyReads.safe _)⟩
 
-/-- APPLICATION. An application applies the function's reading to the
-argument's. -/
+/-- Apply the function's reading to the argument's reading. -/
 @[trust_claim] theorem app {argument result : Syntax.Type.Ty}
     {function : Syntax.Core.Phrase context (.val (.arrow argument result))}
     {value : Syntax.Core.Phrase context (.val argument)}
@@ -258,7 +259,7 @@ argument's. -/
       (_root_.congr (congrArg _ (functionReads.apply functionReads.safe point))
         (valueReads.apply valueReads.safe point))⟩
 
-/-- SUSPENSION. A suspension reads as its body's reading. -/
+/-- A suspension has the reading of its body. -/
 @[trust_claim] theorem thunk {grade : Syntax.Type.Grade} {result : Syntax.Type.Ty}
     {body : Syntax.Core.Phrase context (.code grade result)}
     {reading : Hom region.space (Space.Monad.laws grade (Space.Types.space result))}
@@ -268,7 +269,7 @@ argument's. -/
     (Safe.thunkOn_apply body (Safe.thunk reads.safe) reads.safe point).trans
       (reads.apply reads.safe point)⟩
 
-/-- FORCE. Forcing a suspension reads as the suspension's reading. -/
+/-- Forcing a suspension gives the law specified by its reading. -/
 @[trust_claim] theorem force {grade : Syntax.Type.Grade} {result : Syntax.Type.Ty}
     {child : Syntax.Core.Phrase context (.val (.thunk grade result))}
     {reading : Hom region.space (Space.Monad.laws grade (Space.Types.space result))}
@@ -278,7 +279,7 @@ argument's. -/
     (Safe.forceOn_apply child (Safe.force reads.safe) reads.safe point).trans
       (reads.apply reads.safe point)⟩
 
-/-- SCORE. A score reads as the weight law at its weight's reading. -/
+/-- The law of a score is the weight law at the value of its argument. -/
 @[trust_claim] theorem score {weight : Syntax.Core.Phrase context (.val (.real .nonneg))}
     {reading : Hom region.space (Space.Types.space (.real .nonneg))}
     (reads : Reads weight region reading) :
@@ -288,8 +289,8 @@ argument's. -/
     (Safe.scoreOn_apply weight (Safe.score reads.safe) reads.safe point).trans
       (congrArg Space.Primitive.scoreValue (reads.apply reads.safe point))⟩
 
-/-- PRIMITIVE. A primitive call reads as the primitive's law at its
-arguments' reading. -/
+/-- A primitive call has the primitive's law at the environment formed by its
+arguments. -/
 @[trust_claim] theorem prim (primitive : Syntax.Core.Prim)
     {arguments : Syntax.Core.Phrase context (.args primitive.parameters)}
     {reading : Hom region.space (Space.Types.environment primitive.parameters)}
@@ -301,8 +302,8 @@ arguments' reading. -/
         point).trans
       (congrArg (Space.Primitive.primitiveValue primitive) (reads.apply reads.safe point))⟩
 
-/-- CASES. A case split reads, at each point, as the reading of the branch its
-scrutinee's reading selects there. -/
+/-- In each environment, use the reading of the branch selected by the
+scrutinee. -/
 @[trust_claim] theorem sumCases {left right result : Syntax.Type.Ty} {grade : Syntax.Type.Grade}
     {scrutinee : Syntax.Core.Phrase context (.val (.sum left right))}
     {first : Syntax.Core.Phrase (left :: context) (.code grade result)}
@@ -331,7 +332,7 @@ scrutinee's reading selects there. -/
   exact ⟨Safe.sumCases scrutineeSafe firstSafe secondSafe, fun point =>
     Safe.sumCasesOn_apply scrutinee first second _ scrutineeSafe firstSafe secondSafe point⟩
 
-/-- INDEX EQUALITY. A comparison of indices compares their readings. -/
+/-- Index equality compares the two indices in the given environment. -/
 @[trust_claim] theorem indexEq {shape : Syntax.Type.Shape}
     {left right : Syntax.Core.Phrase context (.val (.index shape))}
     {leftReading rightReading : Hom region.space (Space.Types.space (.index shape))}
@@ -345,9 +346,10 @@ scrutinee's reading selects there. -/
         (Prod.ext (leftReads.apply leftReads.safe point)
           (rightReads.apply rightReads.safe point)))⟩
 
-/-- LANES. A map over a tensor reads as the product, over the shape, of its
-body's reading at each lane's entry beside the environment. The body reads on
-the lanes of the tensor's reading alone. -/
+/-- Mapping a probabilistic program over a tensor gives the product of the
+laws at its entries. We interpret the body with each entry alongside the
+original environment. We need a reading only at entries the tensor supplies.
+-/
 @[trust_claim] theorem vmap {shape : Syntax.Type.Shape} {argument result : Syntax.Type.Ty}
     {grade : Syntax.Type.Grade}
     {values : Syntax.Core.Phrase context (.val (.tensor shape argument))}
@@ -370,7 +372,7 @@ the lanes of the tensor's reading alone. -/
   exact ⟨Safe.vmap valuesSafe bodySafe, fun point =>
     Safe.vmapOn_apply values body (Safe.vmap valuesSafe bodySafe) point⟩
 
-/-- RETURN. A return reads as the point law at its value's reading. -/
+/-- A return has the point mass at the value it returns. -/
 @[trust_claim] theorem ret {ty : Syntax.Type.Ty} {value : Syntax.Core.Phrase context (.val ty)}
     {reading : Hom region.space (Space.Types.space ty)} (reads : Reads value region reading) :
     Reads (Syntax.Core.Phrase.ret value) region
@@ -380,7 +382,7 @@ the lanes of the tensor's reading alone. -/
       (congrArg (Space.Monad.Laws.unit .prob (Space.Types.space ty))
         (reads.apply (Safe.ret reads.safe).ret_value point))⟩
 
-/-- LIFT. A probability program read as a measure keeps its law. -/
+/-- Lifting a probability program to a measure preserves its law. -/
 @[trust_claim] theorem lift {ty : Syntax.Type.Ty} {body : Syntax.Core.Phrase context (.code .prob ty)}
     {reading : Hom region.space (Space.Monad.laws .prob (Space.Types.space ty))}
     (reads : Reads body region reading) :
@@ -390,9 +392,8 @@ the lanes of the tensor's reading alone. -/
     (Safe.lift_apply body (Safe.lift reads.safe) point).trans
       (congrArg SFinite.ofProbability (reads.apply (Safe.lift reads.safe).lift_body point))⟩
 
-/-- SEQUENCE. A bind reads as its source's reading sequenced with its
-continuation's, at the bound value beside the environment. The bound value's
-type is any type. -/
+/-- Bind the source law to the continuation evaluated with the bound value
+alongside the original environment. The bound value can have any type. -/
 @[trust_claim] theorem bind {left right : Syntax.Type.Grade} {first result : Syntax.Type.Ty}
     {source : Syntax.Core.Phrase context (.code left first)}
     {body : Syntax.Core.Phrase (first :: context) (.code right result)}
@@ -485,9 +486,9 @@ not be first order. -/
     FirstOrderInterpretation environment result code :=
   ⟨reads.safe⟩
 
-/-- THE BRIDGE. Code read everywhere has, as the kernel of its first-order
-interpretation, the reading's measure on the carriers. Only the context and
-the result are asked to be first order. -/
+/-- A reading on the whole space gives the kernel of a first-order
+interpretation by taking the corresponding measure on the carriers. Only the
+context and result types need to be first order. -/
 @[trust_claim] theorem Reads.kernel_apply {code : Syntax.Core.Code context grade ty}
     {reading : Hom (Region.space (Measure.Set.univ : Region context))
       (Space.Monad.laws grade (Space.Types.space ty))}

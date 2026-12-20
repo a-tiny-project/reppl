@@ -64,7 +64,10 @@ open RePPL.Ch RePPL.Ch.Syntax.Binding RePPL.Ch.Syntax.Core RePPL.Ch.Syntax.Type.
 
 variable {α : Type} {source : Space α} {context : Ctx} {ty : Ty}
 
-/-- Draw, run a block open in the draw, and keep the draw. -/
+/-- Draw a value from `prior`, run `block` with that value in scope and return
+the original draw. We discard the block's result but retain its effect on the
+measure. The `spelling` attribute lets rules stated with two binds apply to
+`Code.collapse`. -/
 def Code.collapse {blockTy : Ty} {priorGrade blockGrade : Grade}
     (prior : Code context priorGrade ty) (block : Code (ty :: context) blockGrade blockTy) :
     Code context (Grade.join priorGrade (Grade.join blockGrade .prob)) ty :=
@@ -73,8 +76,6 @@ def Code.collapse {blockTy : Ty} {priorGrade blockGrade : Grade}
     let discarded ← block
     pure sampled
 
-/- A rule stated at the two binds matches a goal at `Code.collapse` through its
-equation. -/
 attribute [spelling] Code.collapse
 
 /-- The collapsed program's first-order reading, from its draw's and its

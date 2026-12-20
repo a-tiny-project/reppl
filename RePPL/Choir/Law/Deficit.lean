@@ -85,9 +85,9 @@ theorem Close.map {lower upper : Measure.Measure space} {lost : ENNReal}
           Measure.Measure.map_apply _ _ _ setMeasurable]
         exact close.2 _ (measurable setMeasurable)⟩
 
-/-- THE BIND COMPARISON. Binding a close source against close fibers misses at
-most the fibers' mass bound times the source's deficit, plus the fibers'
-deficits integrated under the larger source. -/
+/-- Two terms bound the deficit of a bind. Multiply the source deficit by an
+upper bound on the mass of each continuation, then add the integral of the
+continuation deficits under the larger source. -/
 theorem Close.bind {sourceLower sourceUpper : Measure.Measure space}
     {kernelLower kernelUpper : Measure.Kernel space target} {lost bound : ENNReal}
     {fiberLost : α → ENNReal} (source : Close sourceLower sourceUpper lost)
@@ -336,8 +336,9 @@ theorem Close.bindContext {parameter domain codomain : Space SFinite.realSource}
   rw [Laws.bindContext_apply, Laws.bindContext_apply]
   exact Close.bind source finite fibers mass
 
-/-- BIND. The continuation's deficit is integrated under the source's law, and
-the source's deficit is weighed by a bound on the continuation's mass. -/
+/-- Bound the deficit of a bind by integrating the continuation deficit under
+the source law and adding the source deficit times a bound on the
+continuation's mass. -/
 theorem bind {context : Ctx} {first result : Ty} {left right : Grade}
     {source : Code context left first} {body : Code (first :: context) right result}
     {sourceLost : (environment context).Carrier → ENNReal}
@@ -390,7 +391,8 @@ theorem bind_probability {context : Ctx} {first result : Ty} {source : Code cont
       rw [ENNReal.one_mul]
       exact ENNReal.le_refl _
 
-/-- CODE CASE. A case misses its taken branch's deficit. -/
+/-- The deficit of a case split is bounded by the deficit of the selected
+branch. -/
 theorem sumCases {context : Ctx} {left right result : Ty} {grade : Grade}
     {scrutinee : context ⊢ left ⊕ right} {onLeft : Code (left :: context) grade result}
     {onRight : Code (right :: context) grade result}
@@ -507,11 +509,10 @@ theorem stateAccepted_close
       rw [ENNReal.mul_one]
       exact ENNReal.le_refl _
 
-/-- STATE LOOP. A state loop misses its exact tail at the budget, the gap
-between `budget` runs of its step's own law and its meaning, plus the budget
-times a bound on its step's deficit that holds at every state. The bound is
-uniform over states; a law that integrates the step's deficit along the states
-the loop visits is tighter and waits for a model that needs it. -/
+/-- For a state loop we bound two sources of error. The first is the gap
+between the exact law and the law after `budget` steps of the original loop.
+The second is at most `budget` times a uniform bound on the deficit of a
+single step over all states. -/
 theorem stateLoop {grade : Grade} {init : Val context state}
     {step : Code (state :: context) grade (.sum state result)}
     {stepLost : (environment (state :: context)).Carrier → ENNReal}
@@ -669,8 +670,8 @@ theorem Close.shapeProduct {domain space : Space SFinite.realSource} (point : do
 
 end Product
 
-/-- MAP. A `vmap` misses at most its shape's size times a bound on its body's deficit
-at every lane. -/
+/-- A uniform bound on the deficit of the body at each lane, multiplied by the
+number of lanes, bounds the deficit of `vmap`. -/
 theorem vmap {context : Ctx} {shape : Shape} {argument result : Ty} {grade : Grade}
     {values : context ⊢ argument^shape} {body : Code (argument :: context) grade result}
     {bodyLost : (environment (argument :: context)).Carrier → ENNReal}
@@ -764,8 +765,9 @@ theorem iterate_close {parameter : Space randomSource} {element state : Ty}
       exact ENNReal.le_refl _
 
 
-/-- FOLD. A fold misses at most its initial code's deficit, then its list's
-length times a bound on its step's deficit at every element and state. -/
+/-- A fold contributes at most the deficit of its initial computation plus the
+length of the list times a uniform bound on the step deficit over elements and
+states. -/
 theorem foldM {context : Ctx} {element state : Ty} {initial : Code context .prob state}
     {step : Code (element :: state :: context) .prob state} {rows : Val context (.list element)}
     {initialLost : (environment context).Carrier → ENNReal}
@@ -913,8 +915,8 @@ theorem accepted_tail {attempt : Code context .prob (.sum .unit ty)}
         ENNReal.mul_comm]
       exact ENNReal.mul_le_mul_right (reject point) _
 
-/-- RETRY. A retry misses the rejection rate to the budget, plus the budget
-times its attempt's deficit. -/
+/-- If one attempt has rejection mass `r` and deficit at most `d`, the deficit
+after `n` attempts is at most `rⁿ + n · d`. -/
 theorem retry {attempt : Code context .prob (.sum .unit ty)}
     {lost rate : (environment context).Carrier → ENNReal}
     (frame : Lower.Fragment.StateFrame .unit (attempt.weaken .unit) = true)
@@ -977,9 +979,9 @@ theorem rejected_reading {attempt : Code context .prob (.sum .unit ty)}
     (fun set => (Laws.embed .prob (space (.sum .unit ty)) (meaning attempt safe point)).val set)
     same.symm
 
-/-- RETRY, read on first-order carriers. A bound on the rejection mass of a
-first-order reading of the attempt, such as an attempt certificate's failure
-bound, bounds the retry's tail. -/
+/-- A bound on the rejection mass of the first-order interpretation of an
+attempt gives a bound on the remaining mass after a fixed number of attempts.
+-/
 theorem retry_reading {attempt : Code context .prob (.sum .unit ty)}
     {lost rate : (environment context).Carrier → ENNReal}
     {evidence : Carrier.Space.FirstOrderContext context} {result : Syntax.FirstOrder ty}
@@ -1001,11 +1003,13 @@ end Retry
 
 /-! ### Consumption -/
 
-/-- NORMALIZE. Conditioning a probability program's module law on success moves
-it by at most the deficit in total variation: on every measurable set, in each
-direction, whatever the deficit and the success mass. A conditioned law is any
-probability measure the success mass scales back to the module's law, so at
-zero success mass every probability measure is one. -/
+/-- Conditioning the module law on success changes it by at most the deficit
+in total variation. The bound holds in both directions on every measurable
+set.
+
+A conditioned law is any probability measure that gives the module law when
+multiplied by the success mass. If that mass is zero, every probability
+measure satisfies the equation. -/
 theorem normalize {context : Ctx} {ty : Ty} {code : Code context .prob ty}
     {lost : (environment context).Carrier → ENNReal} (deficit : Deficit budget code lost) :
     ∃ (law : Hom (environment context) (laws .sfin (space ty)))

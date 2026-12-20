@@ -44,19 +44,13 @@ ch def body (first : ℝ>0) (second : ℝ>0) ⊢ Prob ℝ>0 := do
   let weights ← Dirichlet.Code.code 1 shapes
   return weights[0]
 
-/-- Draws a random probability or proportion in `(0, 1)` from a Beta distribution
-with pseudo-count shape parameters `first` (successes) and `second` (failures),
-commonly used as a prior over unknown coin biases or response probabilities.
+/-- `gammaRatio a b` draws from a beta distribution with positive shape
+parameters `a` and `b`. For example, we can use this distribution as a prior
+on the bias of a coin.
 
-Implemented on the positive reals (`Prob ℝ>0`) as lane `0` of a two-category
-Dirichlet ratio of independent Gamma draws. Use `Beta.Code.beta` when a
-unit-interval (`𝕀`) return type is required.
-
-**Obligations.** Both `first` and `second` must have strictly positive type
-`ℝ>0`. No additional side conditions are needed for probability grade.
-
-**Surface spelling.** `let p ← RePPL.Distributions.Beta.Code.gammaRatio a b`
-inside a `ch def` `do`-block. -/
+We draw two independent gamma variates and divide the first by their sum. This
+is the first component of a two-category Dirichlet draw. The result has type
+`ℝ>0`. For a result of type `𝕀`, use `Beta.Code.beta`. -/
 @[api distributions, trust_claim] ch def gammaRatio (first : ℝ>0) (second : ℝ>0) ⊢ Prob ℝ>0 := body
 
 /-! ### The law -/

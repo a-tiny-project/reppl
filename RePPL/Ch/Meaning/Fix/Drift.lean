@@ -83,8 +83,9 @@ noncomputable def natWeight : Hom (Space.Types.space .nat) SFinite.weightSpace :
     (law : SFinite.Law (Space.Types.space (.sum state ty))) : ENNReal :=
   Measure.lintegral law.val (SFinite.continuedPotential (Space.Types.space ty) potential.weight)
 
-/-- EXPECTS. The phrase is safe everywhere, and at every environment its law has
-mass one and `scale` times its expected continued potential at most `bound`. -/
+/-- The phrase is safe in every environment. Its law has mass one and the
+expected potential on continuation, multiplied by `scale`, is at most `bound`.
+-/
 @[trust_claim] def Expects (potential : Potential state) {grade : Syntax.Type.Grade}
     (phrase : Syntax.Core.Phrase current (.code grade (.sum state ty))) (scale : Nat)
     (bound : (Space.Types.environment current).Carrier → Nat) : Prop :=
@@ -129,7 +130,7 @@ private theorem expected_bind {domain : QuasiBorel.Space SFinite.realSource}
 
 variable {potential : Potential state}
 
-/-- NEXT. A lifted return to the next state charges the potential there. -/
+/-- Continuing with a lifted return incurs the potential of the next state. -/
 @[trust_claim] theorem next (value : Syntax.Core.Phrase current (.val state))
     (valueSafe : Safe value Measure.Set.univ) :
     Expects (ty := ty) potential
@@ -146,7 +147,7 @@ variable {potential : Potential state}
   rw [expected_next, ENNReal.natural_one, ENNReal.one_mul]
   exact ENNReal.le_refl _
 
-/-- DONE. A return of a result charges nothing. -/
+/-- Returning a final result leaves no potential to account for. -/
 @[trust_claim] theorem done (value : Syntax.Core.Phrase current (.val ty))
     (valueSafe : Safe value Measure.Set.univ) :
     Expects (state := state) potential
@@ -209,8 +210,8 @@ private theorem bindWhole (source : Syntax.Core.Phrase current (.code left first
     bind_within potential _ (fiber body bodySafe point) (whole point) scale _
       fun value => (bodyReads bodySafe (value, point)).2⟩
 
-/-- BIND-RETURN. A return bound into a body charges the body at the returned
-value. -/
+/-- Binding a return to a continuation gives the bound for the continuation at
+the returned value. -/
 @[trust_claim] theorem bindReturn (value : Syntax.Core.Phrase current (.val first))
     (body : Syntax.Core.Phrase (first :: current) (.code right (.sum state ty)))
     (safe : Safe (Syntax.Core.Phrase.bind (Syntax.Core.Phrase.ret value) body) Measure.Set.univ)
@@ -230,7 +231,8 @@ value. -/
   ]
   exact (bodyReads bodySafe (_, point)).2
 
-/-- OWN. A child of mass one, returned as the result, charges nothing. -/
+/-- Returning the result of a child of mass one contributes zero to the
+continued potential. -/
 @[trust_claim] theorem own (source : Syntax.Core.Phrase current (.code .sfin ty))
     (sourceSafe : Safe source Measure.Set.univ) (whole : Generator.Whole source) :
     Expects (state := state) potential
@@ -241,8 +243,8 @@ value. -/
     sourceSafe (fun point => by rw [Safe.Meaning.meaning_apply]; exact whole _ sourceSafe _)
     (done (Syntax.Core.Phrase.var .head) (Safe.var _))
 
-/-- BIND-RETURN, lifted. A lifted return bound into a body charges the body at the
-returned value. -/
+/-- Binding a lifted return to a continuation gives the same bound as applying
+the continuation to the returned value. -/
 @[trust_claim] theorem bindLiftReturn (value : Syntax.Core.Phrase current (.val first))
     (body : Syntax.Core.Phrase (first :: current) (.code right (.sum state ty)))
     (safe : Safe (Syntax.Core.Phrase.bind (Syntax.Core.Phrase.lift (Syntax.Core.Phrase.ret value))
@@ -266,9 +268,8 @@ returned value. -/
     Measure.lintegral_dirac _ _ (fibers_measurable potential (fiber body bodySafe point))]
   exact (bodyReads bodySafe (_, point)).2
 
-/-- BIND-FLIP. A literal flip of `num / den` bound into a body charges the true
-side `num` times and the false side `den - num` times, over `den` times the
-scale. -/
+/-- For a coin with probability `num / den`, weight the true branch by `num`
+and the false branch by `den - num`. Multiply the common scale by `den`. -/
 @[trust_claim] theorem bindFlip (num den : Nat) (positive : 1 ≤ den) (bounded : num ≤ den)
     (body : Syntax.Core.Phrase (.bool :: current) (.code right (.sum state ty)))
     (safe : Safe (Syntax.Core.Phrase.bind
@@ -331,8 +332,8 @@ scale. -/
     (ENNReal.mul_le_mul_left (bodyReads bodySafe (false, point)).2 _)
     (ENNReal.mul_le_mul_left (bodyReads bodySafe (true, point)).2 _)
 
-/-- CASES. A case split charges its selected branch, each branch over the other's
-scale. -/
+/-- Only the selected branch contributes. Multiply each branch's bound by the
+other branch's scale to give them a common denominator. -/
 @[trust_claim] theorem cases {left' right' : Syntax.Type.Ty} {grade : Syntax.Type.Grade}
     (scrutinee : Syntax.Core.Phrase current (.val (.sum left' right')))
     (onLeft : Syntax.Core.Phrase (left' :: current) (.code grade (.sum state ty)))
@@ -372,8 +373,9 @@ scale. -/
 
 /-! ### The loop -/
 
-/-- DRIFT. A step whose expected potential falls by the rate at every state, read
-in ℕ over its scale, runs as a safe state loop from any safe start. -/
+/-- If the expected potential decreases by at least the specified rate at
+every state, the state loop is safe from any safe initial state. We express
+the rate as a natural number divided by the scale. -/
 @[trust_claim] theorem stateLoop_safe {grade : Syntax.Type.Grade}
     (init : Syntax.Core.Phrase context (.val state)) (initSafe : Safe init Measure.Set.univ)
     (step : Syntax.Core.Phrase (state :: context) (.code grade (.sum state ty)))

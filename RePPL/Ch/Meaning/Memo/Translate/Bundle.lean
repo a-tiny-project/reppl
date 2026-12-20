@@ -2971,8 +2971,8 @@ theorem Spine.embed {tree : StoreTree} {base : Ctx}
       rw [Sound.ret_embed _ (Safe.ret valSafe) valSafe, SFinite.pure_bind, valEq]
       rfl
 
-/-- SOUNDNESS. Any multi-store spine derivation refines its source program's law
-on every safe region. -/
+/-- A derivation for a sequence of stores refines the source program's law on
+every safe region. -/
 @[trust_claim] theorem Spine.lawRefines {tree : StoreTree} {base : Ctx} {grade : Grade} {ty : Ty}
     {program out : Code base grade ty} (spine : Spine tree base .nil [] program out) :
     Rewrite.LawRefines program out := by

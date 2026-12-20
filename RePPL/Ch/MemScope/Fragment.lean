@@ -7,35 +7,35 @@ public import RePPL.Ch.Meaning.Safe.Equations
 public import RePPL.Ch.Meaning.Safe.Normalize
 public import RePPL.Ch.Meaning.FirstOrder.MemoProduct
 
-/-!
-# The supported scope
+/-! # Which programs can use the cache theorem?
 
-`Frag` is the fragment of phrases the cache theorem covers, by constructor. A
-program gets its certificate by building a derivation of `Frag`, and no rule asks
-for a law of the whole program.
+A derivation of `Frag` establishes that a program belongs to the fragment
+covered by the theorem. We build the derivation one constructor at a time. The
+rules `pureCode` and `pureVal` let us use the source law for a subterm that
+reads only data variables. A table handle is a way to look up data. A subterm
+that captures a handle needs its own rule.
 
-The boundary is one rule, `pureCode` and `pureVal`: a subterm that reads only data
-variables is drawn as its source law. A table handle in scope is not data, so a
-phrase that captures one cannot use the rule, and every operator with no rule of
-its own is refused while a handle is in its scope.
+Consider `normalizeTotal`. It classifies the mass of its body at a fixed
+table. This operation is nonlinear in the distribution over tables. If the
+body can read a previously unread cell, drawing the cell on the first lookup
+can change the law. For example, a model can report zero mass half the time
+with a fixed table and never report zero mass when sampling on the first
+lookup.
 
-**Normalization is a certified barrier.** `normalizeTotal` has no rule of its own.
-It classifies its body's mass at each fixed table, which is nonlinear in the
-table's law, so no rule of `Comp`'s form can hold for a body that reads an unread
-cell (`Tests.Ch.MemScope.Falsifiers`: the source reports zero mass half the time and
-a fresh-on-first-read cache never does). A body that has already bound the cells it
-reads as data variables takes `pureCode`: the read happens at the barrier, outside
-the normalizer, and the normalizer sees a fixed value. That is the source's own
-order, so the barrier changes no law.
+We can read the cells before normalization and bind their values as data. The
+normalizer then sees fixed values, as in the source program, and `pureCode`
+applies.
 
-Refused here, each by the absence of a rule, not by a premise:
-- `normalizeTotal` with a handle in its scope.
-- `fix` and `vmap` with a handle in scope. `fix` needs a limit rule; `vmap` needs
-  initialize-once across lanes.
-- A table result that is not data (a nested table or a thunk), and an initializer
-  that reads a handle, because `mem` takes its initializer's captures as data.
-- `superpose`, `promote`, `fail`, `sumCases` over handles, and data holding handles.
--/
+The following cases have no rule in this fragment.
+
+- `normalizeTotal`, `fix` and `vmap` with a handle in scope. A rule for `fix`
+  would need a limit argument. A rule for `vmap` would have to account for
+  initializing a cell once across lanes.
+- A table returning a thunk or a nested table, or an initializer that captures
+  a handle. The rule for `mem` requires data for the captured variables and
+  result.
+- `superpose`, `promote`, `fail`, case analysis with `sumCases` over handles,
+  and data containing handles. -/
 
 @[expose] public section
 

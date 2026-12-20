@@ -29,8 +29,6 @@ namespace Phrase
 
 section Walk
 
--- Nothing takes an algebra apart by its constructor, so Lean generates no
--- injectivity theorems for it.
 set_option genInjectivity false in
 /-- An algebra for `Phrase.walk`: one field per constructor, named for it.
 A field takes the constructor's arguments, raw children among them, then one
@@ -758,8 +756,6 @@ end Walk
 
 section WalkLazy
 
--- Nothing takes an algebra apart by its constructor, so Lean generates no
--- injectivity theorems for it.
 set_option genInjectivity false in
 /-- An algebra for `Phrase.walkLazy`: as `Phrase.Algebra`, with each child's
 result delayed behind `Unit`. A field that never forces a child never

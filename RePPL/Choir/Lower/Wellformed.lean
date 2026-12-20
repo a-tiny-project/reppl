@@ -6,24 +6,19 @@ meta import Trust.Claim
 
 @[expose] public section
 
-/-! Module well-formedness, and that `emitUnchecked` produces it.
+/-! # Resolving the operands of a lowered module
 
-A `church` module is an arbitrary tree of operands, and an operand is a de
-Bruijn level. Nothing in `RePPL/Choir/Dialect.lean` stops a module from naming
-a level no operation ever defined. Such a module has no meaning -- every store
-lookup in `RePPL/Choir/Semantics.lean` misses and the semantics answers `none`
--- so the semantics does not need this predicate to be total. The lowering does
-need it, because "the bytes decode" and "the operands resolve" are different
-claims and only the second one is about the program.
+Decoding the bytes of a `church` module can succeed even if an operand names a
+level that no operation defined. The evaluator looks up that level in the
+store and returns `none` when the lookup fails.
 
-Well-formedness here is the scope discipline and nothing else: every operand
-names a level an earlier operation defined, and an operation spends exactly the
-levels `Op.levels` says it spends. Types are not checked. The reason is that
-the type discipline is already carried by the source: `emitUnchecked` is a recursion over
-an intrinsically typed `Phrase`, so a lowered operation's operands have the
-types its result type implies by construction, and the semantics reads every
-operand back at the type it expects anyway.
--/
+Here we prove that `emitUnchecked` respects scope. Each operand names a level
+defined earlier, and each operation uses exactly the number of levels
+specified by `Op.levels`.
+
+This predicate concerns scope alone. The source `Phrase` already carries its
+typing derivation, and the evaluator looks up each operand at the expected
+type. -/
 
 set_option autoImplicit false
 

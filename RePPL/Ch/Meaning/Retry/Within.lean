@@ -287,8 +287,8 @@ attempt's law there. -/
       | inl _ => exact (SFinite.pure_bind _ _).trans (within_least attempt safe outer member fuel)
       | inr _ => exact SFinite.pure_bind _ _
 
-/-- BOUNDED RETRY, read. At each environment a bounded retry means `withinLaw`
-of the attempt's law there at the fuel's value. -/
+/-- In each environment the law of a bounded retry is `withinLaw` applied to
+the attempt's law and the number of attempts available there. -/
 @[trust_claim] theorem retryWithin_get (fuel : Syntax.Core.Phrase context (.val .nat))
     (attempt : Syntax.Core.Phrase context (.code .prob (.sum .unit ty)))
     {region : Safe.Region context}
@@ -319,9 +319,9 @@ at zero, and a probability bound into probabilities otherwise. -/
       | inl _ => exact withinLaw_probability law fuel
       | inr value => exact SFinite.pure_probability _ _
 
-/-- BOUNDED RETRY, promoted. A bounded retry is safe and has mass one wherever
-its fuel and attempt are safe, so it always promotes, even when its attempt
-always rejects. -/
+/-- A bounded retry reports exhaustion as an outcome. Its mass is therefore
+one even when every attempt rejects. We can promote it wherever the budget and
+attempt are safe. -/
 @[trust_claim] theorem _root_.RePPL.Ch.Meaning.Safe.promote_retryWithin
     (fuel : Syntax.Core.Phrase context (.val .nat))
     (attempt : Syntax.Core.Phrase context (.code .prob (.sum .unit ty)))

@@ -26,8 +26,9 @@ open Probability Probability.QuasiBorel
 
 variable {context : Syntax.Core.Ctx} {ty : Syntax.Type.Ty}
 
-/-- RETRY AT THE LAW. A retry means the geometric series of its attempt's
-accepted part, at the attempt's rejection mass. -/
+/-- Let `r` be the rejection mass of one attempt. The law of retrying is the
+sum of the accepted measure scaled by `1, r, r², …`. Each factor accounts for
+one more preceding rejection. -/
 @[trust_claim] theorem retry_geometric
     (attempt : Syntax.Core.Phrase context (.code .prob (.sum .unit ty)))
     {region : Safe.Region context} (safe : Safe (Surface.Derived.Retry.retry attempt) region)

@@ -223,8 +223,8 @@ at every point the pins admit, it reads every short approximant within its row. 
                   reads).operator
                 family point)
 
-/-- STEP. A child's positive reading exists on a region, and at every point
-the pins admit, it reads every short approximant within its row. -/
+/-- A positive reading of the child exists on the region. At each point
+satisfying the pins, the row bounds its use of every short approximation. -/
 @[trust_claim] def Steps (sorts : Sorts state count)
     (scope : Safe.FixScope state result context current) (invariant : Safe.Invariant state context)
     (region : Safe.Region current) (pins : region.space.Carrier → Prop) {grade : Syntax.Type.Grade}
@@ -283,8 +283,8 @@ theorem bool_discrete :
     (Space.Types.space .bool).toMeasurable = Measure.Space.discrete Bool :=
   QuasiBorel.Space.toMeasurable_of_standardBorel_real Syntax.FirstOrder.bool.standardBorel
 
-/-- FLIP. A literal flip comes up true with the literal's probability, at every
-point of every region where it is safe. -/
+/-- A coin with literal probability `p` returns true with probability `p`
+throughout its region of safety. -/
 @[trust_claim] theorem flip_true (literal : Syntax.Type.Domain.RatIn .unitInterval)
     {region : Safe.Region current}
     (safe : Safe (Syntax.Core.Code.flip (context := current) literal) region)
@@ -307,8 +307,6 @@ point of every region where it is safe. -/
         Syntax.Core.Code (.real .unitInterval :: current) .prob .bool)
       Measure.Set.univ := by safe
   rw [Safe.Meaning.meaningOn_eq_meaning _ everywhere safe point]
-  -- The continuation returns the threshold test at each draw, so the bind is
-  -- the draw's pushforward under it.
   let test := Hom.comp (Safe.Meaning.meaning _ valueSafe)
     (Space.pair (Hom.identity (Space.Types.space (.real .unitInterval)))
       (Hom.constant _ _ point.val))
@@ -332,7 +330,6 @@ point of every region where it is safe. -/
     exact Measure.Space.discrete_measurable _
   rw [SFinite.bind_val, kernel, Measure.Measure.bind_deterministic,
     Measure.Measure.map_apply _ _ _ @trueMeasurable]
-  -- The draw is the uniform law; the test reads `u < p` at the literal.
   have uniform : Safe.Meaning.meaning (Syntax.Core.Uniform (context := current)) sourceSafe
         point.val = Space.Primitive.uniformLaw :=
     Safe.Rules.prim_apply .uniform .argsNil _ Safe.argsNil _
@@ -356,7 +353,6 @@ point of every region where it is safe. -/
         (RePPL.Ch.Carrier.Threshold.thresholdValue literal)
     simp
   rw [counted] at atTrue
-  -- The uniform law read across the first-order comparison is `uniform01`.
   rw [← atTrue, uniform, ← Space.Primitive.uniformLaw_toGiry]
   show _ = ((SFinite.ofProbability Space.Primitive.uniformLaw).val.map
         (Space.Comparison.toAtomic (Syntax.FirstOrder.real .unitInterval))
@@ -398,7 +394,8 @@ makes no calls. -/
   rw [(whole region safe point).univ_eq_one, ENNReal.sub_self, ENNReal.mul_zero, Row.charge_none]
   exact ⟨ENNReal.le_refl _, ENNReal.le_refl _⟩
 
-/-- OWN. A child that never names `again` and has mass one makes no calls. -/
+/-- A child of mass one that never mentions `again` makes no recursive calls.
+-/
 @[trust_claim] theorem own {grade : Syntax.Type.Grade} {ty : Syntax.Type.Ty}
     (phrase : Syntax.Core.Phrase current (.code grade ty)) (omitted : scope.omits phrase = true)
     (safe : Safe phrase region) (whole : Whole phrase) :
@@ -428,7 +425,7 @@ one sort at every pinned point makes one call of that sort. -/
     ← sorted point pinned]
   exact shortfall
 
-/-- CALL. A call of `again` at a state of one sort at every pinned point makes
+/-- If the argument to `again` has the same sort at all pinned points, count
 one call of that sort. -/
 @[trust_claim] theorem call (argument : Syntax.Core.Phrase current (.val state))
     (omitted : scope.omits argument = true) (safe : Safe argument region)
@@ -488,8 +485,8 @@ calls, then its body's on every drawn value, over the product of their scales. -
     rw [ENNReal.one_mul] at weighed
     exact weighed
 
-/-- BIND. A bind that names `again` makes its source's calls, then its body's
-on every drawn value, over the product of their scales. -/
+/-- A bind makes the calls of its source and then those of the body at the
+sampled value. The combined scale is the product of the two scales. -/
 @[trust_claim] theorem bind {left right : Syntax.Type.Grade} {first ty : Syntax.Type.Ty}
     (source : Syntax.Core.Phrase current (.code left first))
     (body : Syntax.Core.Phrase (first :: current) (.code right ty))
@@ -528,8 +525,9 @@ value's equality in the continuation's pins without adding calls or scale. -/
     ((region.extendMap first) (Safe.meaningOn value region safe point, point))
     ⟨pinned, rfl⟩
 
-/-- BIND-RETURN. Binding a pure `ret` preserves the bound value's equality in
-the continuation's pins without adding calls or scale. -/
+/-- Binding a pure `ret` lets us record the equality between the bound
+variable and its value in the continuation's pins. The call counts and scale
+stay the same. -/
 @[trust_claim] theorem bindRet {right : Syntax.Type.Grade} {first ty : Syntax.Type.Ty}
     (value : Syntax.Core.Phrase current (.val first))
     (body : Syntax.Core.Phrase (first :: current) (.code right ty))
@@ -579,8 +577,8 @@ bound value's equality in the continuation's pins without adding calls or scale.
     ((region.extendMap first) (Safe.meaningOn value region safe point, point))
     ⟨pinned, rfl⟩
 
-/-- BIND-LIFT-RETURN. Binding a lifted `ret` preserves the bound value's
-equality in the continuation's pins without adding calls or scale. -/
+/-- Binding a lifted `ret` records the returned value in the continuation's
+pins without changing the call counts or scale. -/
 @[trust_claim] theorem bindLiftRet {right : Syntax.Type.Grade} {first ty : Syntax.Type.Ty}
     (value : Syntax.Core.Phrase current (.val first))
     (body : Syntax.Core.Phrase (first :: current) (.code right ty))
@@ -596,7 +594,7 @@ equality in the continuation's pins without adding calls or scale. -/
       bodyRow :=
   bindLiftRetBy value body named omitted safe bodySteps
 
-/-- RESCALE. A row's calls and scale may grow by one factor. -/
+/-- Multiply the call counts and the scale of a row by the same factor. -/
 @[trust_claim] theorem rescale {grade : Syntax.Type.Grade} {ty : Syntax.Type.Ty}
     {phrase : Syntax.Core.Phrase current (.code grade ty)} {row : Row count}
     (steps : Steps sorts scope invariant region pins phrase row) (factor : Nat) :
@@ -617,9 +615,9 @@ equality in the continuation's pins without adding calls or scale. -/
   rw [scaled, ENNReal.natural_mul, ENNReal.mul_assoc]
   exact ENNReal.mul_le_mul_left shortfall _
 
-/-- CASES. A case split that names `again`, whose scrutinee takes its left side
-at every pinned point, makes its left branch's calls. The right branch need
-only read. -/
+/-- If the scrutinee selects the left branch at every pinned point, only that
+branch contributes calls to `again`. We still need an interpretation of the
+right branch. -/
 @[trust_claim] theorem casesLeft {left right ty : Syntax.Type.Ty} {grade : Syntax.Type.Grade}
     (scrutinee : Syntax.Core.Phrase current (.val (.sum left right)))
     (first : Syntax.Core.Phrase (left :: current) (.code grade ty))
@@ -673,10 +671,9 @@ only read. -/
   rw [(reading family point).2 value selected]
   exact secondWithin bound family short _ pinned
 
-/-- CASES, either side (environment-aware). A case split that names `again`,
-whose scrutinee need not be decided at the pinned points, makes at most the
-calls of a row both branches step within: at every point the selected branch is
-within it. -/
+/-- When the environment and pins leave the choice of branch open, a common
+bound on the calls to `again` in both branches also bounds the calls in the
+selected branch. -/
 @[trust_claim] theorem casesEitherBy {sortOf : invariant.space.Carrier → Fin count}
     {left right ty : Syntax.Type.Ty} {grade : Syntax.Type.Grade}
     (scrutinee : Syntax.Core.Phrase current (.val (.sum left right)))
@@ -704,9 +701,9 @@ within it. -/
       rw [(reading family point).2 value selected]
       exact secondWithin bound family short _ pinned
 
-/-- CASES, either side. A case split that names `again`, whose scrutinee need
-not be decided at the pinned points, makes at most the calls of a row both
-branches step within: at every point the selected branch is within it. -/
+/-- If both branches satisfy the same row of call bounds, so does the case
+split. We need not know which branch the scrutinee selects at each pinned
+point. -/
 @[trust_claim] theorem casesEither {left right ty : Syntax.Type.Ty} {grade : Syntax.Type.Grade}
     (scrutinee : Syntax.Core.Phrase current (.val (.sum left right)))
     (first : Syntax.Core.Phrase (left :: current) (.code grade ty))
@@ -733,11 +730,13 @@ theorem lintegral_draw (measure : Measure.Measure (Space.Types.space .bool).toMe
   rw [bool_discrete]
   exact fun measure => Measure.lintegral_bool measure function
 
-/-- SPLIT. A bind that names `again`, of a Boolean draw that never names it and
-comes up true with probability `share / total` at every point, makes the true
-body's calls with that weight and the false body's with the rest. Both bodies
-share one scale. At a total of zero the law premise reads no probability, and
-the row's scale of zero fails `check`. -/
+/-- Suppose a Boolean draw makes no calls to `again` and returns true with
+probability `share / total` at every point. The expected call count of the
+bind is the average of the two branches' counts weighted by their
+probabilities. The branches must use a common scale.
+
+At `total = 0` the law premise specifies no probability. The resulting row has
+scale zero and fails `check`. -/
 @[trust_claim] theorem split {right : Syntax.Type.Grade} {ty : Syntax.Type.Ty}
     (source : Syntax.Core.Phrase current (.code .prob .bool))
     (body : Syntax.Core.Phrase (.bool :: current) (.code right ty))
@@ -773,7 +772,6 @@ the row's scale of zero fails `check`. -/
     trueWithin bound family short ((region.extendMap .bool) (true, point)) ⟨pinned, rfl⟩
   have atFalse :=
     falseWithin bound family short ((region.extendMap .bool) (false, point)) ⟨pinned, rfl⟩
-  -- The draw's two point masses: total·p = share and total·(1 − p) = total − share.
   have parts : ENNReal.add (drawn (Measure.Set.singleton false))
         (drawn (Measure.Set.singleton true)) = ENNReal.one := by
     have weighed := (lintegral_draw drawn fun _ => ENNReal.one).symm.trans
@@ -790,7 +788,6 @@ the row's scale of zero fails `check`. -/
     rw [← ENNReal.add_sub_cancel_right (ENNReal.natural_finite share)
         (left := ENNReal.mul (natural total) _),
       both, ENNReal.add_sub_cancel_right (ENNReal.natural_finite share)]
-  -- The bind's mass weighs the two bodies' masses by the draw.
   have massed := SFinite.bind_univ (SFinite.ofProbability (Safe.meaningOn source region safe point))
     (Hom.comp
       (((Safe.fixChild (scope.cons .bool) body (Safe.denoteOn body (region.extend .bool))
@@ -825,7 +822,8 @@ the row's scale of zero fails `check`. -/
     · rw [ENNReal.mul_mul_mul_comm, law point]
       exact ENNReal.mul_le_mul_left atTrue.2 _
 
-/-- SPLIT at a literal flip of `num / den`, whose share needs no law. -/
+/-- For a coin with literal probability `num / den` we can weight the branches
+directly, without supplying a separate proof of the coin's law. -/
 @[trust_claim] theorem splitFlip {right : Syntax.Type.Grade} {ty : Syntax.Type.Ty} (num den : Nat)
     (positive : 1 ≤ den) (bounded : num ≤ den)
     (body : Syntax.Core.Phrase (.bool :: current) (.code right ty))
@@ -867,7 +865,8 @@ the row's scale of zero fails `check`. -/
     (ENNReal.finSum_le count fun column =>
       ENNReal.mul_le_mul_right (ENNReal.natural_le (more column)) _)
 
-/-- WEAKEN. A row may grow to more calls at the same scale. -/
+/-- A larger upper bound on the call counts at the same scale is also valid.
+-/
 @[trust_claim] theorem weaken_row {grade : Syntax.Type.Grade} {ty : Syntax.Type.Ty}
     {phrase : Syntax.Core.Phrase current (.code grade ty)} {row larger : Row count}
     (steps : Steps sorts scope invariant region pins phrase row) (scaled : row.scale = larger.scale)
@@ -877,9 +876,9 @@ the row's scale of zero fails `check`. -/
 
 /-! ### Mass one -/
 
-/-- MASS-ONE. A generator whose body steps at every sort within rows that
-`Subcritical.check` certifies reaches mass one: `promote` accepts it on every
-region where `fix` is safe. -/
+/-- If the body at each sort satisfies the call bounds certified by
+`Subcritical.check`, the generator has mass one. We can apply `promote` on any
+region where the underlying `fix` is safe. -/
 @[trust_claim] theorem promote_safe (sorts : Sorts state count)
     {init : Syntax.Core.Phrase context (.val state)}
     {body : Syntax.Core.Phrase (state :: .arrow state (.thunk .sfin result) :: context)
@@ -1056,15 +1055,17 @@ unfolding at that rank has no shortfall. -/
         · exact ENNReal.le_antisymm atMost (ENNReal.sub_eq_zero_iff_le.mp gap)
   exact ⟨whole _ _ rfl⟩
 
-/-- RANKED. A generator whose body, pinned at each rank, calls only states of
-lower rank in a well-founded order reaches mass one: the least fixed point has
-mass one below each rank, so one more unfolding at that rank has no shortfall.
-The calls may fan out without bound in number or mean, and the order may be
-lexicographic. A drift rule cannot replace this one: a margin on the expected
-potential bounds the expected number of steps, and a ranked recursion need not
-have finitely many on average. On pairs ordered lexicographically, a step from
-`(m, n + 1)` to `(m, n)` and from `(m + 1, 0)` to `(m, N)` with `N` of infinite
-mean always stops, after infinitely many steps on average. -/
+/-- Suppose every recursive call goes to a state of strictly lower rank in a
+well-founded order. The generator has mass one. By induction the least fixed
+point has mass one at every lower rank, so unfolding once at the current rank
+gives mass one there too. We need no bound on the number of calls or its
+expectation.
+
+For example, order pairs of natural numbers lexicographically. From `(m, n +
+1)` move to `(m, n)`. From `(m + 1, 0)` move to `(m, N)`, where `N` has
+infinite mean. Starting at `(1, 0)` the program terminates but has infinite
+expected running time. A fixed positive drift bound on a potential finite at
+the start would imply finite expected running time. -/
 @[trust_claim] theorem promote_ranked {α : Type} {lt : α → α → Prop} (wellFounded : WellFounded lt)
     (rank : (Space.Types.space state).Carrier → α) {init : Syntax.Core.Phrase context (.val state)}
     {body : Syntax.Core.Phrase (state :: .arrow state (.thunk .sfin result) :: context)

@@ -9,41 +9,29 @@ meta import RePPL.Inference.Core.Tactic.Options
 
 /-! # Learning overhypotheses
 
-Kemp, Perfors and Tenenbaum's [2007 journal
-article](https://doi.org/10.1111/j.1467-7687.2007.00585.x) learns regularities across categories
-while learning their individual feature distributions. This file writes the original
-feature-variability model with its latent variables retained. The ontological-kind extension
-awaits its own source check against the landed shared relational source; no posterior figures
-are reproduced yet.
+What can observations from one category teach us about another? In [Kemp,
+Perfors and Tenenbaum
+(2007)](https://doi.org/10.1111/j.1467-7687.2007.00585.x), categories share a
+distribution over feature proportions.
 
-The model uses Gamma(1,1), the exponential distribution with mean one, for concentration.
-Population proportions are uniform on the simplex, and each category's proportions have a
-Dirichlet distribution centered there. The observed model scores the multinomial count
-probability, including its coefficient. Feature dimensions are independent copies at their
-respective sizes. The parameters have the article's full positive and simplex support.
+We draw a concentration from `Gamma(1, 1)`, an exponential distribution with
+mean one, and population proportions uniformly on the simplex. Each category
+draws its proportions from a Dirichlet distribution centered on the population
+proportions. We score observed counts with their multinomial probability,
+including the multinomial coefficient. Each feature dimension has an
+independent copy of this hierarchy at its own size.
 
-`forward` draws the same hierarchy and generates each category's categorical observations. Its
-argument contains one list of unit tokens per category; a list's length is that category's
-sample size. Counts can be recovered by tallying its observed indices. The returned category and
-observation lists are in reverse generation order. No count truncation, fixed concentration or
-learned population proportion replaces the original source. `Forward.lean` runs it on a
-one-marble, two-color sample.
+`forward` draws the same latent variables and generates observations. Pass one
+list of unit values per category. Its length gives the number of observations
+to draw. The returned categories and observations are in reverse order of
+generation. We can tally the observed indices to recover counts.
+`Forward.lean` illustrates the model with one marble and two colors.
 
-Inference may use existing `derive`, `apply_rule` scripts and families unchanged. No
-paper-specific conjugacy, collapsed likelihood, parameter integration or inference kernel is
-supplied here. Posterior results are not reproduced where those routes do not apply.
-
-The journal article has nine Dirichlet density panels (Fig. 2),
-hierarchical and fixed-hyperparameter marginal curves (Fig. 3), six new-tribe predictions (Fig.
-4), six feature-choice probabilities and standard errors (Fig. 5), the concentration-learning
-curve and twelve marginal panels (Fig. 6), and four ontological-choice probabilities plus a 6×6
-co-kind matrix (Fig. 7). These remain unverified. Fig. 1 and the training/test stimulus panels
-define the models and inputs.
-
-`provenance.json` records public source pins. The original unlicensed Matlab archive stays
-outside the repository and was never executed. Its model training counts are distinct from the
-human participant data in the studies the paper discusses. Those human records have not been
-retrieved. -/
+This example covers the feature variability model. The ontological kind
+extension and the posterior comparisons in Figures 2–7 require further work.
+The training counts in the authors' Matlab archive describe inputs to the
+model. They are distinct from the human responses in the experiments. Neither
+the archive nor those responses are included. -/
 
 set_option reppl.derive.production true
 
@@ -55,7 +43,6 @@ open scoped RePPL
 
 open RePPL.Ch RePPL.Ch.Syntax.Type RePPL.Distributions
 
--- ANCHOR: overhypothesis-model
 ch def uniformConcentration over context {dimension : Nat} ⊢ ℝ>0^[dimension + 1] :=
   ⟨(_lane : Fin [dimension + 1]) ↦ 1⟩
 
@@ -91,9 +78,6 @@ ch def model {dimension : Nat} (categories : List (ℕ^[dimension + 1]))
     parameters := weights :: parameters
   return ((concentration, mean), parameters)
 
--- ANCHOR_END: overhypothesis-model
-
--- ANCHOR: overhypothesis-forward
 ch def forwardCategory {dimension : Nat} (concentration : ℝ>0)
     (mean : ℝ>0^[dimension + 1]) (draws : List Unit)
     ⊢ Prob ((ℝ>0^[dimension + 1]) × List (Fin [dimension + 1])) := do
@@ -114,6 +98,5 @@ ch def forward {dimension : Nat} (categories : List (List Unit))
     let generatedCategory ← forwardCategory concentration mean draws
     generated := generatedCategory :: generated
   return ((concentration, mean), generated)
--- ANCHOR_END: overhypothesis-forward
 
 end Examples.Papers.KempPerforsTenenbaum2007.Model

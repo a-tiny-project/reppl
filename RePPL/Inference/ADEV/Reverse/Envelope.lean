@@ -58,9 +58,9 @@ private theorem mul_unitJet_left (w : Jet.denote base) :
   · show add (mul (selection.ofRat 0) w.1.val) (mul (selection.ofRat 1) w.2.val) = w.2.val
     rw [ofRat_zero, ofRat_one, zero_mul, one_mul, zero_add]
 
-/-- A pure `let` bind (`bind (.ret value) continuation`) satisfies `BindIntegrable`
-for ANY sound continuation (including stochastic multi-site continuations), with
-no extra envelope obligation beyond admissibility of `value`. -/
+/-- For `bind (.ret value) continuation`, admissibility of `value` and
+soundness of the continuation suffice to prove `BindIntegrable`. Even a
+continuation with several random draws needs no additional envelope here. -/
 @[trust_claim] theorem bindIntegrable_of_ret {context : Ctx} {first ty : Ty} {right : Grade}
     {environment : FirstOrderContext context} {firstType : FirstOrder first}
     {result : FirstOrder ty} {value : Val context first} (valuePure : Pure value)
@@ -182,9 +182,9 @@ theorem listSum_hasRealIntegral {α : Type} {space : Space α} {f : α → selec
   | [] => zero_hasRealIntegral meas
   | x :: xs => add_hasRealIntegral (each x) (listSum_hasRealIntegral meas m v each xs)
 
-/-- A categorical draw bound into ANY sound continuation (including stochastic
-Gaussian/neural mixture components!) satisfies `BindIntegrable` with zero extra
-envelope obligations. -/
+/-- A categorical draw has finite support. Once we establish `Sound` for the
+continuation, we can prove `BindIntegrable` without a separate envelope, even
+when the continuation makes further random choices. -/
 @[trust_claim] theorem bindIntegrable_of_categorical {context : Ctx} {count : Nat} [NeZero count]
     {ty : Ty} {right : Grade} {environment : FirstOrderContext context} {result : FirstOrder ty}
     {weights : context ⊢ ℝ≥0^[count]} (weightsPure : Pure weights)
@@ -1042,9 +1042,10 @@ Gaussian ELBOs with arbitrarily deep neural mean/variance encoders!). -/
     exact ((hAtDraw one).add (hAtDraw (Dedekind.neg one))).div
       (ScalarDiffAt.const (selection.ofRat 2) _) h2ne
 
-/-- `Regular` for a `gaussian` draw bound into ANY continuation whose
-expectation `contExp(z, coords)` is `Normal.Quadratic` in the standard draw `ε`
-and `ScalarDiffAt` at `ε = ±1` (handles multi-site Gaussian `ELBO`s inductively!). -/
+/-- A Gaussian draw followed by a continuation is regular under the following
+conditions on the continuation's expectation. It is quadratic in the standard
+draw `ε` and satisfies `ScalarDiffAt` at `ε = ±1`. We can apply this result
+repeatedly to objectives with several Gaussian draws. -/
 @[trust_claim] theorem regular_of_bindGaussian_iterated {ty : Ty} {euclidean : Euclidean ty}
     {valid : ty.denote base → Prop} {right : Grade}
     {argument : Val [ty] RePPL.Distributions.Normal.Polar.Proposal.parameterType}

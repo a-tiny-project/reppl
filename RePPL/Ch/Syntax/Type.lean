@@ -261,23 +261,17 @@ abbrev Children := List (List (List Nat))
 
 mutual
 
-/-- A data type in RePPL's generative modeling language (`λCh`), naming the kind
-of quantity a model parameter, latent variable, or observation can hold: numbers
-with support bounds, Booleans, text atoms, pairs, tagged choices, fixed-shape
-tensors, functions, suspended programs, and algebraic data such as lists.
+/-- A type in the modeling language λCh. For example, a model might take a
+probability (`𝕀`) and return a vector of `n` Boolean observations (`𝔹 ^ [n]`).
 
-`Ty` is the reified object-language type syntax. Base scalars cover `unit`,
-`bool`, `atom`, `nat`, and domain-refined `real d`, while compound types add
-`index shape`, `product`, `sum`, `arrow`, `tensor`, `thunk grade result`, and
-inductive `data`.
+Scalar types include `Unit`, `𝔹`, atoms, `ℕ` and reals with a specified
+domain. We build larger types from products (`τ × σ`), sums (`τ ⊕ σ`),
+functions (`τ → σ`), tensor shapes and their indices, suspended computations
+and inductive data such as `List τ`.
 
-**Obligations.** `Ty` classifies object-language syntax alone. Measure-theoretic
-carriers and native execution separately require compatibility evidence such as
-`FirstOrder`.
-
-**Surface spelling.** Written in `ch def` headers with mathematical notation:
-`Unit`, `𝔹`, `ℕ`, `ℝ`, `ℝ≥0`, `ℝ>0`, `𝕀`, `τ × σ`, `τ ⊕ σ`, `τ → σ`,
-`List τ`, and `τ ^ [n]`. -/
+`Ty` describes the syntax. Interpreting a type as a measurable space or
+compiling it for a particular runtime can require further evidence, e.g.
+`FirstOrder`. -/
 @[api programs]
 inductive Ty where
   /-- The type with one value. -/

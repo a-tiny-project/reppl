@@ -19,21 +19,13 @@ namespace RePPL.Distributions.Prelude.Categorical
 
 open RePPL.Ch RePPL.Ch.Syntax.Core RePPL.Ch.Syntax.Type
 
-/-- Picks one discrete outcome out of `count` numbered categories, choosing each
-category in proportion to its nonnegative weight in `weights` (for example,
-selecting a stimulus class, latent mixture component, or discrete action).
+/-- `let k ← categorical 3 weights` chooses one of three categories with
+probability proportional to its weight. If all weights are zero, each category
+has probability `1/3`.
 
-Returns a probability draw over `Fin [count]` (`Code context .prob (.index [count])`)
-from a static-length tensor `Val context (.tensor [count] (.real .nonneg))`.
-When all weights are zero, falls back to the uniform distribution across all
-`count` categories.
-
-**Obligations.** Requires `[NeZero count]` so at least one category exists.
-Delegates to `Categorical.Code.code`, with `categorical_law` holding
-unconditionally for all nonnegative weights.
-
-**Surface spelling.** `let k ← categorical 3 weights` inside a `ch def`
-`do`-block (available under `open RePPL`). -/
+In general, `weights` is a tensor of `count` nonnegative reals, `[NeZero
+count]` ensures that there is a category to select, and the type of the result
+is `Fin [count]`. See `categorical_law` for the distribution. -/
 @[api distributions, spelling] def categorical {context : Ctx} (count : Nat) [NeZero count]
     (weights : Val context (.tensor [count] (.real .nonneg))) :
     Code context .prob (.index [count]) :=

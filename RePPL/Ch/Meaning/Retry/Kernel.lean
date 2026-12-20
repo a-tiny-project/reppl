@@ -191,10 +191,9 @@ paths that first accept there. -/
       rw [lawMeasure_firstExit_succ same, lawMeasure_firstExit same count,
         retryLoop_exit_succ o attempt input]
 
-/-- RETRY ON THE CARRIERS. A retry's least law, read on the first-order
-carriers, is the rejection loop of a kernel that gives the attempt's law at
-the same input: it retries at the rejection mass and exits through the
-accepted part. -/
+/-- On first-order carriers the least law of a retry is the rejection loop of
+any kernel that gives the attempt's law at the same input. The loop repeats
+with the rejection mass and returns through the accepted part. -/
 @[trust_claim] theorem lawMeasure_retry
     (same : attempt input = FirstOrder.Values.lawMeasure .prob (.sum .unit o) law) :
     FirstOrder.Values.lawMeasure .sfin o
@@ -247,9 +246,8 @@ private theorem _root_.RePPL.Ch.Meaning.Safe.FirstOrder.FirstOrderInterpretation
     Safe.FirstOrder.FirstOrderInterpretation e o (Surface.Derived.Retry.retry attempt) :=
   ⟨Rule.retry_safe attempt a.safe⟩
 
-/-- RETRY KERNEL. A retry's kernel is the rejection loop of its attempt's
-kernel: it retries at the attempt's rejection mass and exits through its
-accepted part. -/
+/-- The kernel of a retry is the rejection loop of the attempt's kernel. Each
+rejection leads to another attempt at the same input. -/
 @[trust_claim] theorem _root_.RePPL.Ch.Meaning.Safe.FirstOrder.FirstOrderInterpretation.kernel_retry
     (i : Safe.FirstOrder.FirstOrderInterpretation e o (Surface.Derived.Retry.retry attempt))
     (a : Safe.FirstOrder.FirstOrderInterpretation e (.sum .unit o) attempt) :
@@ -485,8 +483,8 @@ retry's kernel there. -/
   Safe.FirstOrder.FirstOrderInterpretation.kernel_promote_apply
     (body := Surface.Derived.Retry.retry attempt) i r ρ
 
-/-- PROMOTED RETRY KERNEL. The promoted retry's kernel is the rejection loop of its
-attempt's kernel. -/
+/-- The kernel of a promoted retry is the rejection loop of the attempt's
+kernel. -/
 @[trust_claim] theorem
     _root_.RePPL.Ch.Meaning.Safe.FirstOrder.FirstOrderInterpretation.kernel_promote_retry
     (i : Safe.FirstOrder.FirstOrderInterpretation e o

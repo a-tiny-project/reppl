@@ -9,48 +9,30 @@ set_option autoImplicit false
 
 namespace RePPL.Ch.Syntax.Type
 
-/-- Whether a probabilistic program represents a normalized probability
-distribution or an unnormalized weighted measure. A prior or forward simulator
-that only draws random values has grade `prob` (total probability mass equal to
-`1`), whereas a model that reweights runs against observed data using `score`
-has grade `sfin` (an unnormalized s-finite measure whose total mass is the model
-evidence, which can be zero, finite, or infinite).
+/-- The kind of measure a computation describes.
 
-Separating these two grades in the type lets RePPL tell immediately whether a
-program can be sampled directly (`Prob τ`) or whether computing expectations and
-posterior draws requires an inference algorithm (`Measure τ`).
+A forward simulator, such as a coin flip, has type `Prob 𝔹`. If we weight each
+outcome by the likelihood of an observation using `score`, we obtain a model
+of type `Measure 𝔹`. Its total mass is the evidence for that observation.
 
-**Obligations.** Grading classifies syntax statically. Semantic meaning and
-safety theorems separately establish that a well-graded program denotes a law of
-the indicated kind.
-
-**Surface spelling.** Written in `ch def` return types as `Prob τ` (`.prob`)
-and `Measure τ` (`.sfin`). -/
+The grades `.prob` and `.sfin` record this distinction in the syntax. A
+separate safety proof establishes that the program denotes a measure of the
+specified kind. -/
 @[api programs]
 inductive Grade where
-  /-- Normalized probability computations whose total mass is `1`. -/
+  /-- A probability distribution, with total mass one. -/
   | prob
-  /-- Unnormalized s-finite measure computations, such as models conditioned
-  with `score`, whose total mass may be zero, finite, or infinite. -/
+  /-- An s-finite measure. Its total mass can be zero, finite and positive, or
+  infinite. -/
   | sfin
   deriving DecidableEq, Repr
 
 namespace Grade
 
-/-- Combine the grades of two sequential steps in a probabilistic program: the
-combined program stays a normalized probability distribution (`prob`) when both
-steps are normalized, and becomes an unnormalized measure (`sfin`) as soon as
-either step introduces likelihood weighting or another measure effect.
-
-Formally, `join` is the lattice join on `Grade` with `prob ≤ sfin`, used as the
-output grade of sequential composition (`Code.bind`).
-
-**Obligations.** Both sequentially composed computations must have grade `.prob`
-for their composite to remain normalized. Introducing any `score` elevates the
-joined grade to `.sfin`.
-
-**Surface spelling.** Applied implicitly by `do`-notation sequencing (`let x ← p`
-followed by `q`) when elaborating `Prob` and `Measure` computations. -/
+/-- The grade of a sequence of computations. In a `do` block, `let x ← p`
+followed by `q` has grade `.prob` if both computations have grade `.prob`.
+Otherwise the grade is `.sfin`. This is the join in the order `prob ≤ sfin`.
+-/
 @[api programs, implicit_reducible] def join : Grade → Grade → Grade
   | .prob, right => right
   | .sfin, _ => .sfin

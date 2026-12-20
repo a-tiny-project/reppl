@@ -32,8 +32,8 @@ open RePPL.Ch.Syntax.Binding.Append RePPL.Ch.Meaning.Space.Append
 
 variable {Γ Δ L : Ctx} {T T' : Ty}
 
-/-- FORWARD. A head cell is replaced by the cell of a function of its latent,
-where the reads are the second frame's reads at the function's value. -/
+/-- Replace the head cell by a cell for a function of its latent variable. We
+read the second frame at the value of that function. -/
 theorem same_of_forward {cell : Cell Δ L T} {cell' : Cell Δ L T'} {rest : Cells Δ L}
     {reads : Reads Δ (T :: L) Γ} {reads' : Reads Δ (T' :: L) Γ}
     (carry : (environment Δ).Carrier → Hom (space T) (space T'))
@@ -110,8 +110,8 @@ theorem Stepped.env {carry : Hom (space T) (space T')} : {Γ : Ctx} →
       Prod.ext (agrees safe.1 safe'.1 head latent residual)
         (rest.env safe.2 safe'.2 head latent residual)
 
-/-- FORWARD, by reads. A head cell is replaced by the cell of a function of its
-latent, under reads carried along the function. -/
+/-- Move from a latent variable to a function of it by carrying the reads
+along that function. -/
 theorem same_of_stepped {cell : Cell Δ L T} {cell' : Cell Δ L T'} {rest : Cells Δ L}
     {reads : Reads Δ (T :: L) Γ} {reads' : Reads Δ (T' :: L) Γ} (carry : Hom (space T) (space T'))
     (defined : Safe cell.place Measure.Set.univ → Safe cell.statistic Measure.Set.univ →

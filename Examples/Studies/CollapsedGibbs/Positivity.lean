@@ -252,7 +252,6 @@ section Gaussian
 open Examples.Studies.CollapsedFilter.Conjugate RePPL.Distributions Probability.Measure.Real
 open RePPL.Distributions.Normal.Statistic (State)
 
--- Consume the conjugate fold reading without unfolding its code.
 attribute [local irreducible] stateAfter earlierItems
 
 /-- A key's evidence stays positive along its conjugate updates. -/

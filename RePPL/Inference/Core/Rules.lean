@@ -134,11 +134,11 @@ priority that closes, unless the caller pins another. -/
 initialize obligationAttribute : TagAttribute ←
   registerTagAttribute `obligation "an obligation structure, whose templates are its routes"
 
-/-- The head of the request an answer, a plan of one, or an exhibit's agreement
-asks, the key its templates are registered under. An agreement is keyed by its
-request's head, as an answer to that request is: the request's agreement routes
-and its producers share the key, and each applies only at a goal of its own
-kind. An obligation is keyed by its own head. -/
+/-- Which key should we use to look up rules? For an answer, a plan and an
+agreement about an exhibit we use the head of the underlying request. We look
+through pullbacks and qualifications in any order. This lets producers and
+agreement rules share a key while applying to different goals. For an
+obligation we use its own head. -/
 def requestKey? (type : Expr) : MetaM (Option Name) := do
   let mut type ← whnfR type
   if type.isAppOfArity ``Refinement 1 then type ← whnfR type.appArg!
@@ -146,8 +146,6 @@ def requestKey? (type : Expr) : MetaM (Option Name) := do
     let some head := type.getAppFn.constName? | return none
     return if obligationAttribute.hasTag (← getEnv) head then some head else none
   let mut request ← instantiateMVars (type.getArg! 2)
-  -- A pullback asks its request along a map, and a qualified request asks its
-  -- guarantee's: both are read through, in any order and to any depth.
   while request.isAppOf ``Request.pullback || request.isAppOf ``Guarantee.qualify do
     request := request.appArg!
   return request.getAppFn.constName?
@@ -185,15 +183,14 @@ def agreementEquivalence? (environment : Environment) (declaration : Name) : Opt
   (registrationExtension.getState environment).findSome? fun entry =>
     if entry.declaration == declaration then entry.equivalence else none
 
-/-- The equivalence an agreement route is proved by: the route's value is
-`(equivalence …).mpr agreement`, where `agreement` is its last binder. The
-kernel checked that value against the route's statement, so the equivalence
-relates the route's conclusion to that binder's type, and the binder is
-necessary as well as sufficient. `none` for a route proved any other way,
-which may be sufficient only. -/
+/-- Find the equivalence that justifies an agreement rule. If the proof has
+the form `(equivalence …).mpr agreement` with `agreement` the final binder,
+that premise is necessary as well as sufficient for the conclusion. Other
+proofs can show sufficiency alone, so we return `none` for them.
+
+During export Lean can present a public theorem as an axiom. We have to ask
+explicitly for the proof when reading the declaration. -/
 def routeEquivalence? (declaration : Name) : MetaM (Option Name) := do
-  -- A public theorem's attributes run while exporting, which shows the theorem
-  -- as an axiom, and `value?` reads a theorem's proof only when asked.
   let some value ← withoutExporting do
       return (← getConstInfo declaration).value? (allowOpaque := true)
     | return none
@@ -449,13 +446,12 @@ initialize registerBuiltinAttribute {
     Ch.Registry.Provenance.record `reference_finite declName attributeKind
 }
 
-/-- A registered witness for an s-finiteness premise at every parameter, and
-the witness's name, when the reference at a parameter unfolds to a registered
-measure. -/
+/-- Look up a registered proof of s-finiteness for a reference measure or a
+family of reference measures and return it with its name. We check the form of
+the premise first to avoid reducing a program that indexes an unrelated
+request. -/
 def referenceFinite? (goal : MVarId) : MetaM (Option (Expr × Name)) := goal.withContext do
   let type ← instantiateMVars (← goal.getType)
-  -- These premises are direct `SFinite` claims or explicit families of them.
-  -- Do not reduce an unrelated request's potentially large program index.
   unless type.isAppOf ``Probability.Measure.Measure.SFinite ||
       (match type with | .forallE .. => true | _ => false) do
     return none

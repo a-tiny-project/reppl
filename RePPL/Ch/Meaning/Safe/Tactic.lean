@@ -535,17 +535,18 @@ meta def safeBeneath? (goal : MVarId) : MetaM (Option MVarId) := do
 
 mutual
 
-/-- Search for a safety goal's proof from the rules `rulesAt` gives at the
-phrase's head, below the goals on `path`. A complete proof of the exact
-statement before unfolding takes priority. The remaining candidates keep
-their order and individual budgets (`safeCandidate`). A `ch def` head at
-which `rulesAt` gives no rule is read through its definition
-(`declaredBody?`). A goal that comes back to its
-path (`SafeAncestor.returns?`) ends that candidate, and the next is tried. A goal whose region
-is not everywhere and that no rule closes is retried everywhere. A safety goal
-stated under binders is searched beneath them (`safeBeneath?`). A candidate
-that stopped at a limit makes the goal's outcome stopped unless another one
-closes it, so a limit is never read as a refusal. -/
+/-- Search for a proof of safety, starting with a proof of the goal as
+written. We then try the rules for the head of the phrase, in order and with a
+separate budget for each candidate. If a `ch def` has no registered rule, we
+inspect its body.
+
+We search beneath binders and abandon a candidate if a subgoal returns to an
+ancestor on `path`. When we cannot prove safety on the specified region we can
+still try the stronger claim of safety everywhere.
+
+If a rule matches but a premise fails, report the failure of that premise so
+we can identify the innermost missing rule. If any candidate ran out of
+resources and none succeeded, report that search stopped at a limit. -/
 meta partial def safeSearchNode (rulesAt : Name → MetaM (Array Name))
     (summary : Name → MetaM (Option Name))
     (heads : IO.Ref (Std.HashMap FVarId HypothesisHead)) (proved : IO.Ref SafeProved)
@@ -569,8 +570,6 @@ meta partial def safeSearchNode (rulesAt : Name → MetaM (Array Name))
         | .closed more => rest := rest ++ more
         | outcome => return outcome
       return .closed rest
-    -- A rule whose conclusion matches but whose premises fail reports the
-    -- premise's failure, which names the innermost head with no rule.
     let mut refusal : Option Exception := none
     let mut back : Option (Name × SafeReturn) := none
     let mut stop : Option MessageData := none

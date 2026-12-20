@@ -9,27 +9,29 @@ public meta import RePPL.Choir.Run.Packed
 
 set_option compiler.relaxedMetaCheck true
 
-/-! The verdict on a candidate, computed only where every check has passed.
+/-! # Checking a provisional run
 
-A run is confirmed when three things hold. Each constant the term names from
-the current file has checked, which covers the certificate because an answer's
-definition checks only when its proofs do. No constant the term names, imported
-ones included, rests on an axiom beyond `propext`, `Classical.choice` and
-`Quot.sound`. And the kernel finds the packed program that was lowered, its
-argument and result types included, definitionally equal to `Delivered.packed`
-of the term it came from, by reflecting the evaluated value back into an
-`Expr` (`RePPL.Ch.Surface.Reflect`) and comparing. That comparison trusts only
-the kernel: exposure, the compiler and the evaluation are all checked by it. A
-comparison that cannot finish, for a resource limit or an exception, leaves the
-run *unconfirmed*, which is neither confirmed nor invalidated.
+Suppose we run a sampler extracted from an answer while Lean is checking its
+proof. To confirm the run we have to check both the proof's assumptions and
+the identity of the program we compiled.
 
-The environment a verdict reads must be one in which every constant passed the
-kernel: ordinary elaboration once its checks resolve, or a clean checker's. A
-notebook's reactive lane may add constants without checking them, so it never
-computes a verdict. Two things hold that line. `RePPLRun.Candidate`,
-which is all a reactive lane needs, does not import this module. And every
-function here that computes a verdict refuses once its process has entered the
-reactive lane (`RePPLRun.Candidate.enterReactive`), whatever imported it. -/
+1. Check that the kernel accepted each declaration from this file that the
+   original term names. For a projection such as `answer.exhibit`, this
+   includes the definition of `answer` and hence its proof.
+2. Collect the axioms used by those declarations, the imported constants in
+   the term, and `Delivered.packed`. We allow `propext`, `Classical.choice`
+   and `Quot.sound`.
+3. Reflect the packed program back into a Lean expression and ask the kernel
+   whether it is definitionally equal to `Delivered.packed` applied to the
+   original term. This comparison includes the argument and result types.
+
+A failed check invalidates the run. If the kernel runs out of resources or
+raises an exception during the comparison, the run remains unconfirmed.
+
+A reactive notebook process can install unchecked declarations. It can import
+`RePPLRun.Candidate` on its own to prepare programs. Even if it imports this
+module, `requireClean` prevents it from issuing a verdict once it has called
+`enterReactive`. -/
 
 set_option autoImplicit false
 
@@ -39,36 +41,34 @@ namespace RePPLRun.Verdict
 
 open RePPL.Ch
 
-/-- Refuse in a process that has entered the reactive lane. -/
+/-- Reject a request for a verdict in a reactive notebook process. -/
 def requireClean : CoreM Unit := do
   unless (← Candidate.lane) == .clean do
     throwError "a verdict is computed only in a clean lane, and this process is reactive"
 
-/-- The axioms a confirmed run's certificate may rest on. -/
+/-- Axioms allowed in the dependencies of a confirmed run. -/
 def standardAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
-/-- The verdict on a run, once every earlier check has resolved. -/
+/-- The result of checking a candidate against its source. -/
 inductive _root_.RePPLRun.Verdict where
   | confirmed
   | invalidated (reason : MessageData)
   | unconfirmed (reason : MessageData)
 
-/-- The constants whose axioms `judge` audits, each once: every constant the
-term names before exposure, imported ones included, then `sources` and
-`Delivered.packed`, which the kernel comparison unfolds. A term that selects
-an answer's exhibit still names the answer, so its certificate is audited. -/
+/-- Collect each constant to audit once. We inspect the term before extracting
+the program so that `answer.exhibit` still names the answer and its proof.
+Include `sources` and the packing function the kernel unfolds during the
+comparison. -/
 def auditRoots (source : Expr) (sources : Array Name) : Array Name := Id.run do
   let mut roots := source.getUsedConstants
   for constant in sources.push ``RePPL.Choir.Run.Packed.Delivered.packed do
     unless roots.contains constant do roots := roots.push constant
   return roots
 
-/-- Judge a run whose packed program `lowered` came from `source`, where
-`sources` are the constants `source` names from the current file. Each of
-`sources` must have checked, and no constant `auditRoots` lists may rest on
-an axiom outside `standardAxioms`; an invalidation names each one that does,
-program definitions and certificates alike, with the axioms it rests on. Only
-then does the kernel compare `lowered` with `source`, packed. -/
+/-- Check that `checked` contains the declarations in `sources` and that all
+the dependencies of the run use only `standardAxioms`. If the audit fails,
+report the offending declarations and their axioms. Otherwise compare
+`lowered` with the packed source term in the kernel. -/
 def judge (checked : Kernel.Environment) (sources : Array Name) (source : Expr)
     (lowered : RePPL.Choir.Run.Packed) : CoreM Verdict := do
   requireClean
@@ -91,7 +91,8 @@ def judge (checked : Kernel.Environment) (sources : Array Name) (source : Expr)
     return .unconfirmed m!"the comparison of the program lowered with the term failed: \
       {error.toMessageData}"
 
-/-- Judge a candidate's packed program against its source. -/
+/-- Check the candidate's packed program against the source term recorded
+before evaluation. -/
 def _root_.RePPLRun.Candidate.judge (candidate : Candidate) (checked : Kernel.Environment) :
     CoreM Verdict :=
   Verdict.judge checked candidate.source.current candidate.source.term candidate.packed

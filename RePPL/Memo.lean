@@ -17,9 +17,15 @@ public import RePPL.Inference.Memo.StoreAdmission
 public import RePPL.Inference.Memo.Strategy
 public import RePPL.Inference.Memo.Translate
 
-/-! # RePPL.Memo
+/-! # Stochastic memoization
 
-Stochastic memoization peer guarantee library: store-passing `mem`/`memRec` translation, eager and CPS compilation, and recursive memo families. -/
+If a model samples a value for each person, two observations of the same
+person should use the same draw. A memoized stochastic function associates a
+draw with a key and returns it on subsequent calls with that key.
+
+The library translates `mem` and `memRec` into programs that pass a store
+between calls. It includes rules for recursive families, eager evaluation and
+compilation using continuations. -/
 
 @[expose] public section
 

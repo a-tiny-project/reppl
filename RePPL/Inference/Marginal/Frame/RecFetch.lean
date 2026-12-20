@@ -84,9 +84,9 @@ theorem fetchedAt_apply {place : Val Δ (RecStat key result param)} {key' : Val 
     Safe.Meaning.weaken place placeSafe weakPlace fetched residual]
   rfl
 
-/-- FETCH. A computation that simulates reading the table at a key from the
-cell's store, and leaves a store holding what it returns, forces the cell; the
-cell stays the table, at the store it leaves with the fetched entry in front. -/
+/-- We can force a cell by simulating a lookup from its store. The computation
+must leave a store that holds the returned value. Keep the table with the
+fetched entry at the front of that store. -/
 theorem fetch_forces {place : Val Δ (RecStat key result param)} {key' : Val Δ key} {rest : Cells Δ L}
     {reads : Reads Δ (.arrow key result :: L) Γ} {fetch : Code Δ .prob (Fetched key result)}
     (keySafe : Safe key' Measure.Set.univ) (fetchSafe : Safe fetch Measure.Set.univ)
@@ -220,9 +220,9 @@ theorem fetchCall_law {fetch : Val Δ (FetchTy key result)} {place : Val Δ (Rec
     Safe.Rules.projectFirst_apply _ _ placeSafe]
   rfl
 
-/-- FETCH by a call. A fetch value that simulates reading the table at every
-store, and leaves a store holding what it returns, forces the cell when called
-at a key and the cell's store. -/
+/-- If a fetch simulates a lookup at every store and records the returned
+value, calling it with a key and the cell's current store forces the cell at
+that key. -/
 theorem call_forces {place : Val Δ (RecStat key result param)} {key' : Val Δ key} {rest : Cells Δ L}
     {reads : Reads Δ (.arrow key result :: L) Γ} {fetch : Val Δ (FetchTy key result)}
     (placeSafe : Safe place Measure.Set.univ) (keySafe : Safe key' Measure.Set.univ)

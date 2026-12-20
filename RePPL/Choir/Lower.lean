@@ -23,38 +23,28 @@ meta import RePPL.Meta.CoreSpecialization
 
 @[expose] public section
 
-/-! The lowering from lambda-Ch's runnable fragment to the `church` dialect.
+/-! # Translating λCh programs to the `church` dialect
 
-`emitUnchecked` is one recursion over `Phrase`, so it ranges over every context and
-judgment at once and names its structural argument, exactly as `admitted`,
-`size`, and `eval` do. It carries two pieces of state:
+`emitUnchecked` recurses on `Phrase` across contexts and judgments. Like
+`admitted`, `size` and `eval`, it takes the phrase as its structural argument.
+It carries two pieces of state.
 
-* `scope`, which sends a de Bruijn index to the SSA level holding that
-  variable's value. The list parallels the typing context, so its head is the
-  innermost binder;
-* `next`, the level the next value produced will occupy. Choir numbers values
-  globally across a module rather than per region, so one counter threads
-  through the whole recursion and never resets.
+- `scope` maps a de Bruijn index to the SSA level holding the variable's
+  value. It follows the typing context with the innermost binder first.
+- `next` gives the level of the next result. Choir numbers values across a
+  whole module, so we keep the same counter when entering a region.
 
-`emitUnchecked` is total, and `lower` is `emitUnchecked` behind one guard: a phrase lowers when
-`lowered` holds of it and `scope` is as long as its context, and not
-otherwise. `lowered` is `admitted` without the forms Choir has no operation
-for, the tensor literals `LiteralForm.lowered` refuses. Putting the whole
-decision in one place, rather than threading `Option` through thirty-four
-cases, is what makes `lower_lowered` an equivalence rather than an
-implication -- the guard is the definition of which phrases lower, so there is
-nothing left to prove about getting stuck. It also keeps the emitted term small
-enough for the kernel to reduce, which is what the pinned modules below rely
-on.
+We decide whether to translate before calling `emitUnchecked`, which is total.
+`lower` succeeds exactly when `lowered` holds of the phrase and `scope` has
+the length of the context (`lower_lowered`). The predicate excludes the tensor
+literals refused by `LiteralForm.lowered` from the admitted fragment. Checking
+once also keeps the emitted term small enough for kernel reduction.
 
-Two constructors emit no operation. A variable is already an SSA value, so it
-lowers to the level `scope` names. A `bind` is sequencing, and sequencing is
-what an SSA block is, so it lowers its source, extends the scope with the
-source's level, and lowers its body. An index literal emits one `nat` per
-axis and then the `index` that reads them. Every other lowered constructor
-emits exactly one operation, a tensor literal included, whose entries are an
-attribute.
--/
+A variable refers to an existing level. A `bind` translates its source,
+extends the scope with the resulting level and translates its body. Neither
+needs an operation of its own. An index literal emits one `nat` per axis
+followed by an `index`. Each other supported constructor emits one operation.
+For a tensor literal the entries are an attribute of that operation. -/
 
 set_option autoImplicit false
 
@@ -2051,19 +2041,14 @@ def LowerRefusal.label : LowerRefusal → String
   | .region reason => reason.label
   | .unsupportedFragment => "unsupported-fragment"
 
-/-- Translate a closed `λCh` sampler (`⊢ Prob result`) into a Choir IR module
-ready for native or WebAssembly compilation under loop policy `budget`,
-returning an explicit `LowerRefusal` diagnostic if any construct cannot be
-lowered.
+/-- Compile a closed λCh sampler to a Choir module using the given loop
+policy. For example, `lowerWithinResult 128 mySampler` returns the module for
+inspection or a `LowerRefusal` describing why compilation failed.
 
-**Obligations.** Requires a `[Fusion.Fusions]` instance (supplied by
-`RePPL.Choir.Lower.Fusion.Default`). The program `code` must pass region
-preparation and the lowerable-fragment guard (`Fragment.Lowerable`), otherwise
-lowering returns `.error (.region _)` or `.error .unsupportedFragment`.
-
-**Surface spelling.** Called directly for IR inspection
-(`lowerWithinResult 128 mySampler`) or indirectly via
-`Church.Sampler.compileClosed`. -/
+Import `RePPL.Choir.Lower.Fusion.Default` for the standard fusion rules.
+Region preparation can fail with `.region`. A program outside
+`Fragment.Lowerable` gives `.unsupportedFragment`.
+`Church.Sampler.compileClosed` uses this operation. -/
 @[api execution]
 def lowerWithinResult [Fusion.Fusions] (budget : Dialect.Loops) {result : Ty} (code : ⊢ Prob result) :
     Except LowerRefusal Dialect.Module :=
@@ -2073,18 +2058,13 @@ def lowerWithinResult [Fusion.Fusions] (budget : Dialect.Loops) {result : Ty} (c
       if Fragment.Lowerable prepared = true then .ok (moduleOf budget prepared)
       else .error .unsupportedFragment
 
-/-- Translate a parameterized `λCh` sampler taking one input argument
-(`[argument] ⊢ Prob result`) into a Choir IR module under loop policy `budget`,
-returning an explicit `LowerRefusal` diagnostic if any construct cannot be
-lowered.
+/-- Compile a λCh sampler that takes one argument, e.g. `lowerWithinAtResult
+128 exactAt`. The result is a Choir module or a `LowerRefusal`.
 
-**Obligations.** Requires `[Fusion.Fusions]`, region preparation, and
-`Fragment.Lowerable`. Programs taking multiple parameters are packed into one
-product argument via `Church.Sampler.compileAt`.
-
-**Surface spelling.** Called directly for IR inspection
-(`lowerWithinAtResult 128 exactAt`) or indirectly via
-`Church.Sampler.compileOpen`. -/
+As for `lowerWithinResult`, we need fusion rules, successful region
+preparation and a program in `Fragment.Lowerable`.
+`Church.Sampler.compileOpen` uses this operation. `compileAt` first packs a
+context with several variables into a single argument. -/
 @[api execution]
 def lowerWithinAtResult [Fusion.Fusions] (budget : Dialect.Loops) {argument result : Ty}
     (code : [argument] ⊢ Prob result) : Except LowerRefusal Dialect.Module :=

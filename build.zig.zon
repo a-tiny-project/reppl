@@ -1,6 +1,6 @@
 .{
     .name = .reppl,
-    .version = "26.12.0",
+    .version = "26.12.1",
     .fingerprint = 0x76027f560f4187b0,
     .minimum_zig_version = "0.17.0",
     .dependencies = .{

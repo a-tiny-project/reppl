@@ -2183,16 +2183,10 @@ elab_rules : tactic
       refuseUnanswered saved goals run
     logFallbacks run.selections
 
-/-- Strict variant of `derive` that searches only the first matching inference
-rule rank and refuses immediately if no rule at that rank closes the goal,
-never falling back to lower-ranked or more approximate algorithms.
-
-Fails on any rank tie, missing first-rank solution, or unanswered subrequest,
-which is useful when a script must fail loudly rather than silently degrade to a weaker
-inference strategy.
-
-Surface syntax: `derive!`, `derive! using [r₁, r₂]`, or
-`derive! only using [r₁, r₂]` inside `request ... := by` or `request ... := derive!`. -/
+/-- Use `derive!` when we want the script to fail if the first rank of
+matching rules cannot answer a request. The tactic also fails on a tie or an
+unanswered subrequest. As with `derive`, we can give rules priority with
+`using [r₁, r₂]` or restrict library search with `only using [r₁, r₂]`. -/
 @[api commands]
 syntax (name := deriveStrict) "derive!" (&" only")? (" using " "[" term,* "]")? :
   tactic
@@ -2213,17 +2207,13 @@ elab_rules : tactic
           {← Trace.renderSelections #[selection]}"
       refuseUnanswered saved goals run
 
-/-- Diagnostic variant of `derive` that runs rule search, retains the
-constructed answer and any remaining open goals, logs the derivation trace
-(rules fired, rank selections, open holes, and heartbeat budgets), and emits a
-reproducible `derive` suggestion.
+/-- Use `derive?` to see how `derive` chose an inference algorithm. The report
+lists the rules it applied, the ranks it considered, the goals left open and
+any search limits it encountered. We keep the resulting construction and can
+continue the proof from those goals.
 
-Discharges whatever premises `derive` can close and explains every remaining
-obligation. The printed report is purely diagnostic, while Lean's kernel checks
-the completed `Answer`.
-
-Surface syntax: `derive?`, `derive? using [r₁, r₂]`, or
-`derive? only using [r₁, r₂]` inside `request ... := by` or `request ... := derive?`. -/
+`derive?` takes the same `using` and `only` arguments as `derive`. Lean checks
+the completed answer independently of the report. -/
 @[api commands]
 syntax (name := deriveQuery) "derive?" (&" only")? (" using " "[" term,* "]")? :
   tactic
@@ -2318,36 +2308,25 @@ noncomputable def refinedVolumeSFinite :
 
 attribute [reference_finite] Probability.Measure.Real.volumeSFinite countingSFinite refinedVolumeSFinite
 
-/-- Applies an explicit inference construction rule `r` to the current request
-goal, binding named role arguments `(role := value)` (applying nested rules
-recursively) and dispatching unclaimed premises to `derive`. When `r` targets a
-different request kind or an inner subprogram, `apply_rule` automatically
-applies a registered request lift or transport route (`@[decompose ... (transport := p)]`)
-to reach the unique eligible occurrence.
+/-- Choose the inference rule to apply at this step. For example, `apply_rule
+r (proposal := q)` supplies `q` for the role named `proposal`. A named
+argument can itself apply a rule. Within these arguments `N` refers to the
+population count in the rule's conclusion, when present.
 
-Any premise claimed with `case role => tactics` is reserved for the script.
-Explicit data parameters (such as step sizes or particle counts) are never
-silently defaulted, and ambiguous or ineligible transport routes fail with a
-per-occurrence diagnostic.
+Use `case role => tactics` to prove a particular premise. `derive` handles the
+remaining premises. Supply data such as a step size or particle count
+explicitly when the rule requires them.
 
-Surface syntax inside `request ... := by`:
-`apply_rule r (role₁ := val₁) (role₂ := nestedRule)` optionally followed by
-`case premise => ...` blocks. Inside named values, `N` refers to the rule's
-concluded population count when present. -/
+A rule for another request or for part of the program can apply through a
+registered lift or transport. The tactic needs a unique eligible occurrence.
+If it cannot choose one, it reports what happened at each occurrence. -/
 @[api commands]
 syntax (name := applyRule) "apply_rule " term:max (ppSpace Cut.applyRuleArgument)*
   (ppLine colGe Lean.Parser.Tactic.case)* : tactic
 
-/-- Diagnostic variant of `apply_rule` with identical arguments and `case`
-clauses: applies the chosen inference rule, prints every premise role alongside
-how it was discharged or left open, and suggests a compact named-argument call
-once the construction closes.
-
-Produces the same open goals and obligations as `apply_rule` while surfacing
-which subrequests were filled automatically versus left to the script.
-
-Surface syntax inside `request ... := by`:
-`apply_rule? r (role := val)` optionally followed by `case role => ...`. -/
+/-- Use `apply_rule?` with the same arguments and `case` clauses as
+`apply_rule` to see how each premise was solved and which ones remain. Once
+the construction closes, the tactic suggests a call with named arguments. -/
 @[api commands]
 syntax (name := applyRuleQuery) "apply_rule? " term:max (ppSpace Cut.applyRuleArgument)*
   (ppLine colGe Lean.Parser.Tactic.case)* : tactic

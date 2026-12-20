@@ -256,8 +256,8 @@ private theorem glued_inside {right : Syntax.Type.Grade} {first ty : Syntax.Type
   rw [bindReading, readKernel_apply]
   exact glued_inside body measurable bodySafe a result point value member
 
-/-- THE BIND LAW on the carriers, on a region: the source's law bound against
-any kernel that reads the continuation's law almost everywhere under it. -/
+/-- On the first-order carriers we can bind the source law to any kernel that
+agrees with the continuation's law almost everywhere under the source law. -/
 @[trust_claim] theorem lawMeasure_bindOn {left right : Syntax.Type.Grade}
     {first ty : Syntax.Type.Ty} (source : Syntax.Core.Code context left first)
     (body : Syntax.Core.Code (first :: context) right ty) {region : Safe.Region context}

@@ -440,7 +440,6 @@ def cutKept (goal : MVarId) (kept : Array (Expr × Array Name)) :
         let name := Name.mkSimple s!"churchNormalizable{supplied.size + 1}"
         next ← next.assert name type proof
         supplied := supplied.push name
-      -- The laws become hypotheses about the new variable.
       let bound ← mkFreshUserName `interpretation
       let (_, generalized) ← Core.Tactic.Abstraction.generalize next interpretation bound
       let (_, introduced) ←
@@ -506,7 +505,6 @@ def builtReading? (environment result program : Expr) : MetaM (Option Expr) := d
     for argument in arguments do
       if ← argument.mvarId!.isAssigned then
         continue
-      -- The side condition is an `autoParam` around an abbreviated equation.
       let type ← whnfR (← instantiateMVars (← inferType argument))
       let some (_, left, right) := type.eq?
         | saved.restore
@@ -570,7 +568,6 @@ partial def lawReadingTree (reading : Expr) : MetaM (Array (Expr × Option (Expr
       let sourceReading ← readingOf environment result source safe
       return #[(reading, none)] ++ (← lawReadingTree sourceReading)
   | (``Ch.Syntax.Core.Phrase.promote, #[_, _, body]) =>
-      -- A promoted projection reads its source's law; any other promotion its body's.
       let bodySafe ← safetyWitness safe
       if let some source ← Density.Registry.normalizedBodySource? body then
         let sourceReading ← readingOf environment result source (← normalizedSourceSafety bodySafe)
@@ -718,7 +715,6 @@ partial def contextCarrierOf (context : Expr) : MetaM Expr := do
     | throwError "⟦⟧: the context{indentExpr context}\nis not a list of types"
   let some tail ← argumentNamed? ``List.cons `tail context
     | throwError "⟦⟧: the context{indentExpr context}\nis not a list of types"
-  -- The context's head type is the carrier's type, and its tail the rest.
   mkAppNamed ``Ch.Carrier.Space.FirstOrderContext.cons
     #[(`context, tail), (`ty, head), (`head, ← Density.Registry.carrierOf head),
       (`tail, ← contextCarrierOf tail)]
@@ -885,8 +881,6 @@ def transportReadiness (goal : MVarId) (reading input program : Expr) (openSafet
   let environment ← contextCarrierOf (← instantiateMVars context)
   let result ← instantiateMVars result
   let original ← instantiateMVars original
-  -- A source with no reading in reach is read at its own safety, which is
-  -- left to the step loop beside the moved obligation.
   let (sourceReading, opened) ← match ← readingFor? environment result original with
     | some sourceReading => pure (sourceReading, [])
     | none =>
@@ -943,9 +937,6 @@ partial def closeReadiness (goal : MVarId) (openSafety : Bool := false) :
   let mut entries ← match head with
     | some head => Density.Registry.consultFor .normalizable head
     | none => pure #[]
-  -- A named surface conditioning has the same law as its checked
-  -- bind-score-return view. Discover its constructor's summaries as well,
-  -- but apply every fact to the original program below.
   if head != some ``Ch.Syntax.Core.Code.condition && (← Likelihood.Reading.conditionSite? program).isSome then
     entries := entries ++ (← Density.Registry.consultFor .normalizable ``Ch.Syntax.Core.Code.condition)
   if entries.isEmpty then
@@ -1411,7 +1402,6 @@ partial def closePremise (goal : MVarId) : TacticM Unit := goal.withContext do
       goal.assignChecked carrier
   | (``PProd, _) | (``PSigma, _) | (``And, _)
   | (``RePPL.Refinement.Held, _) =>
-      -- In source order, so a dependent tail sees the head it depends on.
       let goals ← goal.constructor { newGoals := .all }
       for goal in goals do
         unless ← goal.isAssigned do closePremise goal

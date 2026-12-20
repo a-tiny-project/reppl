@@ -308,8 +308,8 @@ theorem drawThen_apply (point : parameter.Carrier) (at_ : (Space.Types.space key
   rw [Space.Comparison.ofAtomic_toAtomic]
   rfl
 
-/-- SPLIT. At a hidden key, reading the residual is drawing the key from the
-body at the table below it, then the residual above the key. -/
+/-- At a hidden key, we can draw the value from the body using the table below
+that key and then draw the residual above it. -/
 theorem bind_split (point : parameter.Carrier)
     (masked : (Space.Types.space (Masked key result)).Carrier) (at_ : (Space.Types.space key).Carrier)
     (free : masked at_ = Sum.inl ()) {codomain : Space SFinite.realSource}
@@ -344,8 +344,9 @@ theorem bind_split (point : parameter.Carrier)
   refine Measure.lintegral_congr _ fun value => ?_
   rw [aboveThen_apply keyed output order rank source point masked at_ kernel _ value measurable]
 
-/-- PIN. Fixing a hidden key in a masked table that agrees with another at and
-above the key's rank leaves the residual above the key, read from the other. -/
+/-- Suppose two tables agree at and above the rank of a hidden key. When we
+fix that key in the masked table, we can read the residual above the key from
+the other table. -/
 theorem bind_pin (point : parameter.Carrier)
     (masked other pinned : (Space.Types.space (Masked key result)).Carrier)
     (at_ : (Space.Types.space key).Carrier) (value : (Space.Types.space result).Carrier)
@@ -385,8 +386,9 @@ theorem bind_pin (point : parameter.Carrier)
   rw [lowerAt_ofAtomic, read]
   rfl
 
-/-- UNFOLD. A hidden key whose body law is the same at every table agreeing
-with the masked table is drawn once from that law, then fixed. -/
+/-- Suppose the body has the same law for every table consistent with the
+masked table. We can draw the hidden value once from that law and keep it
+fixed. -/
 theorem bind_answered (point : parameter.Carrier)
     (masked : (Space.Types.space (Masked key result)).Carrier) (at_ : (Space.Types.space key).Carrier)
     (free : masked at_ = Sum.inl ())

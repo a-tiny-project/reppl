@@ -1,7 +1,6 @@
 module
 
 public import RePPL.Ch.Meaning.Safe.Rules
--- seal owner: proves the sealed meaning's laws from its body.
 import all RePPL.Ch.Meaning.Safe.Core
 import all RePPL.Ch.Meaning.Safe.Meaning
 meta import Trust.Claim

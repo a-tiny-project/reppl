@@ -24,7 +24,8 @@ open Safe (Region)
 
 variable {context : Syntax.Core.Ctx} {region : Region context}
 
-/-- REQUIREMENT. A requirement reads as the point law at its value's reading. -/
+/-- Adding an execution requirement to a value gives the point mass at that
+value. -/
 @[trust_claim] theorem require {ty : Syntax.Type.Ty}
     (requirement : Syntax.Core.ExecutionRequirement ty) {value : Syntax.Core.Val context ty}
     {reading : Hom region.space (Space.Types.space ty)} (reads : Reads value region reading) :
@@ -36,15 +37,15 @@ variable {context : Syntax.Core.Ctx} {region : Region context}
       (congrArg (Space.Monad.Laws.unit .prob (Space.Types.space ty))
         (reads.apply reads.safe point))⟩
 
-/-- FAILURE. Failure reads as the zero law. -/
+/-- Failure denotes the zero measure. -/
 @[trust_claim] theorem fail {result : Syntax.Type.Ty} (region : Region context) :
     Reads (Syntax.Core.Phrase.fail (context := context) (result := result)) region
       (Hom.constant region.space (Space.Monad.laws .sfin (Space.Types.space result))
         (SFinite.zero (Space.Types.space result))) :=
   ⟨Safe.failOn, fun point => Safe.failOn_apply Safe.failOn point⟩
 
-/-- SUPERPOSITION. A superposition reads as the superposition of its body's
-reading at every index beside the environment. -/
+/-- Superpose the laws of the body at each index, keeping the same
+environment. -/
 @[trust_claim] theorem superpose {index result : Syntax.Type.Ty}
     (countable : Syntax.Core.Key index)
     {body : Syntax.Core.Phrase (index :: context) (.code .sfin result)}
@@ -60,8 +61,8 @@ reading at every index beside the environment. -/
     (bodyReads.meaningOn_eq _).symm
   exact ⟨safe, fun point => Safe.superposeOn_apply countable body safe point⟩
 
-/-- MEMO TABLE. A memo table reads as the selected memo construction of its
-body's reading at every key beside the environment. -/
+/-- Interpret a memo table by applying the selected memoization construction
+to the body's readings at each key in the given environment. -/
 @[trust_claim] theorem mem {key result : Syntax.Type.Ty} (keyEvidence : Syntax.Core.Key key)
     {body : Syntax.Core.Phrase (key :: context) (.code .prob result)}
     {bodyReading : Hom (region.extend key).space
@@ -77,8 +78,8 @@ body's reading at every key beside the environment. -/
     (bodyReads.meaningOn_eq _).symm
   exact ⟨safe, fun point => Safe.memOn_apply keyEvidence body safe point⟩
 
-/-- MONADIC FOLD. A fold over a list reads as the fold of its step's reading,
-beside each element and state, from its initial code's reading over its rows'. -/
+/-- Interpret a monadic list fold by starting with the law of the initial
+computation and using the step's reading at each element and state. -/
 @[trust_claim] theorem foldM {element state : Syntax.Type.Ty} {grade : Syntax.Type.Grade}
     {initial : Syntax.Core.Phrase context (.code grade state)}
     {step : Syntax.Core.Phrase (element :: state :: context) (.code grade state)}
@@ -103,8 +104,8 @@ beside each element and state, from its initial code's reading over its rows'. -
     (rowsReads.meaningOn_eq _).symm
   exact ⟨safe, fun point => Safe.foldMOn_apply initial step rows safe point⟩
 
-/-- PROMOTION. Code whose reading has mass one at every point of a region
-promotes there, to a reading that is the same law. -/
+/-- If a reading has mass one throughout a region, we can promote the program
+on that region without changing its law. -/
 @[trust_claim] theorem promote {result : Syntax.Type.Ty}
     {body : Syntax.Core.Code context .sfin result}
     {bodyReading : Hom region.space (Space.Monad.laws .sfin (Space.Types.space result))}
@@ -119,9 +120,9 @@ promotes there, to a reading that is the same law. -/
   have safe : Safe (Syntax.Core.Code.promote body) region := Safe.promoteOn bodySafe probability
   exact ⟨_, Reads.of_safe _ safe, fun point => Safe.promoteOn_apply body safe bodySafe point⟩
 
-/-- TOTAL NORMALIZER. The total normalizer reads as the point law at the class
-of its body's reading: the normalized law where the mass is finite and nonzero,
-and the mass's class elsewhere. -/
+/-- The total normalizer returns a point mass. For a finite, positive mass the
+result contains the normalized law. Otherwise it records whether the mass is
+zero or infinite. -/
 @[trust_claim] theorem normalizeTotal {result : Syntax.Type.Ty}
     {body : Syntax.Core.Code context .sfin result}
     {bodyReading : Hom region.space (Space.Monad.laws .sfin (Space.Types.space result))}

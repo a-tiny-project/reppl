@@ -21,20 +21,12 @@ namespace RePPL.Distributions.Prelude.Normal
 
 open RePPL.Ch RePPL.Ch.Syntax.Binding RePPL.Ch.Syntax.Core RePPL.Distributions.Normal
 
-/-- Draws a continuous real value from a bell-shaped Gaussian (Normal)
-distribution centered at mean `μ` with spread (standard deviation) `σ`, modeling
-continuous measurements, sensor noise, or latent continuous traits.
+/-- `normal μ σ` draws a real from a normal distribution with mean `μ` and
+standard deviation `σ : ℝ>0`. For example, `let x ← normal 0 1` draws a
+standard normal variate.
 
-Returns a `Prob ℝ` draw implemented via the exact Marsaglia polar method at
-variance `σ * σ` (`Polar.Family.Kernel.gaussian`).
-
-**Obligations.** The positive real type `ℝ>0` on `σ` guarantees positive
-variance statically, so the probability law (`normal_kernel`) and safety
-theorem (`normal_safe`) hold at every well-typed call with no extra
-obligations.
-
-**Surface spelling.** `let x ← normal 0 1` or `let pos ← normal (pos + dt * vel) qp`
-inside a `ch def` `do`-block (available under `open RePPL`). -/
+The sampler uses the Marsaglia polar method with variance `σ * σ`. Positivity
+of `σ` supplies the condition needed by `normal_safe` and `normal_kernel`. -/
 @[api distributions]
 ch def normal (μ : ℝ) (σ : ℝ>0) ⊢ Prob ℝ := Polar.Family.Kernel.gaussian (μ, σ * σ)
 

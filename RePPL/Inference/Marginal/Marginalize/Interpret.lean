@@ -4590,14 +4590,15 @@ namespace RePPL.Inference.Marginal.Marginalize
 open Lean Elab Tactic
 open RePPL.Inference.Marginal.Marginalize.Interpret
 
-/-- Automated conjugate marginalization tactic that derives a law-equivalent
-collapsed λCh program (residual computation plus normalized `Prob` readback)
-by planning and interpreting registered `@[frame_fact]` theorems. Works both on
-`Collapsed` goals and as a rewrite step before `derive` on request goals.
+/-- Integrate out latent variables and recover their values later by sampling
+from a conditional distribution. `marginalize` constructs a residual program
+and a probability program for this last step, and proves that their
+composition has the law of the original program.
 
-Surface syntax inside `request ... := by`: `marginalize` (defer all conjugate
-latents), `marginalize x, z` (defer only the named latents), or `marginalize []`
-(defer none). -/
+We can use the tactic on a `Collapsed` goal or to rewrite a request before
+calling `derive`. Write `marginalize x, z` to defer just those variables,
+`marginalize []` to defer none, or `marginalize` to let the planner use the
+available conjugacy results. `#frame_facts` lists the theorems it can use. -/
 @[api marginalization]
 syntax (name := marginalizeTactic) "marginalize" (("[" "]") <|> (colGt ident),+)? : tactic
 

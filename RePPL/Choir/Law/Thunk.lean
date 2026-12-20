@@ -520,8 +520,6 @@ private theorem regionLaw (budget : Dialect.Loops) {context : Ctx} {judgment : J
       refine ⟨_, .bind sourceComposed bodyComposed, fun region safe point => ?_⟩
       obtain ⟨sourceSafe, continuation, measurable, bodySafe, mass⟩ :=
         Safe.bind_safe_witness safe
-      -- The source puts no mass off the continuation's region, where the body's
-      -- law reads the body's meaning, so the bind reads the body's law there.
       rw [Laws.bindContext_apply]
       refine Eq.trans ?_
         (Safe.Meaning.bind_glue source body safe sourceSafe measurable bodySafe mass point).symm

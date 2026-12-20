@@ -17,20 +17,21 @@ meta import RePPL.Meta.CoreSpecialization
 
 @[expose] public section
 
-/-! # Abstract positivity certification for promoted normalizations
+/-! # Proving positivity before normalization
 
-A promoted normalization `.promote (Code.normalizeOk source)` is semantically
-safe only when `source`'s total mass is strictly positive at every environment.
-This module implements a sound abstract evaluator `evalAbs` over `Phrase` that
-tracks exact values for discrete carriers, strict positivity and unit-interval
-bounds for reals, and structural trees (with an unknown `top` element) for data
-types.
+To justify `.promote (Code.normalizeOk source)` we need to know that the
+source has positive total mass at every input. We can sometimes prove this
+without computing the exact mass.
 
-`checkTotalPositive` evaluates `Runtime.totalCode ops code` in this abstract
-domain—first at completely unknown inputs, and if needed splitting finite
-parameters up to a bounded budget—certifying `∀ input, totalCode ... ≠ 0` by
-kernel reduction. `rowsPromoteNormalizeOk` uses this certificate to supply an
-`Emitted ops (.promote (Code.normalizeOk source))` instance automatically. -/
+`evalAbs` evaluates a phrase abstractly. It tracks discrete values, positivity
+and unit interval bounds for reals, and the structure of data values. `top`
+represents a value about which we know nothing.
+
+`checkTotalPositive` first evaluates `Runtime.totalCode ops code` with all
+inputs unknown. If this is inconclusive it can split finite parameters into
+cases up to a fixed budget. When the check succeeds, kernel reduction
+certifies that the total is nonzero at every input. `rowsPromoteNormalizeOk`
+uses this certificate to supply the corresponding `Emitted` instance. -/
 
 set_option autoImplicit false
 

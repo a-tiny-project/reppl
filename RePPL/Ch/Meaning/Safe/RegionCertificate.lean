@@ -165,9 +165,10 @@ form an environment in the certified region. -/
       ((Meaning.meaningOn_eq_meaning _ ((images arguments admitted).safe boundVar) _ _).trans
         (agreement boundVar _))]
 
-/-- COMPOSITION. A bind whose continuation is certified code at admitted
-arguments is safe on a region where its source is safe, when the source's law
-puts each value, with its environment, in the pullback almost surely. -/
+/-- Suppose the source of a bind is safe on a region and its law almost surely
+places the pair of the sampled value and environment in the pullback. A
+certificate for the continuation at those arguments then establishes safety of
+the bind. -/
 @[trust_claim] theorem bind_safe (certificate : RegionCertificate) {context : Ctx}
     {left : Grade} {first : Ty} (source : Phrase context (.code left first))
     {region : Region context} (sourceSafe : Safe source region)

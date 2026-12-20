@@ -186,9 +186,9 @@ theorem drawMove_safe {flux : Val (current :: current :: context) (.real .all)}
       (Phrase.ret (Code.fluxMove flux))) Measure.Set.univ :=
   Safe.bind (Safe.prim _ Safe.argsNil) (Safe.ret (fluxMove_safe fluxSafe))
 
-/-- LAW READING. At every environment, a flux step's law section is
-Metropolis–Hastings of the proposal's law section, with the Metropolis
-acceptance of the flux read there. -/
+/-- At each environment the flux step has the Metropolis–Hastings law for the
+proposal at that environment, with acceptance probability computed from the
+flux. -/
 theorem fluxStep_sectionLaw (proposal : Code (current :: context) .prob current)
     (flux : Val (current :: current :: context) (.real .all))
     (proposalSafe : Safe proposal Measure.Set.univ) (fluxSafe : Safe flux Measure.Set.univ)

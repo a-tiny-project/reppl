@@ -394,8 +394,9 @@ noncomputable def exactLogSumExp (shape : Shape) (x : Shape.Index shape → Doma
   change exp (x index) = Dedekind.mul (exp shift) (exp (Dedekind.sub (x index) shift))
   rw [← exp_add, add_sub_cancel]
 
-/-- Exact shift-invariance of `logsumexp`: holds for ANY shift `shift` (including the
-computed floating-point maximum `mHat`!), so shift choice introduces zero ideal error. -/
+/-- In exact arithmetic the shifted formula for `logsumexp` gives the same
+result for every shift, including the floating-point maximum `mHat`. Choosing
+this shift introduces no error in the ideal computation. -/
 @[trust_claim] theorem exactLogSumExp_eq_shifted (shape : Shape)
     (x : Shape.Index shape → DomainReal) (witness : Shape.Index shape) (shift : DomainReal) :
     exactLogSumExp shape x =
@@ -658,7 +659,8 @@ noncomputable def exactSoftmax (shape : Shape) (x : Shape.Index shape → Domain
     (index : Shape.Index shape) : DomainReal :=
   Dedekind.div (exp (x index)) (exactExpSum shape x)
 
-/-- Exact shift-invariance of `softmax` for ANY shift `shift`. -/
+/-- Subtracting the same constant from every input leaves `softmax` unchanged
+in exact arithmetic. -/
 @[trust_claim] theorem exactSoftmax_eq_shifted (shape : Shape)
     (x : Shape.Index shape → DomainReal) (shift : DomainReal) (index : Shape.Index shape) :
     exactSoftmax shape x index =

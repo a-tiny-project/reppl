@@ -4,7 +4,6 @@ public import RePPL.Ch.Meaning.Space.Laws
 public import RePPL.Ch.Meaning.Space.Renaming
 public import RePPL.Ch.Meaning.Safe.Cast
 public import RePPL.Ch.Meaning.Safe.Compare
--- seal owner: proves `meaning`'s equations from `meaningOn`'s body.
 import all RePPL.Ch.Meaning.Safe.Core
 meta import Trust.Claim
 
@@ -126,8 +125,8 @@ safe on the region. -/
   · rw [Region.bindRegion_extend]
     exact Cast.safe_univ _ point
 
-/-- THE BIND LAW on a region: the sequence of the source's meaning and the
-continuation's, read at the binder value paired with the environment. -/
+/-- Interpret a bind by sequencing the source and the continuation, evaluating
+the latter with the bound value paired with the original environment. -/
 @[trust_claim] theorem bind_apply {left right : Syntax.Type.Grade} {first result : Syntax.Type.Ty}
     (source : Syntax.Core.Phrase context (.code left first))
     (body : Syntax.Core.Phrase (first :: context) (.code right result)) {region : Region context}
@@ -140,7 +139,8 @@ continuation's, read at the binder value paired with the environment. -/
     (Classical.choose_spec safe.2).2.2 _ _ point point rfl fun _ _ =>
       denoteOn_coherent body _ _ (Classical.choose_spec safe.2).2.1 bodySafe _ _ rfl
 
-/-- THE BIND LAW, everywhere. -/
+/-- The law of a bind when both the source and the continuation are safe
+everywhere. -/
 @[trust_claim] theorem bind_apply_everywhere {left right : Syntax.Type.Grade}
     {first result : Syntax.Type.Ty} (source : Syntax.Core.Phrase context (.code left first))
     (body : Syntax.Core.Phrase (first :: context) (.code right result))
@@ -155,8 +155,8 @@ continuation's, read at the binder value paired with the environment. -/
   rw [Space.Monad.Laws.sequence_apply, Space.Monad.Laws.sequence_apply]
   rfl
 
-/-- THE BIND LAW on a region, read as s-finite laws: the source's law bound to
-the continuation's at each binder value. -/
+/-- After embedding both laws into the space of s-finite measures, bind the
+source law to the law of the continuation at each bound value. -/
 @[trust_claim] theorem bind_embed {left right : Syntax.Type.Grade} {first result : Syntax.Type.Ty}
     (source : Syntax.Core.Phrase context (.code left first))
     (body : Syntax.Core.Phrase (first :: context) (.code right result)) {region : Region context}
@@ -176,8 +176,8 @@ the continuation's at each binder value. -/
     Space.Laws.embed_bind, Space.Laws.embed_widenLeft]
   exact congrArg (SFinite.bind _) (Hom.ext fun _ => Space.Laws.embed_widenRight left right _ _)
 
-/-- THE BIND LAW at the s-finite grade, where reading as s-finite laws is the
-identity. -/
+/-- At the s-finite grade the embedding is the identity, so the bind law
+applies directly. -/
 @[trust_claim] theorem bind_sfin_apply {first result : Syntax.Type.Ty}
     (source : Syntax.Core.Phrase context (.code .sfin first))
     (body : Syntax.Core.Phrase (first :: context) (.code .sfin result)) {region : Region context}
@@ -372,8 +372,9 @@ the rest through the renaming. -/
   exact (Substitution.denoteOn_subst Substitution.SafeKit.renaming phrase _ _ _
     (renamingImages contextMap Measure.Set.univ) (fun _ => trivial) safe).1
 
-/-- RENAMING at related environments: the renamed phrase at an environment
-means the phrase at one whose variables read the same. -/
+/-- The interpretation of a renamed phrase agrees with the original
+interpretation whenever corresponding variables have the same value in the two
+environments. -/
 @[trust_claim] theorem rename_at (phrase : Syntax.Core.Phrase source judgment)
     (safe : Safe phrase Measure.Set.univ) (contextMap : Syntax.Binding.Renaming source target)
     (renamed : Safe (phrase.rename contextMap) Measure.Set.univ)
@@ -407,8 +408,8 @@ region contains. -/
     (renamingImages contextMap targetRegion)
     (fun point => (renamingImages_map contextMap targetRegion point).symm ▸ maps point) safe).1
 
-/-- RENAMING on regions: the renamed phrase at a point means the phrase at the
-renamed point. -/
+/-- Interpret a renamed phrase on a region by evaluating the original phrase
+at the renamed point. -/
 @[trust_claim] theorem rename_on (phrase : Syntax.Core.Phrase source judgment)
     (contextMap : Syntax.Binding.Renaming source target) {region : Region source}
     {targetRegion : Region target}
@@ -438,7 +439,8 @@ renamed point. -/
       (Space.Traversal.lookup_assemble (fun boundVar => Space.Types.lookup (contextMap boundVar))
         boundVar input).symm
 
-/-- WEAKENING: a phrase beneath a new binder ignores the binder's value. -/
+/-- Weakening a phrase beneath a new binder leaves its meaning independent of
+the new variable. -/
 @[trust_claim] theorem weaken {bound : Syntax.Type.Ty} (phrase : Syntax.Core.Phrase source judgment)
     (safe : Safe phrase Measure.Set.univ) (weakened : Safe (phrase.weaken bound) Measure.Set.univ)
     (head : (Space.Types.space bound).Carrier) (image : (Space.Types.environment source).Carrier) :
@@ -446,7 +448,8 @@ renamed point. -/
   rename_at phrase safe (Syntax.Binding.Renaming.weaken bound) weakened (head, image) image fun _ =>
     rfl
 
-/-- SUBSTITUTION by values safe everywhere keeps a phrase safe everywhere. -/
+/-- Substituting values safe everywhere into a phrase safe everywhere
+preserves safety on the whole space. -/
 @[trust_claim] theorem _root_.RePPL.Ch.Meaning.Safe.subst
     (phrase : Syntax.Core.Phrase source judgment)
     (substitution : Syntax.Binding.Substitution source target)
@@ -456,8 +459,8 @@ renamed point. -/
   (Substitution.subst_safe phrase substitution (Substitution.SafeKit.Images.ofSafe images)
     (fun _ => trivial) safe).1
 
-/-- SUBSTITUTION at related environments: the substituted phrase at an
-environment means the phrase at one whose variables read the images there. -/
+/-- Interpret a substituted phrase by using an environment in which each
+variable has the value of its image under the substitution. -/
 @[trust_claim] theorem subst_at (phrase : Syntax.Core.Phrase source judgment)
     (safe : Safe phrase Measure.Set.univ) (substitution : Syntax.Binding.Substitution source target)
     (images : ∀ {ty : Syntax.Type.Ty} (boundVar : Syntax.Core.Var source ty),
@@ -556,18 +559,18 @@ computations (`Pure`) is automatically semantically safe on every input region.
       simp only [Syntax.Core.Pure, Syntax.Core.Phrase.admitted, Bool.and_eq_true] at pure
       exact ⟨firstIH pure.1 region, secondIH pure.2.1 _, thirdIH pure.2.2 _⟩
 
-/-- THE BIND LAW on a region, at any continuation region: where the
-continuation is safe on a region whose pairs with the source's values are
-measurable and carry all of the source's mass, the bind's s-finite law is the
-glue of the source's law and the continuation's.
+/-- How much of the continuation must be safe to interpret a bind? At each
+environment the source law must give full mass to the values for which the
+continuation is safe. We can ignore the other values.
 
-`region` contains the outer environments and `continuation` contains pairs
-of a sampled value and an outer environment. `measurable` requires this latter
-set to be measurable relative to the former, and `mass` says its complement
-has zero source mass at each input. `bodySafe` is needed only on that set.
-`SFinite.glue` extends the continuation by the zero law outside it and then
-integrates against the source. `embed` places both effect grades in the common
-space of s-finite laws. -/
+`region` contains the outer environments. `continuation` contains pairs of a
+sampled value and an outer environment. `measurable` requires this set of
+pairs to be measurable relative to `region`, and `mass` says its complement
+has zero source mass at each input. We need `bodySafe` only on this set.
+
+`embed` puts both laws in the space of s-finite measures. `SFinite.glue`
+extends the continuation by zero outside its region and integrates it against
+the source. -/
 @[trust_claim] theorem bind_glue {left right : Syntax.Type.Grade} {first result : Syntax.Type.Ty}
     (source : Syntax.Core.Phrase context (.code left first))
     (body : Syntax.Core.Phrase (first :: context) (.code right result)) {region : Region context}

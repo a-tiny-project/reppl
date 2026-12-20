@@ -497,8 +497,6 @@ partial def walkChain (code : Expr) (drawn scopes : List Expr) (outerScope : Exp
       return .proved
         { proof, ceiling, scores := sourcePart.scores + continuationPart.scores, obligations }
   | (``Phrase.score, #[_, weight]) =>
-      -- Only a positive value read as a weight is read; any other weight
-      -- stops the walk, as an unread constructor does.
       let some operand ← Likelihood.Reading.widenOperand? ``Domain.positive ``Domain.nonneg weight
         | return .absent
       match ← callBeneath operand drawn scopes outerScope with

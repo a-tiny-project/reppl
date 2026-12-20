@@ -39,19 +39,10 @@ The logarithm reads `1 − u` through the cast `asPositive`. The cast fails only
 at `u = 1`, where Uniform puts no mass, so the sampler promotes to a
 probability program. -/
 
-/-- Draws a positive memoryless waiting time between independent events occurring
-at average `rate` per unit time (having mean `1 / rate`), commonly used for
-reaction-time components, inter-arrival intervals, or positive scale priors.
-
-Implemented on `ℝ` (`Prob ℝ`) via the inverse-CDF transform `-log (1 - u) / rate`
-and promoted to probability grade because the endpoint `u = 1` has uniform
-mass zero.
-
-**Obligations.** Static positivity `rate : ℝ>0` suffices for total mass `1` and
-measurability across all inputs.
-
-**Surface spelling.** `let t ← RePPL.Distributions.Exponential.Code.exponential rate`
-inside a `ch def` `do`-block. -/
+/-- `exponential rate` samples a waiting time with mean `1 / rate` for a
+positive rate. Given a uniform draw `u`, we return `-log (1 - u) / rate`. The
+excluded endpoint `u = 1` has probability zero, so the resulting law has total
+mass one. -/
 @[api distributions, trust_claim] ch def exponential (rate : ℝ>0) ⊢ Prob ℝ :=
   promote (do
     let u ← uniform

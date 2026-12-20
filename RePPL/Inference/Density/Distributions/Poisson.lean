@@ -217,15 +217,10 @@ measurable Church mass at the rate. -/
   simp only [ChurchValue.eval, rateValue, phrase_eval, Var.get] at law
   exact congrArg ENNReal.finite law
 
-/-- Semantic Poisson probability kernel from positive rates (`ℝ>0`) to discrete
-natural counts, defined by weighting the counting reference measure on `ℕ` by
-the Poisson mass density.
-
-**Obligations.** Semantic specification object (`noncomputable`), which coincides
-with the `Probability` Poisson law at every positive rate.
-
-**Surface spelling.** Referenced in semantic proofs and conjugate derivations
-as `RePPL.Inference.Density.Distributions.Poisson.kernel`. -/
+/-- The probability kernel of a Poisson draw at a positive rate. Weighting
+counting measure on `ℕ` by the Poisson mass function gives the same law as the
+Poisson distribution in `Probability`. We use this kernel in proofs of density
+and conjugacy. -/
 @[api distributions, trust_claim] noncomputable def kernel :
     Kernel (FirstOrder.real .positive).space (Space.discrete Nat) :=
   Kernel.withDensity

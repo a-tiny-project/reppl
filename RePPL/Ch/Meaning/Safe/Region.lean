@@ -2,7 +2,6 @@ module
 
 public import RePPL.Ch.Meaning.Safe.List
 public import RePPL.Ch.Meaning.Safe.Meaning
--- seal owner: proves the sealed meaning's laws from its body.
 import all RePPL.Ch.Meaning.Safe.Core
 import all RePPL.Ch.Meaning.Safe.Meaning
 meta import Trust.Claim
@@ -116,9 +115,9 @@ second branch there. -/
 
 end Region
 
-/-- RENAMING on a region: a phrase safe on a region is safe, renamed, on any
-region whose environments read, through the renaming, environments of the
-first, with its meaning there. -/
+/-- A renaming preserves safety on any region it maps into the original
+region. The renamed phrase has the meaning of the original phrase at the
+renamed environment. -/
 @[trust_claim] theorem rename_safe {source target : Syntax.Core.Ctx}
     {judgment : Syntax.Core.Judgment} (phrase : Syntax.Core.Phrase source judgment)
     (contextMap : Syntax.Binding.Renaming source target) {region : Region source}
@@ -143,10 +142,9 @@ first, with its meaning there. -/
   rw [← Syntax.Core.Phrase.subst_ofRenaming]
   exact ⟨substituted, fun point => (equal point).trans (Substitution.get_congr _ _ (same point))⟩
 
-/-- INSTANTIATION at a continuation region: a phrase safe beneath a binder on a
-region that holds the value beside every environment of a region, with the
-value put for the binder, is safe on that region, with its meaning at the
-value beside the environment. The phrase is read at no other binder value. -/
+/-- To substitute a value for a binder, we need safety of the body only at the
+pairs of that value and each environment in the region. The result has the
+body's meaning at those pairs. -/
 @[trust_claim] theorem instantiate_safe_at {context : Syntax.Core.Ctx} {bound : Syntax.Type.Ty}
     {judgment : Syntax.Core.Judgment} (body : Syntax.Core.Phrase (bound :: context) judgment)
     (value : Syntax.Core.Phrase context (.val bound)) {region : Region context}
@@ -180,9 +178,9 @@ value beside the environment. The phrase is read at no other binder value. -/
       images maps bodySafe
   exact ⟨substituted, fun point => (equal point).trans (Substitution.get_congr _ _ (same point))⟩
 
-/-- INSTANTIATION on a region: a phrase safe beneath a binder over a region,
-with a value safe on the region put for the binder, is safe on the region,
-with its meaning at the value beside the environment. -/
+/-- Substitute a value safe on a region into a body safe beneath a binder over
+that region. The result is safe there and has the body's meaning at the value
+paired with the environment. -/
 @[trust_claim] theorem instantiate_safe {context : Syntax.Core.Ctx} {bound : Syntax.Type.Ty}
     {judgment : Syntax.Core.Judgment} (body : Syntax.Core.Phrase (bound :: context) judgment)
     (value : Syntax.Core.Phrase context (.val bound)) {region : Region context}
@@ -337,9 +335,9 @@ right branch is read nowhere. -/
       (Region.cases_right _ (meaningOn first _ firstSafe) _ point (tagged point)).trans
         (equal point).symm⟩
 
-/-- SUBSTITUTION on a region: a phrase safe everywhere, with values safe on a
-region put for its variables, is safe on the region, and means its global
-meaning at any environment whose variables read the values' meanings. -/
+/-- Substituting values safe on a region into a phrase safe everywhere gives a
+phrase safe on the region. Its meaning is the original meaning in the
+environment supplied by the values. -/
 @[trust_claim] theorem subst_on {source target : Syntax.Core.Ctx} {judgment : Syntax.Core.Judgment}
     (phrase : Syntax.Core.Phrase source judgment) (safe : Safe phrase Measure.Set.univ)
     (substitution : Syntax.Binding.Substitution source target) {region : Region target}

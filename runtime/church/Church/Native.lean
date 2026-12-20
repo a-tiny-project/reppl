@@ -7,66 +7,66 @@ public import Probability.Tree.Map
 
 public section
 
-/-! Compiled programs, typed by what they take and answer.
+/-! # Calling a compiled program from Lean
 
-A lowered module has a signature: the Church type of its argument and of its
-answer. `compile` gives a `Program` indexed by that signature, and
-`Program.call` takes the argument as an ordinary Lean value and answers one:
-a scalar, a pair, a sum, an index, or a tensor. No caller reads a lane
-position.
+`compile` takes a Choir module and returns a `Program` indexed by the module's
+signature. The signature tells us the types of the argument and the answer.
+For example, if a sampler takes a real and returns a Boolean, we can pass a
+`Float` to `Program.call` and read the answer as a `Bool`.
 
-One rule lays a type out as 64-bit lanes, the same rule the native side states
-in `signature.zig`. `unit` has none. `bool` is one word, zero or one. `nat` is
-one word. The four real carriers are one word each, the `Float` bits. A
-product is its left lanes, then its right lanes. A sum is a tag word, one for
-`inr`, then its left lanes, then its right lanes, and the side it does not hold
-is zero words. An index of shape `S` is one word per axis, its coordinate on
-that axis. A tensor is its entries' lanes in row-major order, the last axis
-fastest. A declaration's tree is `Probability.Tree` over its fields. It crosses as
-one image (`Church.Image`): `codable` refuses it at `encode` and `decode`, and in
-an answer it is one lane, its root, whose image `Program.complete` copies out of
-the workspace its call left. An arrow or a thunk is not carried, and its
-`Native` is `Empty`, so no value of it can be passed.
+## Which signature does the program have?
 
-An atom is one word, its index in the program's table of atoms
-(`RePPL.Choir.Dialect.Module.atoms`), and a `String` in Lean. A call reads its answer's
-atom words through `Atoms`: the program's table, then the atoms its argument
-names that the table does not hold, numbered after it in the order the
-argument names them. The program can only compare and return those, so the
-call means what the source means for any argument.
+An entry region with an argument takes that argument and returns the module's
+value. In the absence of an entry argument, a function of type `A → B` takes
+an `A` and returns a `B`. Otherwise we pass `()`.
 
-A tensor crosses as one flat array of words, `Church.Tensor`, never as one Lean
-object per entry. Its size is checked when it is built, and the words of a
-tensor answer are checked once, whole, when it is read.
+If an operation in the entry region can exhaust a resource, we wrap the result
+type `ty` in `.sum .unit ty`. A call returns `.inl ()` on exhaustion and `.inr
+v` on success. `RePPL.Choir.Dialect.Signature.regionLoops` checks for these
+operations, including those in nested regions.
 
-A program's tensors live in a workspace outside the native frame. Its exact
-size follows from the shapes in the program's types and is fixed at compile,
-where a program whose argument, answer, or workspace needs more bytes than the
-caller's budget is refused by name. `defaultWorkspaceBudget` is 1 GiB.
+`Written.of` checks the module against the bounds the runtime reports and
+writes it once. At compilation the runtime checks the bytes and derives the
+signature independently. `compileModule` reports a `Written.Refusal` if the
+signatures disagree, a bound is exceeded, the encoding fails or the runtime
+declines the module. `compileAs` raises the corresponding error in `IO`.
 
-A module's signature follows from its shape. An entry region argument `A`
-gives `A` to the program's value. Otherwise a value `arrow A B` gives `A` to
-`B`. Otherwise the argument is `unit`. A module holding an exhaustion site, a
-`church.state_loop` or a `church.data_roll`, answers `sum unit value`: `inl ()`
-when a site exhausted and `inr v` when none did, the retry's own type. The native side derives the signature
-again from the bytes, and `compile` is refused when the two differ.
+## How do we pass values?
 
-A module is checked before it is written, and written once
-(`RePPL.Choir.Writer.Written`). `Written.of` checks it against the bounds the running
-runtime reports, and the runtime checks the bytes again when it compiles them.
-`compileModule` answers a module that does not compile with a
-`Written.Refusal` naming the phase that refused it: its signature, a bound, the
-wire, or the runtime. `compileAs` throws the refusal, a bound's or the
-runtime's with the runtime's outcome as its code.
+Lean and the runtime agree on a layout in 64-bit words, called lanes. The
+runtime's definition is in `runtime/native/src/signature.zig`.
 
-Each native Uniform draw consumes exactly one word `w` of its chain's
-xoshiro256++ stream and returns `(w >> 11) * 2^-53`. Its support is the fixed
-grid `{k * 2^-53 | 0 ≤ k < 2^53}`. This is a value and consumption contract;
-the deterministic generator does not establish stochastic independence.
+- Unit takes no lanes. A Boolean takes one, either zero or one. A natural
+  number occupies one `UInt64` and each of the four real types occupies one
+  `Float`.
+- A pair stores the left value followed by the right. A sum stores a tag (zero
+  for `inl` and one for `inr`) followed by space for both alternatives. We
+  fill the unused alternative with zeros.
+- An index has one coordinate per axis. A tensor stores the lanes of its
+  entries in row-major order, with the last axis varying fastest.
+  `Church.Native.Tensor` holds one flat array. We check its size on
+  construction and validate the words of a returned tensor together.
+- A declared value is a `Probability.Tree` in Lean. We pass its image with
+  `Church.Image`. The root occupies one lane in the answer. `Program.complete`
+  copies the image out of the workspace after the call. The ordinary `encode`
+  and `decode` operations reject these values.
+- Arrows and thunks have native type `Empty`. We cannot pass them as values.
 
-A natural crosses as a `UInt64` and a real as a `Float`, the 64-bit words the
-compiled program computes with.
--/
+An atom is a `String` in Lean and a table index in the program. We start with
+`RePPL.Choir.Dialect.Module.atoms` and append any new names in the order we
+encounter them in the argument. The program can compare these atoms and return
+them. We decode the answer with the same table.
+
+Tensor shapes determine how much workspace the program needs outside its
+native stack frame. At compilation we check the sizes of the argument, answer
+and workspace against the caller's budget, which defaults to 1 GiB.
+
+## Uniform draws
+
+On the xoshiro256++ stream a uniform draw consumes one word `w` and returns
+`(w >> 11) * 2^-53`. The possible values are `k * 2^-53` for `0 ≤ k < 2^53`.
+This specifies how to reproduce a draw. Independence is a separate assumption
+about the random source. -/
 
 set_option autoImplicit false
 
@@ -101,7 +101,6 @@ table, then a scan of the names after it, which a call's argument named. -/
 def index? (atoms : Atoms) (name : String) : Option Nat := Id.run do
   let mut low := 0
   let mut high := atoms.table
-  -- Each step halves `high - low`, so the table is searched within its bits.
   for _ in [0 : atoms.table.log2 + 2] do
     if low < high then
       let middle := (low + high) / 2
@@ -354,7 +353,6 @@ def _root_.RePPL.Ch.Syntax.Type.Ty.emit :
       { out with bytes := Syntax.Type.Ty.encodeIndex shape value out.bytes }
   | .tensor shape element, value, out =>
       if element.holdsAtom then
-        -- Every entry decodes: a tensor's words were checked when it was built.
         (List.range (Church.Native.entries shape)).foldl (init := out) fun out entry =>
           match element.decodeAt value.atoms value.words (8 * element.lanes * entry) with
           | .ok (item, _) => element.emit item out
@@ -362,7 +360,6 @@ def _root_.RePPL.Ch.Syntax.Type.Ty.emit :
       else { out with bytes := out.bytes ++ value.words }
   | .arrow _ _, value, _ => nomatch value
   | .thunk _ _, value, _ => nomatch value
-  -- A declaration has no lanes here: `codable` refuses one before any emit.
   | .data _ _ _, _, out => out
 
 /-- A value's lanes, its atoms numbered after those `atoms` holds. Refused before
@@ -1534,15 +1531,10 @@ def Program.words {s : Signature} (program : Program s) (argument : s.argument.N
   | .ok words => pure words
   | .error message => throw (IO.userError s!"the argument was refused before the call: {message}")
 
-/-- Execute a compiled `Program s` once on `argument`, encoding input atoms
-under the program's atom table and decoding the returned answer using the
-process RNG.
-
-**Obligations.** Raises an `IO.userError` if argument encoding fails, the
-native runtime refuses the call, or answer decoding fails; for parallel or
-reproducible independent streams prefer `Program.callChain` or `Program.foldChain`.
-
-**Surface spelling.** `let draw ← prog.call arg`. -/
+/-- Call `program` once using the process generator. We encode `argument` and
+decode the answer with the same atom table. Encoding, execution and decoding
+failures raise `IO` errors. To choose a stream explicitly use
+`Program.callChain` or `Program.foldChain`. -/
 def Program.call {s : Signature} (program : Program s) (argument : s.argument.Native) :
     IO s.answer.Native := do
   if s.argument.declared || s.answer.declared then
@@ -1573,14 +1565,12 @@ structure ChainState where
   private mk ::
   bytes : ByteArray
 
-/-- Construct an explicit, isolated `ChainState` at jump stream `index` of
-`seed`: stream `0` matches `reseed seed`, and stream `k` jumps `k × 2^128`
-steps ahead so distinct chains draw non-overlapping random sequences.
+/-- Start stream `index` from `seed`. Stream zero starts where `reseed seed`
+does. Stream `k` starts `k × 2^128` steps later. We reject indices greater
+than or equal to 65,536 with an `IO` error.
 
-**Obligations.** Refuses `index ≥ 65536` with an `IO` error; callers must thread
-the returned `ChainState` forward to advance the stream.
-
-**Surface spelling.** `let chain ← Church.Native.seedChain 42 0`. -/
+Pass the state returned by each call to the next call to advance the stream.
+-/
 def seedChain (seed : UInt64) (index : UInt64 := 0) : IO ChainState :=
   return ⟨← ChurchRuntime.seedChainBytes seed index⟩
 
@@ -1639,17 +1629,15 @@ def Program.callChainCarriedBuffers {s : Signature} (program : Program s)
   if s.argument.declared then program.callChainDataBuffers arguments segment answer workspace chain
   else program.callChainBuffers arguments answer workspace chain
 
-/-- Execute a compiled `Program s` once drawing exclusively from explicit
-`chain : ChainState`, returning both the decoded answer and the updated chain
-state without touching global RNG state.
+/-- Draw from a specified stream and return the answer and the updated
+generator state. In `let (draw, chain) ← prog.callChain arg chain` the new
+binding lets the next call continue where this one left off. Reusing the
+original state replays the draw.
 
-**Obligations.** Thread the returned `ChainState` into subsequent calls (reusing
-the same `ChainState` replays identical draws). To resume after failure, match
-`← (prog.callChain arg chain).toBaseIO`. A `.refused` error precedes entry.
-A `.stopped stop` error supplies `stop.reason`, `stop.chain`, `stop.answer`
-and `stop.workspace`. Binding directly in `IO` throws the reason.
-
-**Surface spelling.** `let (draw, chain) ← prog.callChain arg chain`. -/
+To recover the state on failure, match on `← (prog.callChain arg
+chain).toBaseIO`. A `.refused` call failed before entry. A `.stopped stop`
+gives us `stop.reason`, `stop.chain`, `stop.answer` and `stop.workspace`.
+Binding directly in `IO` throws the reason. -/
 def Program.callChain {s : Signature} (program : Program s) (argument : s.argument.Native)
     (chain : ChainState) : ChurchRuntime.ChainIO (s.answer.Native × ChainState) := do
   let (words, segment, workspace) ← ChurchRuntime.ChainIO.before (program.prepare argument)

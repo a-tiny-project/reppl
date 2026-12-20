@@ -30,8 +30,8 @@ variable {X Y Z : QuasiBorel.Space SFinite.realSource}
   exact congrArg (Measure.lintegral _)
     (funext fun weight => ((SFinite.mass_map _ _).trans (SFinite.mass_score _)).symm)
 
-/-- SAMPLE: draw from `p`, then run the continuation's estimator at the draw.
-Its mean is the mass of the continuation integrated against `p`. -/
+/-- Draw from `p` and run the continuation's estimator at the result. Its mean
+is the integral of the continuation's mass against `p`. -/
 @[trust_claim] theorem estimatesMass_bindContext {p : Hom X (Probability.object Y)}
     {μ : Hom (QuasiBorel.Space.product X Y) (SFinite.object Z)}
     {e : Hom (QuasiBorel.Space.product X Y)

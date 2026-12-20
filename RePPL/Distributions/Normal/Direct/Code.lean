@@ -48,20 +48,12 @@ zero, so the promotion holds. Below one, `-2 log(1 - u)` is nonnegative, and
 its cast to the nonnegative reals always succeeds, so the root reads only a
 nonnegative operand. The variance is positive, so its root needs no cast. -/
 
-/-- Draws a real value from a Gaussian (Normal) distribution specified by its
-mean and positive variance `(μ, v)`, useful when working directly with variance
-rather than standard deviation.
+/-- `gaussianDirect (μ, v)` draws a real with mean `μ` and positive variance
+`v` using the Box-Muller transform of two independent uniform draws. The
+transform excludes the endpoint `u = 1`, which has probability zero. The
+resulting law has mass one.
 
-Implemented on `ℝ` (`Prob ℝ`) via the Box-Muller transform of two independent
-uniform draws and promoted to probability grade because the endpoint `u = 1`
-has uniform mass zero.
-
-**Obligations.** Positive variance (`ℝ>0`) guarantees safety and total mass `1`
-across all inputs. Prefer `normal μ σ` when parameterizing by standard
-deviation.
-
-**Surface spelling.**
-`let x ← RePPL.Distributions.Normal.Direct.Code.gaussianDirect (μ, v)`. -/
+For a model parameterized by standard deviation, use `normal μ σ`. -/
 @[api distributions, trust_claim] ch def gaussianDirect (parameters : ℝ × ℝ>0) ⊢ Prob ℝ :=
   promote (do
     let u ← uniform

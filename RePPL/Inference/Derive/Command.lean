@@ -71,34 +71,36 @@ syntax (name := requestProducer) "request_producer " requestClause : tactic
 meta def requestKeyword : Lean.Parser.Parser :=
   Lean.Parser.nonReservedSymbol "request " (includeIdent := true)
 
-/-- Declares a named inference `Answer` constructed by automated rule search
-and prints its requested specification, delivered executable exhibit type, and
-mathematical guarantee. The declaration may be marked `noncomputable` because
-its type refers to semantic laws, while `#deliver` extracts the executable
-exhibit.
+/-- Declare an answer to an inference problem. For example, in
+`Examples.Fields.Inference` we ask for the total mass of a model and extract
+the resulting code with
 
-Refuses the declaration with an elaboration error if no registered rule closes
-the request or if any subrequest or proof obligation remains open.
+```lean
+request evidence : Mass observe := derive
+#deliver evidenceCode := evidence.exhibit.value
+```
 
-Surface syntax: `request name (params) : RequestType := derive`, with optional
-`derive!` (strict first-rank search), `derive?` (verbose derivation trace),
-`using rule (role := val)` (direct rule invocation), `using step` (a program
-rewrite, an answer-producing function or an answer), `using [r₁, r₂]` (pinned candidates),
-and `only` (restrict search to listed rules). -/
+Lean checks the answer, including the proof of its guarantee. The command
+reports the request, the type of the exhibit and the guarantee. An unanswered
+subrequest or an open proof obligation prevents the declaration from
+succeeding.
+
+Use `derive!` to require a unique choice at the first matching rank or
+`derive?` to inspect the search. We can supply a rule, a rewrite, an answer or
+a function producing an answer with `using`. A list `using [r₁, r₂]` gives
+these rules priority. Adding `only` restricts the library search to that list.
+-/
 @[api commands]
 syntax (name := requestCommand) declModifiers requestKeyword declId (ppSpace bracketedBinder)*
   " : " term " := " requestClause : command
 
-/-- Declares a named inference `Answer` built by an interactive tactic script,
-allowing explicit composition of `apply_rule`, `marginalize`, `derive`, and
-standard Lean proof tactics.
+/-- Write `request name : RequestType := by` followed by an inference script
+to construct an answer interactively. We can choose a rule with `apply_rule`,
+integrate out a variable with `marginalize` and ask `derive` to solve
+subrequests. Ordinary Lean tactics let us prove the mathematical premises.
 
-Every subrequest and mathematical proof obligation produced by the script must
-be discharged before the declaration succeeds. On completion, it prints the same
-request, exhibit, and guarantee summary as the `derive` form of `request`.
-
-Surface syntax: `request name (params) : RequestType := by ...`, followed by
-`#deliver name` to lower and inspect or execute the delivered exhibit. -/
+When the script closes every goal the command reports the request, the type of
+the exhibit and its guarantee. -/
 @[api commands]
 syntax (name := requestTacticCommand) declModifiers requestKeyword declId
   (ppSpace bracketedBinder)* " : " term " := " Parser.Term.byTactic : command

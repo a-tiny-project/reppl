@@ -25,7 +25,6 @@ namespace Examples.Papers.Baker2017.Perception
 open scoped RePPL
 open RePPL.Ch Examples.Domains.Cognition
 
--- ANCHOR: visible-area-percepts
 ch def visibilityObservations {s w c o k : Nat}
     (objects : ((Fin [k])^[c])^[w]) (patterns : ((Fin [k])^[c])^[o])
     (failureSymbol : Fin [k]) (visibleAreas : ((𝕀^[c])^[s])^[w])
@@ -43,7 +42,5 @@ ch def visibilityObservations {s w c o k : Nat}
           else if patterns[observed, cell] == objects[world, cell] then
             toNNReal seen
           else 0⟩⟩
-
--- ANCHOR_END: visible-area-percepts
 
 end Examples.Papers.Baker2017.Perception

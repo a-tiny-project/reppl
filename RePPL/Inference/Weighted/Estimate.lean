@@ -90,21 +90,14 @@ mean is the density there. -/
     Core.Guarantee (α → β → ENNReal) (Kernel (Space.product source target) nonnegativeBorel) :=
   fun density estimator => UnbiasedEstimate (fun pair => density pair.1 pair.2) estimator
 
-/-- Surface request name for an unbiased stochastic density estimator of a λCh
-program against a reference measure (defaulting to the result type's stock
-reference when omitted): delivers normalized `Prob` λCh code returning a finite
-nonnegative number at each parameter and point whose expectation equals a
-jointly measurable Radon-Nikodym density of the target.
+/-- `DensityEstimate p ν` asks for a program that estimates the density of `p`
+with respect to `ν`. At each parameter and point the program draws a finite
+nonnegative number. Its expectation must equal a jointly measurable density
+that recovers the target measure by integration against `ν`.
 
-An answer discharges safe denotation of `program`, existence of a jointly
-measurable density reconstructing `program`'s measure against the reference,
-and unbiasedness of the delivered random estimator at every parameter and point
-(making no finite-variance claim).
-
-Surface syntax: `request e : DensityEstimate p := derive` or
-`request e : DensityEstimate p ν := derive` (elaborating to
-`Encoded.Estimate.ChurchDensityEstimateAnswer`), used as a premise for
-pseudo-marginal and importance rules. -/
+The answer certifies that the target is well defined and that the estimate is
+unbiased. Its variance may be infinite. `DensityEstimate p` uses the default
+reference measure for the result type. -/
 @[api requests]
 def _root_.RePPL.Inference.Weighted.Estimate.DensityEstimate :
     Core.RequestMetadata.State.Algorithms.Command.RequestName :=
@@ -134,19 +127,13 @@ request_facts {
   key := ``unbiasedDensity
   category := some .qualified }
 
-/-- Encoded `Answer` type alias behind `DensityEstimate program reference`:
-packages `unbiasedDensity`-qualified `densityRequest` over the inferred
-`Encoding source environment`, delivering normalized `Prob` code over
-`(context, ty)` whose mean equals a jointly measurable density of `program`
-against `reference` (defaulting to `stock_reference`).
+/-- `request e : DensityEstimate program ν := ...` asks for a random estimate
+of the model density with respect to `ν`. Omitting the reference selects
+`stock_reference`.
 
-Discharges safe denotation of `program`, density existence against `reference`,
-and unbiasedness of the delivered stochastic estimator at every encoded
-parameter and point.
-
-Surface users write `request e : DensityEstimate program := ...` or
-`request e : DensityEstimate program ν := ...` rather than passing `source`,
-`environment`, `result`, and `encoding` manually. -/
+The answer proves that the model is safe and admits a jointly measurable
+density. For each encoded parameter and evaluation point the returned `Prob`
+program must have mean equal to that density. -/
 @[api requests]
 abbrev ChurchDensityEstimateAnswer (source : Space α) (environment : FirstOrderContext context)
     (result : FirstOrder ty) (grade : Grade) (program : Code context grade ty)
@@ -209,19 +196,14 @@ every point of the reference. -/
           ((reference parameter).restrict fun point => density parameter point ≠ ENNReal.zero)
           (sampler parameter)
 
-/-- Surface request name for a reciprocal sampler of a λCh program against an
-explicit reference measure `ν`: delivers normalized `Prob` weighted-draw code
-returning `(x, w)` that is properly weighted for `ν` restricted to the target's
-positive-density support.
+/-- `ReciprocalSampler p ν` asks for a sampler returning a pair `(x, w)`. For
+every nonnegative measurable `f`, the expectation of `w · f(x)` must equal the
+integral of `f` against `ν` over the set where the density of `p` is positive.
 
-An answer discharges safe denotation of `program`, existence of a jointly
-measurable density against `ν` that is finite `ν`-almost everywhere, and proper
-weighting over the positive-density support (a guarantee on weighted averages
-`w · f(x)`, not pointwise equality of `w` to `1 / d(x)`).
-
-Surface syntax: `request r : ReciprocalSampler p ν := derive` (elaborating to
-`Encoded.Estimate.ChurchReciprocalAnswer`), constructed by `reciprocalOfExact`
-or `reciprocalOfWeighted`. -/
+The answer supplies a well-defined target and a jointly measurable density
+that is finite `ν`-almost everywhere. The weight can itself be random given
+`x`. We only require the identity in expectation. See `reciprocalOfExact` and
+`reciprocalOfWeighted` for two constructions. -/
 @[api requests]
 def _root_.RePPL.Inference.Weighted.Estimate.ReciprocalSampler :
     Core.RequestMetadata.State.Algorithms.Command.RequestName :=
@@ -252,18 +234,13 @@ request_facts {
   key := ``reciprocallyWeighted
   category := some .qualified }
 
-/-- Encoded `Answer` type alias behind `ReciprocalSampler program reference`:
-packages `reciprocallyWeighted`-qualified `densityRequest` over the inferred
-`Encoding source environment`, delivering normalized `Prob` weighted-draw code
-properly weighted for `reference` restricted to `program`'s positive-density
-support.
+/-- `request r : ReciprocalSampler program ν := ...` asks for a sampler whose
+weighted draws recover `ν` restricted to the points where the model density is
+positive.
 
-Discharges safe denotation of `program`, existence of a jointly measurable
-density finite `reference`-almost everywhere, and proper weighting over the
-positive-density set.
-
-Surface users write `request r : ReciprocalSampler program ν := ...` rather
-than instantiating `source`, `environment`, `result`, and `encoding` directly. -/
+The proof establishes safety of the program, existence of a jointly measurable
+density finite `ν`-almost everywhere, and proper weighting of the returned
+samples on that support. -/
 @[api requests]
 abbrev ChurchReciprocalAnswer (source : Space α) (environment : FirstOrderContext context)
     (result : FirstOrder ty) (grade : Grade) (program : Code context grade ty)

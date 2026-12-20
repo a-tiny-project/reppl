@@ -246,8 +246,8 @@ body safe at the unit beside every environment of the region. -/
           ((.real .nonneg) :: (.real .nonneg) :: context) .prob (.real .nonneg))
         ((region.extend (.real .nonneg)).extend (.real .nonneg))))
 
-/-- PRODUCT on a region: the estimator mean of `productCode` is the product
-of the two estimators' means, each body read at the unit. -/
+/-- On the given region the mean of `productCode` is the product of the means
+of the two estimators, each evaluated at the unit argument. -/
 @[trust_claim] theorem productCode_mean_on
     (source : Syntax.Core.Phrase context (.code .prob (.real .nonneg)))
     (body : Syntax.Core.Phrase (.unit :: context) (.code .prob (.real .nonneg)))
@@ -334,7 +334,7 @@ of the two estimators' means, each body read at the unit. -/
       ((congrArg (Measure.lintegral _) (funext product)).trans
         (Measure.lintegral_smul _ _ finite_measurable)))
 
-/-- PRODUCT on programs safe everywhere. -/
+/-- Apply the product rule for estimator means to programs safe everywhere. -/
 @[trust_claim] theorem productCode_mean
     (source : Syntax.Core.Phrase context (.code .prob (.real .nonneg)))
     (body : Syntax.Core.Phrase (.unit :: context) (.code .prob (.real .nonneg)))

@@ -4,16 +4,17 @@ public import ChurchFailure
 
 public section
 
-/-! The boundary between RePPL and Choir.
+/-! # Calling Choir from Lean
 
-Bytes, words, and program handles cross. The native side holds no Lean object
-outside `../native/src/lean_ffi.zig`, and Lean holds a compiled program only as an opaque
-handle. The Lean kernel does not check the native implementation.
+Lean passes module bytes and input words to the native runtime and keeps an
+opaque handle to each compiled program. The functions in
+`../native/src/lean_ffi.zig` are the only native code that handles Lean
+objects. The Lean kernel does not verify the native implementation.
 
-A native refusal names the step that refused with an `IO.Error`. Calls on
-an explicit chain also carry the final state after entry. The typed layer
-over these entries is `Church.Native`.
--/
+If a call fails, its `IO.Error` identifies the failed step. Calls that entered
+the program with an explicit random chain also return the final state of that
+chain. `Church.Native` gives these operations types indexed by the program's
+signature. -/
 
 set_option autoImplicit false
 
@@ -778,14 +779,10 @@ def callChainDataRecordingHandle (program : ProgramHandle)
     (arguments segment answer workspace chain : ByteArray) : IO RecordedCall := do
   return recordedCall (← callChainDataRecordingFields program arguments segment answer workspace chain)
 
-/-- Inspect the compiled program's random-number protocol: source-reached
-xoshiro draws, one Philox model key per invocation, or deterministic execution
-with no random draws.
-
-**Obligations.** Reports the loaded native artifact's actual RNG protocol
-without making any semantic probability-law claim.
-
-**Surface spelling.** `let profile ← ChurchRuntime.randomProfileHandle prog.handle`. -/
+/-- How does the loaded program consume randomness? It can draw from xoshiro
+as it encounters random choices, take one Philox model key per call, or run
+deterministically. This describes the implementation. Identifying the
+distribution of its answers is a separate question. -/
 def randomProfileHandle (program : ProgramHandle) : IO ChurchFailure.RandomProfile := do
   match ChurchFailure.RandomProfile.ofTag (← randomProfileField program) with
   | .ok profile => return profile

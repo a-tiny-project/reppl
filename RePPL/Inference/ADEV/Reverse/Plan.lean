@@ -1029,8 +1029,9 @@ automatically from `body.built.sound` and `admissible` alone. -/
     (Inference.ADEV.Distributions.DiagonalNormal.callSubstitution_measurable environment argument evidence)
     dualEvidence (ctxFree := ctxFree) argSplit⟩, none⟩
 
-/-- Score-function `categorical` draw bound into ANY sound `body`, discharging
-`BindIntegrable` automatically via `bindIntegrable_of_categorical`. -/
+/-- Use the score function rule for a categorical draw followed by a sound
+body. `bindIntegrable_of_categorical` supplies the integrability proof for the
+bind. -/
 @[trust_claim] noncomputable def bindCategorical {context : Ctx} {count : Nat} [NeZero count]
     {ty : Ty} {right : Grade}
     {environment : FirstOrderContext context} {result : FirstOrder ty}

@@ -42,33 +42,26 @@ representation can realize such a value. -/
       ∀ x, Measure.lintegral (μ x).val f = value x :=
   Iff.rfl
 
-/-- Surface request name for the exact total mass `∫ 1 d⟦p θ⟧` of a λCh
-program's unnormalized `Measure` (or normalized `Prob`) law at every parameter,
-delivered as a pure finite nonnegative λCh scalar (`answer.exhibit.value`).
+/-- `Mass p` asks for a program that computes the total mass of `p` at each
+parameter value. An answer proves that `p` has a well-defined law of finite
+mass and that `answer.exhibit.value` evaluates to that mass. The mass may be
+zero.
 
-An answer discharges safe denotation of `p`, finiteness of the total mass at
-every encoded parameter (zero mass is permitted), and exact equality between
-the scalar's evaluation and the unnormalized total measure.
-
-Surface syntax: `request z : Mass p := derive` (elaborating to
-`Requests.Encoded.MassAnswer`), with executable code extracted via `#deliver z`. -/
+For example, `request evidence : Mass observe := derive` asks for the evidence
+of a model with observations. -/
 @[api requests]
 def _root_.RePPL.Inference.Exact.Requests.Mass :
     Core.RequestMetadata.State.Algorithms.Command.RequestName :=
   {}
 
-/-- Surface request name for the exact unnormalized nonnegative integral
-`∫ f d⟦p θ⟧` of a pure nonnegative λCh observable `f` against `p`'s law at
-every parameter, delivered as a pure finite nonnegative λCh scalar
-(`answer.exhibit.value`). This is a posterior expectation only when `p` is
-already normalized to total mass one.
+/-- `Integral p f` asks for a program that computes the integral of a pure,
+nonnegative observable `f` against the law of `p`. The answer certifies that
+the law is well defined, the integral is finite at each parameter value, and
+`answer.exhibit.value` computes it exactly.
 
-An answer discharges safe denotation of `p`, purity of `f`, finiteness of the
-integral at every encoded parameter, and exact equality between the delivered
-scalar and the Lebesgue integral.
-
-Surface syntax: `request m : Integral p f := derive` (elaborating to
-`Requests.Encoded.ObservableIntegralAnswer`), extracted via `#deliver m`. -/
+If `p` has mass one, this integral is the expectation of `f`. For a measure of
+finite positive mass we divide the integral by the mass to obtain the
+expectation under the normalized law. -/
 @[api requests]
 def _root_.RePPL.Inference.Exact.Requests.Integral :
     Core.RequestMetadata.State.Algorithms.Command.RequestName :=

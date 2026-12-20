@@ -1,11 +1,15 @@
 const std = @import("std");
-const choir = @import("../../../../root.zig");
+const choir = struct {
+    pub const dialects = @import("dialects");
+    pub const ir = @import("core");
+};
 
 const ir = choir.ir;
 const dialects = choir.dialects;
 const spirv_target = @import("../root.zig");
-const gpu_target = @import("../../../../dialects/gpu/root.zig");
+const gpu_target = @import("dialects").gpu;
 const binary = @import("module.zig");
+const subgroup = @import("../../subgroup.zig");
 const scalar = @import("scalar.zig");
 const spec = @import("spec.zig");
 const spirv_ops = @import("ops.zig");
@@ -28,7 +32,6 @@ const SpvGroupOperation = struct {
     const Reduce: u32 = 0;
     const InclusiveScan: u32 = 1;
     const ExclusiveScan: u32 = 2;
-    const ClusteredReduce: u32 = 3;
 };
 
 pub const SpvBuiltIn = struct {
@@ -116,8 +119,6 @@ pub fn emitIndex(self: anytype, op: *ir.Operation, builtin: BuiltinKind) !void {
     try self.bindValue(result, result_id);
 }
 
-/// Vulkan runs a control barrier only at Workgroup or Subgroup scope, so the
-/// thread, cluster, device and system scopes are refused.
 pub fn emitBarrier(self: anytype, op: *ir.Operation) !void {
     const barrier = GpuDialect.BarrierOp{ .op = op };
     const scope = barrier.getScope() orelse return error.MissingAttribute;
@@ -125,22 +126,16 @@ pub fn emitBarrier(self: anytype, op: *ir.Operation) !void {
     try emitControlBarrier(self, execution);
 }
 
-/// Every storage class a kernel can write and read back across a barrier.
-/// UniformMemory covers StorageBuffer, and ImageMemory covers storage images.
 const barrier_semantics: u32 = SpvMemorySemanticsMask.AcquireRelease |
     SpvMemorySemanticsMask.UniformMemory |
     SpvMemorySemanticsMask.WorkgroupMemory |
     SpvMemorySemanticsMask.ImageMemory;
 
-/// The execution scopes Vulkan allows for OpControlBarrier (VUID-04636).
 const BarrierScope = enum(u32) {
     workgroup = SpvScope.Workgroup,
     subgroup = SpvScope.Subgroup,
 };
 
-/// Emits OpControlBarrier at `execution` scope with Workgroup memory scope.
-/// Workgroup covers a subgroup's memory too, and a Subgroup memory scope
-/// would need GroupNonUniform and SPIR-V 1.3 (VUID-07951).
 fn emitControlBarrier(self: anytype, execution: BarrierScope) !void {
     const u32_type = try self.getScalarType(.u32);
     const exec_id = try self.getIntConstant(u32_type, .u32, @backingInt(execution));
@@ -252,12 +247,18 @@ pub fn emitShuffle(self: anytype, op: *ir.Operation) !void {
 pub fn emitWarpReduce(self: anytype, op: *ir.Operation) !void {
     const reduce = GpuDialect.WarpReduceOp{ .op = op };
     try requireFullMask(self, reduce.getMask());
+    const value = reduce.getValue();
+    const kind = scalar.kindFromType(value.type) orelse return error.UnsupportedType;
+    if (scalar.isFloat(kind)) {
+        const op_kind = reduce.getOpKind() orelse return error.MissingAttribute;
+        const result_id = try emitFloatWarpReduce(self, kind, op_kind, try self.getValue(value));
+        try self.bindValue(reduce.getResult(), result_id);
+        return;
+    }
     try requireGroupNonUniform(self, .arithmetic);
     const op_kind = reduce.getOpKind() orelse return error.MissingAttribute;
-    const value = reduce.getValue();
     const value_id = try self.getValue(value);
     const result = reduce.getResult();
-    const kind = scalar.kindFromType(value.type) orelse return error.UnsupportedType;
     const opcode = groupNonUniformOpcode(op_kind, kind) orelse return error.UnsupportedType;
 
     const u32_type = try self.getScalarType(.u32);
@@ -277,12 +278,18 @@ pub fn emitWarpReduce(self: anytype, op: *ir.Operation) !void {
 pub fn emitWarpScan(self: anytype, op: *ir.Operation) !void {
     const scan = GpuDialect.WarpScanOp{ .op = op };
     try requireFullMask(self, scan.getMask());
+    const value = scan.getValue();
+    const kind = scalar.kindFromType(value.type) orelse return error.UnsupportedType;
+    if (scalar.isFloat(kind)) {
+        const op_kind = scan.getOpKind() orelse return error.MissingAttribute;
+        const result_id = try emitFloatWarpScan(self, kind, op_kind, scan.isInclusive(), try self.getValue(value));
+        try self.bindValue(scan.getResult(), result_id);
+        return;
+    }
     try requireGroupNonUniform(self, .arithmetic);
     const op_kind = scan.getOpKind() orelse return error.MissingAttribute;
-    const value = scan.getValue();
     const value_id = try self.getValue(value);
     const result = scan.getResult();
-    const kind = scalar.kindFromType(value.type) orelse return error.UnsupportedType;
     const opcode = groupNonUniformOpcode(op_kind, kind) orelse return error.UnsupportedType;
 
     const u32_type = try self.getScalarType(.u32);
@@ -301,6 +308,99 @@ pub fn emitWarpScan(self: anytype, op: *ir.Operation) !void {
         value_id,
     });
     try self.bindValue(result, result_id);
+}
+
+fn emitFloatWarpReduce(self: anytype, kind: scalar.Kind, op_kind: WarpOpKind, value_id: u32) !u32 {
+    try requireFloatWarpOp(op_kind);
+    try requireGroupNonUniform(self, .shuffle);
+    const type_id = try self.getScalarType(kind);
+    const u32_type = try self.getScalarType(.u32);
+    const scope_id = try self.getIntConstant(u32_type, .u32, SpvScope.Subgroup);
+    var accumulator = value_id;
+    for (subgroup.warp_reduce_deltas) |delta| {
+        const delta_id = try self.getIntConstant(u32_type, .u32, delta);
+        const other = self.builder.newId();
+        try self.builder.emit(&self.builder.functions, SpirvOp.GroupNonUniformShuffleXor, &.{
+            type_id,
+            other,
+            scope_id,
+            accumulator,
+            delta_id,
+        });
+        accumulator = try emitFloatCombine(self, kind, op_kind, accumulator, other);
+    }
+    return accumulator;
+}
+
+fn emitFloatWarpScan(self: anytype, kind: scalar.Kind, op_kind: WarpOpKind, inclusive: bool, value_id: u32) !u32 {
+    try requireFloatWarpOp(op_kind);
+    try requireGroupNonUniform(self, .shuffle_relative);
+    const type_id = try self.getScalarType(kind);
+    const u32_type = try self.getScalarType(.u32);
+    const bool_type = try self.getScalarType(.bool);
+    const scope_id = try self.getIntConstant(u32_type, .u32, SpvScope.Subgroup);
+    const lane_var = try getBuiltinVar(self, .subgroup_local_invocation_id);
+    const lane = self.builder.newId();
+    try self.builder.emit(&self.builder.functions, SpirvOp.Load, &.{ u32_type, lane, lane_var });
+
+    var accumulator = value_id;
+    for (subgroup.warp_scan_offsets) |offset| {
+        const offset_id = try self.getIntConstant(u32_type, .u32, offset);
+        const other = try emitShuffleUp(self, type_id, scope_id, accumulator, offset_id);
+        const combined = try emitFloatCombine(self, kind, op_kind, accumulator, other);
+        const takes = self.builder.newId();
+        try self.builder.emit(&self.builder.functions, SpirvOp.UGreaterThanEqual, &.{ bool_type, takes, lane, offset_id });
+        accumulator = try scalar.emitSelectIds(self, type_id, takes, combined, accumulator);
+    }
+    if (inclusive) return accumulator;
+
+    const one = try self.getIntConstant(u32_type, .u32, 1);
+    const zero = try self.getIntConstant(u32_type, .u32, 0);
+    const identity = try floatIdentity(self, kind, op_kind);
+    const previous = try emitShuffleUp(self, type_id, scope_id, accumulator, one);
+    const first = self.builder.newId();
+    try self.builder.emit(&self.builder.functions, SpirvOp.IEqual, &.{ bool_type, first, lane, zero });
+    return scalar.emitSelectIds(self, type_id, first, identity, previous);
+}
+
+fn requireFloatWarpOp(op_kind: WarpOpKind) error{UnsupportedType}!void {
+    switch (op_kind) {
+        .add, .min, .max => {},
+        .and_, .or_, .xor => return error.UnsupportedType,
+    }
+}
+
+fn emitShuffleUp(self: anytype, type_id: u32, scope_id: u32, value_id: u32, delta_id: u32) !u32 {
+    const id = self.builder.newId();
+    try self.builder.emit(&self.builder.functions, SpirvOp.GroupNonUniformShuffleUp, &.{
+        type_id,
+        id,
+        scope_id,
+        value_id,
+        delta_id,
+    });
+    return id;
+}
+
+fn emitFloatCombine(self: anytype, kind: scalar.Kind, op_kind: WarpOpKind, accumulator: u32, other: u32) !u32 {
+    return switch (op_kind) {
+        .add => scalar.emitBinaryArithIds(self, kind, accumulator, other, .add),
+        .min => scalar.emitFloatMinMaxIds(self, kind, .min, accumulator, other),
+        .max => scalar.emitFloatMinMaxIds(self, kind, .max, accumulator, other),
+        .and_, .or_, .xor => error.UnsupportedType,
+    };
+}
+
+fn floatIdentity(self: anytype, kind: scalar.Kind, op_kind: WarpOpKind) !u32 {
+    const format: subgroup.FloatFormat = switch (kind) {
+        .f16 => .f16,
+        .f32 => .f32,
+        .f64 => .f64,
+        else => return error.UnsupportedType,
+    };
+    const bits = subgroup.floatIdentityBits(op_kind, format) orelse return error.UnsupportedType;
+    const type_id = try self.getScalarType(kind);
+    return self.getFloatConstantBits(type_id, kind, bits);
 }
 
 fn requireGroupNonUniform(self: anytype, capability: GroupCapability) !void {
@@ -432,7 +532,6 @@ pub fn getBuiltinVar(self: anytype, builtin: BuiltinKind) !u32 {
     return var_id;
 }
 
-/// The type a builtin variable holds.
 pub fn builtinType(self: anytype, builtin: BuiltinKind) !u32 {
     return switch (builtin) {
         .num_workgroups,
@@ -549,12 +648,17 @@ fn getGpuDimension(op: *ir.Operation) ?GpuDimension {
     return GpuDimension.fromString(dialect_attr.payload);
 }
 
-/// A kernel that stores to a storage buffer, then runs `barrier`.
 fn barrierKernel(comptime barrier: []const u8) []const u8 {
     return
     \\builtin.module() {
     \\  ^bb0:
-    \\    func.func() {input_count = 1:i64, input_types = [!memref<?,arith.i32,device>], input_types_text = "!memref<?,arith.i32,device>", kernel = #attr<func.kernel>, sym_name = #attr<func.sym_name>("test_barrier")} {
+    \\    func.func() {
+    \\        input_count = 1:i64,
+    \\        input_types = [!memref<?,arith.i32,device>],
+    \\        input_types_text = "!memref<?,arith.i32,device>",
+    \\        kernel = #attr<func.kernel>,
+    \\        sym_name = #attr<func.sym_name>("test_barrier")
+    \\      } {
     \\      ^bb0(%0: !memref<?,arith.i32,device>):
     \\        %1 = gpu.global_idx() {dim = #attr<gpu.dim>("x")} : !arith.index
     \\        %2 = arith.cast(%1) : !arith.i32
@@ -577,7 +681,6 @@ const BarrierCensus = struct {
     group_non_uniform: bool = false,
 };
 
-/// Emits `source` and reads back every OpControlBarrier's constant operands.
 fn censusBarriers(source: []const u8) !BarrierCensus {
     const fixture = @import("../../fixture/root.zig");
     const registration = @import("../../registration.zig");
@@ -588,7 +691,7 @@ fn censusBarriers(source: []const u8) !BarrierCensus {
     try registration.prepareCompilationDialects(&ctx);
     const module = try fixture.lower(&ctx, source, .spirv);
     defer module.erase();
-    const emission = try plan.emitPlanWords(allocator, module, "test_barrier", .{}, .{});
+    const emission = try plan.emitPlanWords(allocator, module, "test_barrier", .{}, .{}, null);
     defer allocator.free(emission.words);
     const words = emission.words;
 

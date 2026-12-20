@@ -1,5 +1,4 @@
 const std = @import("std");
-const builtin = @import("builtin");
 const hash_mod = @import("hash.zig");
 const multiply = @import("multiply.zig");
 const random = @import("random.zig");

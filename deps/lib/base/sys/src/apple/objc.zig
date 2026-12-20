@@ -3,6 +3,7 @@ const builtin = @import("builtin");
 
 pub const Class = *opaque {};
 pub const Ivar = *opaque {};
+pub const Protocol = *opaque {};
 pub const SEL = *opaque {};
 pub const Id = *anyopaque;
 pub const BOOL = boolType(builtin.cpu.arch);
@@ -24,6 +25,8 @@ extern fn class_addIvar(
     alignment: u8,
     types: ?[*:0]const u8,
 ) BOOL;
+extern fn objc_getProtocol(name: [*:0]const u8) ?Protocol;
+extern fn class_addProtocol(class_value: Class, protocol: Protocol) BOOL;
 extern fn class_addMethod(
     class_value: Class,
     operation: SEL,
@@ -99,6 +102,11 @@ pub fn addMethod(
     return isTrue(class_addMethod(class_value, operation, implementation, types));
 }
 
+pub fn addProtocol(class_value: Class, name: [*:0]const u8) bool {
+    const protocol = objc_getProtocol(name) orelse return false;
+    return isTrue(class_addProtocol(class_value, protocol));
+}
+
 pub fn setInstancePointer(
     object: Id,
     name: [*:0]const u8,
@@ -134,7 +142,6 @@ pub fn release(target: anytype) void {
     send(void, @ptrCast(target), selector("release"), .{});
 }
 
-/// Whether `target` implements `operation`, so that optional API can be probed before it is sent.
 pub fn respondsTo(target: Id, operation: SEL) bool {
     return isTrue(send(BOOL, target, selector("respondsToSelector:"), .{operation}));
 }
@@ -189,7 +196,7 @@ fn entryForReturn(comptime Return: type, comptime arch: std.Target.Cpu.Arch) Ent
         .@"struct" => if (comptime supportedAggregateReturn(Return))
             if (arch == .x86_64 and @sizeOf(Return) > 16) .structure else .message
         else
-            @compileError("Objective-C aggregate returns support only non-empty extern f64 structures"),
+            @compileError("Objective-C aggregate returns support only non-empty extern structures of 64-bit fields"),
         else => .message,
     };
 }
@@ -203,6 +210,7 @@ fn supportedAggregateReturn(comptime Aggregate: type) bool {
     inline for (aggregate.field_types) |field_type| {
         switch (@typeInfo(field_type)) {
             .float => if (field_type != f64) return false,
+            .int => |int| if (int.bits != 64) return false,
             .@"struct" => if (!supportedAggregateReturn(field_type)) return false,
             else => return false,
         }
@@ -210,11 +218,8 @@ fn supportedAggregateReturn(comptime Aggregate: type) bool {
     return true;
 }
 
-/// The most explicit arguments one message takes. Metal's longest selectors take nine.
 const max_message_arguments = 12;
 
-/// The C signature of a message that takes `Arguments`, a tuple of explicit argument types, after
-/// the receiver and selector.
 fn message(comptime Return: type, comptime Arguments: type) type {
     const argument_types = @typeInfo(Arguments).@"struct".field_types;
     if (argument_types.len > max_message_arguments) {
@@ -242,6 +247,17 @@ const ObjectiveCRectFixture = extern struct {
 const ObjectiveCIntegerPairFixture = extern struct {
     x: u64,
     y: u64,
+};
+
+const ObjectiveCIntegerTripleFixture = extern struct {
+    x: u64,
+    y: i64,
+    z: u64,
+};
+
+const ObjectiveCNarrowPairFixture = extern struct {
+    x: u32,
+    y: u32,
 };
 
 const ObjectiveCNativePointFixture = struct {

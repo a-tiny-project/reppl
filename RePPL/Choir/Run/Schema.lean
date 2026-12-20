@@ -1,4 +1,8 @@
-import RePPL.Choir.Dialect
+module
+
+public import RePPL.Choir.Dialect
+
+@[expose] public section
 
 /-! A run's parameters: named slots of its program's Church context.
 
@@ -11,39 +15,41 @@ and a value reaches it only as the argument of a call.
 Clauses are written in Church's source order, outermost first, while a context
 lists its innermost variable first. So of `n` clauses, clause `i` labels context
 index `n - 1 - i`, and that slot's type must be the clause's carrier. A call's
-argument packs the context head first (`RePPL.Choir.pack`), so its words hold
+argument packs the context head first (`RePPL.Choir.Run.Packed.pack`), so its words hold
 slot `0`, then slot `1`, and so on: the last clause's value comes first.
 
 A carrier is one of the four real types, and its range must lie inside the
 carrier's values: `unitInterval` within `[0, 1]`, `nnreal` at or above `0`,
 `positive` above `0`, and `real` anywhere. Bounds and defaults are finite
 doubles, and negative zero is stored as zero, so equal values have equal bits.
-A value a client asks for is admitted by the same rule (`Parameter.admit`) that
-the notebook protocol states (`notebook/src/protocol/manifest.zig`). -/
+A value a client asks for is admitted by `Parameter.admit`: it must be finite
+(refusing `nan` and `infinite`), canonicalized so `-0.0` becomes `0.0`, and
+within `[lower, upper]` (refusing `below` and `above`). -/
 
 set_option autoImplicit false
 
-namespace RePPL.Choir.Run
+namespace RePPL.Choir.Run.Schema
 
-open RePPL.Ch
+open RePPL.Ch RePPL.Ch.Syntax.Core RePPL.Ch.Syntax.Type
 
 /-- A double with negative zero replaced by zero, so that equal values have
 equal bits. -/
-def canonical (value : Float) : Float :=
-  if value == 0 then 0 else value
+def canonical (value : Float) : Float := if value == 0 then 0 else value
 
 /-- Whether `ty` is a real carrier a control can move, and the least value it
 admits, with whether that value is itself admitted. -/
 def realCarrier? : Ty → Option (Float × Bool)
-  | .real => some (-(1 : Float) / 0, false)
-  | .nnreal => some (0, true)
-  | .positive => some (0, false)
-  | .unitInterval => some (0, true)
+  | .real domain =>
+      if domain = .all then some (-(1 : Float) / 0, false)
+      else if domain = .nonneg then some (0, true)
+      else if domain = .positive then some (0, false)
+      else if domain = .unitInterval then some (0, true)
+      else none
   | _ => none
 
 /-- The greatest value a real carrier admits. -/
 def carrierUpper : Ty → Float
-  | .unitInterval => 1
+  | .real domain => if domain = .unitInterval then 1 else (1 : Float) / 0
   | _ => (1 : Float) / 0
 
 /-- How a client moves a parameter. Every parameter has one control, a slider
@@ -104,23 +110,21 @@ states, and give the parameters in clause order. No clauses is the empty
 schema, whatever the context: such a run passes zeros. -/
 def check (context : Ctx) (clauses : Array Clause) : Except String (Array Parameter) := do
   if clauses.isEmpty then return #[]
-  if context.isEmpty then
-    throw "the program is closed, so it has no slot a parameter could label"
+  if context.isEmpty then throw "the program is closed, so it has no slot a parameter could label"
   unless clauses.size == context.length do
     throw s!"{clauses.size} parameters label a context of {context.length} slots"
   let mut parameters := #[]
   for clause in clauses, index in [0 : clauses.size] do
-    if parameters.any (·.name == clause.name) then
-      throw s!"two parameters are named {clause.name}"
+    if parameters.any (·.name == clause.name) then throw s!"two parameters are named {clause.name}"
     let slot := clauses.size - 1 - index
     let some carrier := context[slot]? | throw s!"{clause.name} labels no slot"
     let some (least, admitsLeast) := realCarrier? carrier
-      | throw s!"{clause.name} labels a slot of type {typeKey carrier}, \
+      | throw s!"{clause.name} labels a slot of type {Dialect.typeKey carrier}, \
           which no control moves: a parameter's carrier is real, nnreal, positive or interval"
     let outside (value : Float) := !value.isFinite ||
       value < least || (value == least && !admitsLeast) || value > carrierUpper carrier
     if outside clause.lower || outside clause.upper then
-      throw s!"{clause.name}'s range is outside the values of {typeKey carrier}"
+      throw s!"{clause.name}'s range is outside the values of {Dialect.typeKey carrier}"
     unless clause.lower <= clause.upper do
       throw s!"{clause.name}'s range is empty"
     unless clause.lower <= clause.default && clause.default <= clause.upper do
@@ -142,4 +146,4 @@ def words (parameters : Array Parameter) (values : Array Float) : ByteArray := I
       bytes := bytes.push (bits >>> (8 * byte).toUInt64).toUInt8
   return bytes
 
-end RePPL.Choir.Run
+end RePPL.Choir.Run.Schema

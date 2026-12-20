@@ -1,9 +1,13 @@
 const std = @import("std");
-const choir = @import("../../../../root.zig");
+const choir = struct {
+    pub const dialects = @import("dialects");
+    pub const ir = @import("core");
+};
 
 const ir = choir.ir;
 const dialects = choir.dialects;
 const scalar = @import("scalar.zig");
+const vector = @import("vector.zig");
 const spec = @import("spec.zig");
 const spirv_ops = @import("ops.zig");
 
@@ -22,7 +26,6 @@ pub const Binding = struct {
     storage_elem_type: u32,
     ptr_elem_type: u32,
     layout: Layout,
-    /// False for a variable decorated NonWritable, which takes no store.
     writable: bool = true,
 };
 
@@ -31,7 +34,6 @@ pub const FunctionParameter = struct {
     binding: Binding,
 };
 
-/// The parameter has the same Function array pointer and element layout as a whole local alloca.
 pub fn functionParameter(self: anytype, typ: ir.Type) !FunctionParameter {
     const memref = parseType(typ) orelse return error.InvalidMemrefType;
     if (memref.addr_space != .local) return error.UnsupportedAddressSpace;
@@ -64,9 +66,10 @@ pub fn emitLoad(self: anytype, op: *ir.Operation) !void {
     const index = load.getIndex();
 
     const binding = self.memref_bindings.get(memref) orelse return error.InvalidMemrefType;
+    if (vector.shapeOf(result.type)) |shape| return emitVectorLoad(self, binding, load, shape);
     const result_type_id = try self.getTypeForValue(result);
     if (result_type_id != binding.elem_type) return error.UnsupportedType;
-    const access_id = try emitElementAccess(self, binding, memref, index);
+    const access_id = try emitElementAccess(self, binding, memref, try self.getValue(index));
 
     const loaded_id = self.builder.newId();
     try self.builder.emit(&self.builder.functions, SpirvOp.Load, &.{
@@ -87,10 +90,11 @@ pub fn emitStore(self: anytype, op: *ir.Operation) !void {
 
     const binding = self.memref_bindings.get(memref) orelse return error.InvalidMemrefType;
     if (!binding.writable) return error.UnsupportedAddressSpace;
+    if (vector.shapeOf(value.type)) |shape| return emitVectorStore(self, binding, store, shape);
     const value_type_id = try self.getTypeForValue(value);
     if (value_type_id != binding.elem_type) return error.UnsupportedType;
     const value_id = try self.getValue(value);
-    const access_id = try emitElementAccess(self, binding, memref, index);
+    const access_id = try emitElementAccess(self, binding, memref, try self.getValue(index));
     const storage_value_id = try emitStoreValue(self, binding, value_id);
 
     try self.builder.emit(&self.builder.functions, SpirvOp.Store, &.{
@@ -125,7 +129,7 @@ pub fn emitAtomicRmw(self: anytype, op: *ir.Operation) !void {
         .u32,
         spec.MemorySemanticsMask.AcquireRelease | memory_operands.semantics,
     );
-    const access_id = try emitElementAccess(self, binding, memref, index);
+    const access_id = try emitElementAccess(self, binding, memref, try self.getValue(index));
     const value_id = try self.getValue(value);
 
     const result_id = self.builder.newId();
@@ -177,7 +181,7 @@ pub fn emitAtomicCas(self: anytype, op: *ir.Operation) !void {
         .u32,
         spec.MemorySemanticsMask.Acquire | memory_operands.semantics,
     );
-    const access_id = try emitElementAccess(self, binding, memref, index);
+    const access_id = try emitElementAccess(self, binding, memref, try self.getValue(index));
     const expected_id = try self.getValue(expected);
     const desired_id = try self.getValue(desired);
 
@@ -230,8 +234,6 @@ pub fn emitAlloc(self: anytype, op: *ir.Operation) !void {
     });
 }
 
-/// Function variables must precede every ordinary instruction in the entry
-/// block, including instructions that appear before an alloca in the IR.
 pub fn declareAlloca(self: anytype, op: *ir.Operation) !void {
     const alloca = MemrefDialect.AllocaOp{ .op = op };
     const result = alloca.getResult();
@@ -271,6 +273,68 @@ pub fn emitDeclaredAlloca(self: anytype, op: *ir.Operation) !void {
     if (self.memref_bindings.get(result) == null) return error.InvalidMemrefType;
 }
 
+fn emitVectorLoad(
+    self: anytype,
+    binding: Binding,
+    load: MemrefDialect.LoadOp,
+    shape: vector.Shape,
+) !void {
+    if (shape.element != binding.elem_kind) return error.UnsupportedType;
+    const index = load.getIndex();
+    const index_kind = scalar.kindFromType(index.type) orelse return error.UnsupportedType;
+    const index_id = try self.getValue(index);
+    var words: [2 + vector.max_lanes]u32 = undefined;
+    for (0..shape.lanes) |lane| {
+        const lane_index_id = try laneIndex(self, index_kind, index_id, @intCast(lane));
+        const access_id = try emitElementAccess(self, binding, load.getMemref(), lane_index_id);
+        const loaded_id = self.builder.newId();
+        try self.builder.emit(&self.builder.functions, SpirvOp.Load, &.{
+            binding.storage_elem_type,
+            loaded_id,
+            access_id,
+        });
+        words[2 + lane] = try emitLoadResult(self, binding, loaded_id);
+    }
+    words[0] = try self.getVectorType(shape.element, shape.lanes);
+    words[1] = self.builder.newId();
+    const operands = words[0 .. 2 + shape.lanes];
+    try self.builder.emit(&self.builder.functions, SpirvOp.CompositeConstruct, operands);
+    try self.bindValue(load.getResult(), words[1]);
+}
+
+fn emitVectorStore(
+    self: anytype,
+    binding: Binding,
+    store: MemrefDialect.StoreOp,
+    shape: vector.Shape,
+) !void {
+    if (shape.element != binding.elem_kind) return error.UnsupportedType;
+    const index = store.getIndex();
+    const index_kind = scalar.kindFromType(index.type) orelse return error.UnsupportedType;
+    const index_id = try self.getValue(index);
+    const value_id = try self.getValue(store.getValue());
+    for (0..shape.lanes) |lane| {
+        const lane_id = self.builder.newId();
+        try self.builder.emit(&self.builder.functions, SpirvOp.CompositeExtract, &.{
+            binding.elem_type,
+            lane_id,
+            value_id,
+            @intCast(lane),
+        });
+        const lane_index_id = try laneIndex(self, index_kind, index_id, @intCast(lane));
+        const access_id = try emitElementAccess(self, binding, store.getMemref(), lane_index_id);
+        const storage_value_id = try emitStoreValue(self, binding, lane_id);
+        const store_operands = [_]u32{ access_id, storage_value_id };
+        try self.builder.emit(&self.builder.functions, SpirvOp.Store, &store_operands);
+    }
+}
+
+fn laneIndex(self: anytype, kind: scalar.Kind, index_id: u32, lane: u32) !u32 {
+    if (lane == 0) return index_id;
+    const offset_id = try self.getIntConstant(try self.getScalarType(kind), kind, lane);
+    return scalar.emitBinaryArithIds(self, kind, index_id, offset_id, .add);
+}
+
 fn emitLoadResult(self: anytype, binding: Binding, loaded_id: u32) !u32 {
     if (binding.storage_elem_type == binding.elem_type) return loaded_id;
     if (binding.elem_kind != .bool or binding.storage_elem_kind != .u8) return error.UnsupportedType;
@@ -307,10 +371,9 @@ fn emitElementAccess(
     self: anytype,
     binding: Binding,
     memref: *ir.Value,
-    index: *ir.Value,
+    index_id: u32,
 ) !u32 {
     const memref_id = try self.getValue(memref);
-    const index_id = try self.getValue(index);
     const access_id = self.builder.newId();
     switch (binding.layout) {
         .buffer => {
@@ -398,11 +461,6 @@ pub fn parseType(ty: ir.Type) ?MemrefDialect.MemrefParams {
     return MemrefDialect.parseMemrefParams(key);
 }
 
-/// The storage class of a buffer argument in `addr_space`. A `.constant`
-/// argument is read-only storage: a StorageBuffer that
-/// `decorateBufferVariable` marks NonWritable. A Uniform block would bound it
-/// by the guaranteed `maxUniformBufferRange` of 16,384 bytes, where a storage
-/// buffer's guaranteed range is 2^27 bytes.
 pub fn storageClassForAddressSpace(addr_space: MemrefAddressSpace) ?u32 {
     return switch (addr_space) {
         .device, .host, .unified, .constant => spec.StorageClass.StorageBuffer,

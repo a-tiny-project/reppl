@@ -1,5 +1,4 @@
 const std = @import("std");
-const alloc_arena = @import("alloc_arena");
 const Operation = @import("operation/root.zig").Operation;
 const Value = @import("value.zig").Value;
 const Attribute = @import("attribute.zig").Attribute;
@@ -7,7 +6,6 @@ const NamedAttribute = @import("attribute.zig").NamedAttribute;
 const context_mod = @import("context/root.zig");
 const Context = context_mod.Context;
 const Location = @import("location.zig").Location;
-const interfaces = @import("interfaces/root.zig");
 
 pub const OperationEquivalence = struct {
     pub const ValueMapper = *const fn (?*const anyopaque, *Value) *Value;

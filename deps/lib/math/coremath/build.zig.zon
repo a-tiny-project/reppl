@@ -5,13 +5,14 @@
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
         .build_api = .{ .path = "../../../build/api" },
+        .libc = .{ .path = "../../base/libc" },
+        .sys = .{ .path = "../../base/sys" },
     },
     .paths = .{
         "build.zig",
         "build.zig.zon",
         "build",
         "LICENSE",
-        "logo.svg",
         "shim",
         "src",
         "vendor",

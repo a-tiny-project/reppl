@@ -97,6 +97,68 @@ pub const Builder = struct {
         return try self.style(style_kind, try self.textFmt(fmt, args));
     }
 
+    pub fn link(
+        self: Builder,
+        url: []const u8,
+        doc: Doc,
+    ) std.mem.Allocator.Error!Doc {
+        if (url.len == 0) return doc;
+        const owned = try self.allocator.create(Doc);
+        owned.* = doc;
+        return .{ .link = .{ .url = url, .doc = owned } };
+    }
+
+    pub fn styledLink(
+        self: Builder,
+        style_kind: Style,
+        url: []const u8,
+        bytes: []const u8,
+    ) std.mem.Allocator.Error!Doc {
+        return try self.link(url, try self.styledText(style_kind, bytes));
+    }
+
+    pub fn fileLink(
+        self: Builder,
+        abs_path: []const u8,
+        doc: Doc,
+    ) std.mem.Allocator.Error!Doc {
+        if (abs_path.len == 0 or abs_path[0] != '/') return doc;
+        const url = try fileUrlAlloc(self.allocator, abs_path);
+        return try self.link(url, doc);
+    }
+
+    pub fn fileUrlAlloc(allocator: std.mem.Allocator, abs_path: []const u8) std.mem.Allocator.Error![]u8 {
+        var extra: usize = 0;
+        for (abs_path) |byte| {
+            if (!isUnreservedPathByte(byte)) extra += 2;
+        }
+        const prefix = "file://";
+        const out = try allocator.alloc(u8, prefix.len + abs_path.len + extra);
+        @memcpy(out[0..prefix.len], prefix);
+        var pos: usize = prefix.len;
+        const hex = "0123456789ABCDEF";
+        for (abs_path) |byte| {
+            if (isUnreservedPathByte(byte)) {
+                out[pos] = byte;
+                pos += 1;
+            } else {
+                out[pos] = '%';
+                out[pos + 1] = hex[byte >> 4];
+                out[pos + 2] = hex[byte & 0x0f];
+                pos += 3;
+            }
+        }
+        std.debug.assert(pos == out.len);
+        return out;
+    }
+
+    fn isUnreservedPathByte(byte: u8) bool {
+        return switch (byte) {
+            'A'...'Z', 'a'...'z', '0'...'9', '-', '.', '_', '~', '/' => true,
+            else => false,
+        };
+    }
+
     pub fn words(
         self: Builder,
         bytes: []const u8,

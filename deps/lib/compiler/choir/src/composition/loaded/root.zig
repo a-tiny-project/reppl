@@ -1,6 +1,3 @@
-//! Process-local fragment materialization, symbol lookup, invocation gating, and teardown.
-//! A loaded composition owns runtime state; each invocation owns its mutable call frame.
-
 pub const lifecycle = @import("lifecycle.zig");
 pub const fragment = @import("fragment.zig");
 pub const gate = @import("gate.zig");
@@ -17,3 +14,5 @@ pub const ValidationError = composition.ValidationError;
 pub const EntryError = composition.EntryError;
 pub const LoadedComposition = composition.LoadedComposition;
 pub const invoke = dispatch.invoke;
+pub const bindSlot = dispatch.bindSlot;
+pub const invokeSlots = dispatch.invokeSlots;

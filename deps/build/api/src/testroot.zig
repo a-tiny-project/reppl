@@ -54,7 +54,7 @@ fn hasTestDeclaration(tree: *const std.zig.Ast) bool {
 
 fn writeFailure(io: std.Io, path: []const u8, err: anyerror) u8 {
     var buffer: [1024]u8 = undefined;
-    var writer = std.Io.File.stderr().writer(io, &buffer);
+    var writer = std.Io.File.stderr().writerStreaming(io, &buffer);
     writer.interface.print(
         "test root guard: {s}: {s}\n",
         .{ path, @errorName(err) },

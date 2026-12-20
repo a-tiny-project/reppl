@@ -5,11 +5,11 @@ const OpOperand = core.OpOperand;
 const Type = core.Type;
 const Attribute = core.Attribute;
 const NamedAttribute = core.NamedAttribute;
-const NamedAttributeList = core.NamedAttributeList;
+const NamedAttributeList = core.attribute.NamedAttributeListWithCapacity(0);
 const Location = core.Location;
 const Block = core.Block;
 const Region = core.Region;
-const diagnostics = @import("../../diagnostics/root.zig");
+const diagnostics = core.diagnostics;
 const operation_attributes = @import("attributes.zig");
 const operation_lifecycle = @import("lifecycle.zig");
 const operation_name = @import("name.zig");
@@ -246,6 +246,19 @@ pub const Operation = struct {
             .void => .advance,
             else => result,
         };
+    }
+
+    pub inline fn isOp(self: *const Operation, comptime Op: type) bool {
+        return self.name.isNamed(Op.operation_name);
+    }
+
+    pub fn isKind(
+        self: *const Operation,
+        expected: core.interfaces.OperationKind,
+    ) bool {
+        if (!expected.belongsTo(self.context.dialect_registry.operation_registry.sealed))
+            @panic("operation kind from another registry");
+        return self.name.isKind(expected);
     }
 
     pub fn getName(self: Operation) OperationName {

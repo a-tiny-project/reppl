@@ -1,36 +1,29 @@
-//! Multi-level intermediate representation framework with extensible
-//! dialects and interned contexts.
-//!
-//! Dialects declare domain-specific operations, types, and attributes on top of
-//! a common structural substrate (`Context`, `Operation`, `Block`, `Region`).
-//! The shared context interns identifiers, types, and attributes, centralizing
-//! memory ownership across dialect boundaries.
-//!
-//! `PassManager` coordinates transformation pipelines across IR regions. Callers
-//! can opt into runtime structural verification with `enableVerifier`, checking
-//! dominance, typing, and predecessor-successor symmetry between passes.
+pub const ir = @import("core");
 
-pub const ir = @import("core/root.zig");
+pub const passes = @import("passes");
 
-pub const passes = @import("passes/root.zig");
+pub const egraph = @import("egraph");
 
-pub const egraph = @import("egraph/root.zig");
+pub const eval = @import("eval");
 
-pub const eval = @import("eval/root.zig");
+pub const bytecode = @import("bytecode");
+pub const schema = @import("schema");
+pub const work = @import("work");
 
-pub const bytecode = @import("bytecode/root.zig");
-pub const serialization = @import("serialization/root.zig");
+pub const extensions = @import("extensions");
 
-pub const extensions = @import("extensions.zig");
+pub const compiler = @import("compiler");
 
-pub const compiler = @import("compiler/root.zig");
+pub const dialects = @import("dialects");
 
-pub const dialects = @import("dialects/root.zig");
+pub const backends = @import("backends");
+pub const target = backends.gpu.target_service;
+pub const low = @import("low");
+pub const lower = @import("lower");
+pub const select = @import("select");
 
-pub const backends = @import("backends/root.zig");
-
-pub const product = @import("product/root.zig");
-pub const composition = @import("composition/root.zig");
+pub const product = @import("product");
+pub const composition = @import("composition");
 
 pub const Context = ir.Context;
 pub const Operation = ir.Operation;
@@ -60,10 +53,10 @@ pub const initCompilerContext = compiler.initContext;
 pub const CompilerContextOptions = compiler.ContextOptions;
 pub const CompilerSession = compiler.Session;
 
-pub const StableHasher = product.StableHasher;
-pub const StableValueNumbering = product.StableValueNumbering;
-pub const OperationFingerprintError = product.OperationFingerprintError;
-pub const operationFingerprint = product.operationFingerprint;
+pub const StableHasher = ir.hashing.StableHasher;
+pub const StableValueNumbering = ir.hashing.StableValueNumbering;
+pub const OperationFingerprintError = ir.hashing.OperationFingerprintError;
+pub const operationFingerprint = ir.hashing.operationFingerprint;
 pub const OperationProduct = product.OperationProduct;
 
-pub const diagnostics = @import("diagnostics/root.zig");
+pub const diagnostics = ir.diagnostics;

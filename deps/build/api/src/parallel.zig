@@ -4,12 +4,9 @@ const capacity = @import("capacity.zig");
 const gibibyte: u64 = 1024 * 1024 * 1024;
 const mebibyte: u64 = 1024 * 1024;
 
-pub fn processCount(b: *std.Build, requested: u32) u32 {
-    return capacity.ordinary.slots(hostCapacity(
-        b,
-        capacity.ordinary.memory_reserve +
-            capacity.fallback_memory_bytes,
-    ), requested);
+pub fn processCount(_: *std.Build, requested: u32) u32 {
+    std.debug.assert(requested > 0);
+    return @min(requested, capacity.ordinary.max_slots);
 }
 
 pub fn hostCapacity(b: *std.Build, fallback_memory: u64) capacity.Capacity {

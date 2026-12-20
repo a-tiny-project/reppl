@@ -11,10 +11,6 @@ pub const OperationName = struct {
 
     registered_info: ?*const interfaces.OperationInfo = null,
 
-    /// A name known when the program is compiled, with the work a creation
-    /// would otherwise repeat done once: the split, and the hashes the
-    /// operation registry and the dialect tables compute for these bytes.
-    /// It names no registration, so one descriptor serves every Context.
     pub const StaticDescriptor = struct {
         name: OperationName,
         hash: u64,
@@ -32,9 +28,6 @@ pub const OperationName = struct {
             return &Held.value;
         }
 
-        /// The hash `std.StringHashMap` gives these bytes. The registry's
-        /// tables are string maps, so a probe carrying this value lands where
-        /// their own hash would.
         pub fn registryHash(bytes: []const u8) u64 {
             const context: std.hash_map.StringContext = .{};
             return context.hash(bytes);
@@ -72,6 +65,29 @@ pub const OperationName = struct {
 
     pub inline fn resolveRegisteredInfo(self: *OperationName, context: *Context) ?*const interfaces.OperationInfo {
         return self.registered_info orelse self.resolveRegisteredInfoSlow(context);
+    }
+
+    pub fn isKind(
+        self: OperationName,
+        expected: interfaces.OperationKind,
+    ) bool {
+        if (self.registered_info) |info| {
+            if (!expected.belongsTo(info.sealed_registry))
+                @panic("operation kind from another registry");
+            return info.kind_id == expected.id;
+        }
+        return std.mem.eql(u8, self.name, expected.name);
+    }
+
+    pub inline fn isNamedKey(self: OperationName, key: interfaces.OperationNameKey, name: []const u8) bool {
+        if (self.registered_info) |info| {
+            if (info.name_key != key) return false;
+        }
+        return std.mem.eql(u8, self.name, name);
+    }
+
+    pub inline fn isNamed(self: OperationName, comptime name: []const u8) bool {
+        return self.isNamedKey(comptime interfaces.OperationNameKey.of(name), name);
     }
 
     noinline fn resolveRegisteredInfoSlow(self: *OperationName, context: *Context) ?*const interfaces.OperationInfo {

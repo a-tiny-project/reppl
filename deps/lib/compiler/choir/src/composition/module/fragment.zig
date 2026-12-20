@@ -1,18 +1,20 @@
 const std = @import("std");
-const choir = @import("../../root.zig");
+const choir = struct {
+    pub const backends = @import("backends");
+    pub const product = @import("product");
+};
 const composition = @import("../root.zig");
 const model = @import("root.zig");
 
 const Allocator = std.mem.Allocator;
-const Artifact = choir.backends.artifact.Artifact;
+const Artifact = @import("choir_load").artifact.Artifact;
 const product = choir.product;
 const source = composition.source;
 
-/// Borrowed serializable inputs for one compiled partition.
 pub const FragmentSpec = struct {
     id: source.FragmentId,
     partition: source.PartitionId,
-    pipeline: source.Pipeline,
+    pipeline: source.pipeline.Identity,
     pipeline_input: product.ProductKey,
     artifacts: []const Artifact,
     exports: []const model.ExportSpec,
@@ -20,12 +22,10 @@ pub const FragmentSpec = struct {
     provenance: source.ProvenanceSpec,
 };
 
-/// Owns artifact transport data and an exact input record; it grants no native reuse entitlement.
-/// Process-local compiled and loaded objects remain in materialization jobs.
 pub const Fragment = struct {
     id: source.FragmentId,
     partition: source.PartitionId,
-    pipeline: source.Pipeline,
+    pipeline: source.pipeline.Identity,
     pipeline_input: product.ProductKey,
     artifacts: []Artifact,
     exports: []model.Export,
@@ -33,6 +33,8 @@ pub const Fragment = struct {
     provenance: source.Provenance,
 
     pub fn init(allocator: Allocator, spec: FragmentSpec) product.ProductMetadataError!Fragment {
+        const pipeline = try allocator.dupe(u8, spec.pipeline.name);
+        errdefer allocator.free(pipeline);
         const pipeline_input = try product.cloneProductKey(allocator, spec.pipeline_input);
         errdefer product.deinitProductKey(allocator, pipeline_input);
 
@@ -84,7 +86,7 @@ pub const Fragment = struct {
         return .{
             .id = spec.id,
             .partition = spec.partition,
-            .pipeline = spec.pipeline,
+            .pipeline = .{ .name = pipeline, .version = spec.pipeline.version },
             .pipeline_input = pipeline_input,
             .artifacts = artifacts,
             .exports = exports,
@@ -114,6 +116,7 @@ pub const Fragment = struct {
         }
         allocator.free(self.artifacts);
         product.deinitProductKey(allocator, self.pipeline_input);
+        allocator.free(self.pipeline.name);
         self.* = undefined;
     }
 

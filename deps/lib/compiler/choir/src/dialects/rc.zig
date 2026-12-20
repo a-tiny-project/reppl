@@ -1,5 +1,4 @@
-const std = @import("std");
-const ir = @import("../core/root.zig");
+const ir = @import("core");
 const effects = ir.interfaces.effects;
 
 pub const attr_names = struct {

@@ -1,5 +1,17 @@
-import Lean.Parser.Command
-import RePPL.Choir.Run.Schema
+module
+public import RePPL.Api
+public import Lean.Syntax
+
+public import RePPL.Choir.Run.Schema
+-- import-all: generated imports, see RePPL/Meta/CoreSpecialization.lean
+import all Lean.Meta.Basic
+public meta import RePPL.Meta.CoreSpecialization.Runtime.Lean.Meta.Basic
+meta import RePPL.Meta.CoreSpecialization
+-- import-all: end
+
+@[expose] public section
+
+set_option compiler.relaxedMetaCheck true
 
 /-! The run declaration's syntax and its numeric literals.
 
@@ -19,7 +31,7 @@ set_option autoImplicit false
 
 open Lean
 
-namespace RePPL.Choir.Run
+namespace RePPL.Choir.Run.Syntax
 
 /-- A numeric literal of a run's parameter clause. -/
 syntax runNumber := ("-")? (num <|> scientific) ("/" num)?
@@ -27,7 +39,20 @@ syntax runNumber := ("-")? (num <|> scientific) ("/" num)?
 /-- `name ∈ [lower, upper] := default`: one slot a control moves. -/
 syntax runParameter := ident " ∈ " "[" runNumber ", " runNumber "]" " := " runNumber
 
-/-- `#run name := term`, with the parameters its context's slots carry. -/
+/-- Compile and run a delivered probabilistic sampler directly from a Lean file
+or notebook, measuring compilation time, first-draw latency, and sampling
+throughput, with optional interactive parameter ranges (`with x ∈ [lo, hi] :=
+default`).
+
+**Obligations.** `term` must elaborate to a probability-graded `λCh` program
+lowerable by Choir. Each optional `name ∈ [lower, upper] := default` clause
+binds a parameter slot in the program's context with a default value inside the
+declared bounds. Execution uses the registered `Church.Run.runExecutor` when
+`Church.Run` is imported.
+
+**Surface spelling.** `#run myRun := mySampler` or
+`#run myRun := mySampler with rate ∈ [0.1, 5.0] := 1.0`. -/
+@[api commands]
 syntax (name := runCommand)
   "#run " ident " := " term (" with " runParameter,+)? : command
 
@@ -74,26 +99,29 @@ def readNumber (stx : Syntax) : Except String (Float × String) := do
   let (numerator, denominator, text) ← match body.isNatLit?, body.isScientificLit? with
     | some value, _ => pure (value, 1, toString value)
     | none, some (mantissa, negativeExponent, exponent) =>
-      let text := body[0].getAtomVal
-      if negativeExponent then pure (mantissa, 10 ^ exponent, text)
-      else pure (mantissa * 10 ^ exponent, 1, text)
+        let text := body[0].getAtomVal
+        if negativeExponent then pure (mantissa, 10 ^ exponent, text)
+        else pure (mantissa * 10 ^ exponent, 1, text)
     | none, none => throw "a parameter's bound or default is not a numeric literal"
   let parts := stx[2].getArgs
   let parts := if parts.size == 1 then parts[0]!.getArgs else parts
   let (divisor, text) ← match parts with
     | #[] => pure (1, text)
     | parts =>
-      let some divisor := parts.back!.isNatLit? | throw "a literal divides by a non-natural"
-      pure (divisor, s!"{text}/{divisor}")
+        let some divisor := parts.back!.isNatLit? | throw "a literal divides by a non-natural"
+        pure (divisor, s!"{text}/{divisor}")
   let value ← rounded numerator (denominator * divisor)
-  return (canonical (if negative then -value else value), if negative then "-" ++ text else text)
+  return (Schema.canonical (if negative then -value else value), if negative then "-" ++ text else text)
 
 /-- A parameter clause as written, its literals rounded. -/
-def readClause (stx : Syntax) : Except String Clause := do
+def readClause (stx : Syntax) : Except String Schema.Clause := do
   let name := stx[0].getId.eraseMacroScopes.toString
   let (lower, _) ← readNumber stx[3]
   let (upper, _) ← readNumber stx[5]
   let (default, sourceText) ← readNumber stx[8]
   return { name, lower, default, upper, sourceText }
 
-end RePPL.Choir.Run
+end RePPL.Choir.Run.Syntax
+
+-- import-all: generated check, see RePPL/Meta/CoreSpecialization.lean
+#core_private_check

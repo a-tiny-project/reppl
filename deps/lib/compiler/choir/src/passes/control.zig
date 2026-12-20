@@ -1,6 +1,6 @@
 const std = @import("std");
 const alloc_phase = @import("alloc_phase");
-const ir = @import("../core/root.zig");
+const ir = @import("core");
 const pass = @import("pass/root.zig");
 
 pub const cfg_analysis_name = "choir-control-flow-graph";
@@ -1107,58 +1107,77 @@ const RegionDominanceCapacity = struct {
     }
 };
 
+const DominanceWord = usize;
+const dominance_word_bits = @bitSizeOf(DominanceWord);
+
+fn dominanceRowWords(block_count: usize) usize {
+    return block_count / dominance_word_bits + @intFromBool(block_count % dominance_word_bits != 0);
+}
+
 const RegionDominanceLayout = struct {
     block_count: usize,
-    relation_count: usize,
-    block_offset: usize,
+    row_words: usize,
+    relation_words: usize,
     relation_offset: usize,
     root_offset: usize,
     scratch_offset: usize,
+    block_offset: usize,
+    order_offset: usize,
     working_bytes: usize,
 
     fn derive(block_count: usize) !RegionDominanceLayout {
-        const relation_count = std.math.mul(
+        const row_words = dominanceRowWords(block_count);
+        const relation_words = std.math.mul(
             usize,
             block_count,
-            block_count,
+            row_words,
         ) catch return error.CapacityOverflow;
         if (block_count <= 1) return .{
             .block_count = block_count,
-            .relation_count = relation_count,
-            .block_offset = 0,
+            .row_words = row_words,
+            .relation_words = relation_words,
             .relation_offset = 0,
             .root_offset = 0,
             .scratch_offset = 0,
+            .block_offset = 0,
+            .order_offset = 0,
             .working_bytes = 0,
         };
         var cursor: usize = 0;
+        const relation_offset = try placeControlStorage(
+            try controlStorageBytes(DominanceWord, relation_words),
+            @alignOf(DominanceWord),
+            &cursor,
+        );
+        const root_offset = try placeControlStorage(
+            try controlStorageBytes(DominanceWord, row_words),
+            @alignOf(DominanceWord),
+            &cursor,
+        );
+        const scratch_offset = try placeControlStorage(
+            try controlStorageBytes(DominanceWord, row_words),
+            @alignOf(DominanceWord),
+            &cursor,
+        );
         const block_offset = try placeControlStorage(
             try controlStorageBytes(*ir.Block, block_count),
             @alignOf(*ir.Block),
             &cursor,
         );
-        const relation_offset = try placeControlStorage(
-            try controlStorageBytes(bool, relation_count),
-            @alignOf(bool),
-            &cursor,
-        );
-        const root_offset = try placeControlStorage(
-            try controlStorageBytes(bool, block_count),
-            @alignOf(bool),
-            &cursor,
-        );
-        const scratch_offset = try placeControlStorage(
-            try controlStorageBytes(bool, block_count),
-            @alignOf(bool),
+        const order_offset = try placeControlStorage(
+            try controlStorageBytes(usize, block_count),
+            @alignOf(usize),
             &cursor,
         );
         return .{
             .block_count = block_count,
-            .relation_count = relation_count,
-            .block_offset = block_offset,
+            .row_words = row_words,
+            .relation_words = relation_words,
             .relation_offset = relation_offset,
             .root_offset = root_offset,
             .scratch_offset = scratch_offset,
+            .block_offset = block_offset,
+            .order_offset = order_offset,
             .working_bytes = cursor,
         };
     }
@@ -1173,14 +1192,14 @@ pub const RegionDominance = struct {
             .storage = .{
                 .covered = &.{
                     .{
-                        .id = "sorted_block_pointers_and_exact_dominance_relation_matrix",
+                        .id = "sorted_block_pointers_and_exact_dominance_relation_bitset_rows",
                         .lifetime = .steady,
-                        .detail = "sorted block pointers and exact dominance relation matrix",
+                        .detail = "sorted block pointers and exact dominance relation as word bitset rows",
                     },
                     .{
-                        .id = "root_and_fixed_point_scratch_vectors_colocated_with_76bd11122433",
+                        .id = "root_scratch_and_block_order_colocated_with_retained_rows",
                         .lifetime = .initialization,
-                        .detail = "root and fixed-point scratch vectors colocated with retained relations",
+                        .detail = "root and fixed-point scratch word vectors and the block order, colocated with retained rows",
                     },
                     .{
                         .id = "inline_empty_and_singleton_dominance_representation",
@@ -1199,24 +1218,30 @@ pub const RegionDominance = struct {
                 },
                 .type_selectors = &.{
                     alloc_phase.capacity.bindType(*ir.Block, "block"),
+                    alloc_phase.capacity.bindType(DominanceWord, "word"),
                 },
                 .nodes = &.{
                     .{ .input = 0 },
                     .{ .scale = .{ .node = 0, .coefficient = .{ .size_of_concrete_type = 0 } } },
-                    .{ .product = .{ .left = 0, .right = 0 } },
-                    .{ .scale = .{ .node = 0, .coefficient = .{ .literal = 2 } } },
-                    .{ .add = .{ .left = 1, .right = 2 } },
-                    .{ .add = .{ .left = 4, .right = 3 } },
+                    .{ .constant = 8 },
+                    .{ .scale = .{ .node = 2, .coefficient = .{ .size_of_concrete_type = 1 } } },
+                    .{ .ceiling_division = .{ .left = 0, .right = 3 } },
+                    .{ .product = .{ .left = 0, .right = 4 } },
+                    .{ .scale = .{ .node = 4, .coefficient = .{ .literal = 2 } } },
+                    .{ .add = .{ .left = 5, .right = 6 } },
+                    .{ .add = .{ .left = 7, .right = 0 } },
+                    .{ .scale = .{ .node = 8, .coefficient = .{ .size_of_concrete_type = 1 } } },
+                    .{ .add = .{ .left = 1, .right = 9 } },
                     .{ .constant = 1 },
                     .{ .constant = 0 },
-                    .{ .alignment = .{ .node = 5, .alignment = .{ .literal = 16 } } },
-                    .{ .conditional = .{ .predicate = .{ .comparison = .less_or_equal, .left = 0, .right = 6 }, .when_true = 7, .when_false = 8 } },
+                    .{ .alignment = .{ .node = 10, .alignment = .{ .literal = 16 } } },
+                    .{ .conditional = .{ .predicate = .{ .comparison = .less_or_equal, .left = 0, .right = 11 }, .when_true = 12, .when_false = 13 } },
                 },
                 .assertions = &.{.{
                     .scope = .closure_total,
                     .measure = .retained,
                     .relation = .exact,
-                    .expression = 9,
+                    .expression = 14,
                 }},
             },
             .overload = .{
@@ -1226,7 +1251,7 @@ pub const RegionDominance = struct {
             .risks = .{
                 .transitive = .{
                     .status = .witnessed,
-                    .detail = "activated dominance queries use only the sealed relation matrix and retained block pointers",
+                    .detail = "activated dominance queries use only the sealed relation rows and retained block pointers",
                 },
                 .foreign = .{
                     .status = .excluded,
@@ -1268,7 +1293,7 @@ pub const RegionDominance = struct {
     const Multiple = struct {
         bytes: []align(control_storage_alignment) u8,
         blocks: [*]*ir.Block,
-        relations: [*]bool,
+        relations: [*]DominanceWord,
     };
 
     const Storage = union(enum) {
@@ -1405,24 +1430,25 @@ fn initializeRegionDominanceMultiple(
     for (limits.cfg.blockInfos(), blocks) |info, *block| block.* = info.block;
     std.debug.assert(blocksOrdered(blocks));
     const relations = controlTypedSlice(
-        bool,
+        DominanceWord,
         bytes,
         layout.relation_offset,
-        layout.relation_count,
+        layout.relation_words,
     );
-    const roots = controlTypedSlice(
-        bool,
-        bytes,
-        layout.root_offset,
-        layout.block_count,
-    );
+    const roots = controlTypedSlice(DominanceWord, bytes, layout.root_offset, layout.row_words);
     const scratch = controlTypedSlice(
-        bool,
+        DominanceWord,
         bytes,
         layout.scratch_offset,
-        layout.block_count,
+        layout.row_words,
     );
-    computeRelations(limits.cfg, limits.kind, relations, roots, scratch);
+    const order = controlTypedSlice(usize, bytes, layout.order_offset, layout.block_count);
+    _ = computeRelations(limits.cfg, limits.kind, .{
+        .relations = relations,
+        .roots = roots,
+        .scratch = scratch,
+        .order = order,
+    });
     owner.storage = .{ .multiple = .{
         .bytes = bytes,
         .blocks = blocks.ptr,
@@ -1437,23 +1463,13 @@ fn containsMultiple(
     block: *ir.Block,
 ) bool {
     const blocks = multiple.blocks[0..block_count];
-    const relation_count = std.math.mul(
-        usize,
-        block_count,
-        block_count,
-    ) catch unreachable;
-    const relations = multiple.relations[0..relation_count];
+    const row_words = dominanceRowWords(block_count);
+    const relations = multiple.relations[0 .. block_count * row_words];
     std.debug.assert(blocksOrdered(blocks));
     const dominator_index = indexOfBlock(blocks, dominator) orelse
         return false;
     const block_index = indexOfBlock(blocks, block) orelse return false;
-    return relations[
-        relationIndex(
-            block_count,
-            block_index,
-            dominator_index,
-        )
-    ];
+    return bitTest(relations[block_index * row_words ..][0..row_words], dominator_index);
 }
 
 const ControlWork = struct {
@@ -1507,10 +1523,10 @@ const ControlWork = struct {
             16,
             try pass.work.multiply(scale, scale),
         ));
-        const relations = try pass.work.multiply(blocks, blocks);
-        const rounds = try pass.work.add(relations, 1);
+        const rounds = try pass.work.add(blocks, 2);
         const rows = try pass.work.add(blocks, 1);
-        const per_round = try pass.work.multiply(rows, scale);
+        const row_words: u64 = dominanceRowWords(@intCast(blocks)) + 1;
+        const per_round = try pass.work.multiply(try pass.work.multiply(rows, scale), row_words);
         self.dominance_visits = try pass.work.add(self.dominance_visits, try pass.work.multiply(
             16,
             try pass.work.multiply(rounds, per_round),
@@ -1518,9 +1534,6 @@ const ControlWork = struct {
     }
 };
 
-/// CFG surveys, duplicate-edge checks, ordered records and edge construction fit
-/// sixteen quadratic visits over blocks plus raw successor occurrences per region.
-/// Storage uses the existing owner layouts, including alignment between allocations.
 fn cfgWorkBounds(input: pass.work.Input) !pass.work.Bounds {
     const counts = ControlWork.inspect(input.operation) catch |err| return switch (err) {
         error.CapacityOverflow => error.WorkOverflow,
@@ -1537,9 +1550,6 @@ fn cfgWorkBounds(input: pass.work.Input) !pass.work.Bounds {
     };
 }
 
-/// The monotone relation matrix can lose at most B*B bits before the final round.
-/// Each round covers row scans, predecessor/successor intersections and lookups.
-/// CFG computation is its own nested obligation and is not included in this bound.
 fn dominanceWorkBounds(input: pass.work.Input) !pass.work.Bounds {
     const counts = ControlWork.inspect(input.operation) catch |err| return switch (err) {
         error.CapacityOverflow => error.WorkOverflow,
@@ -1960,96 +1970,161 @@ fn indexOfBlock(blocks: []const *ir.Block, block: *ir.Block) ?usize {
     return null;
 }
 
-fn relationIndex(block_count: usize, block_index: usize, dominator_index: usize) usize {
-    return block_index * block_count + dominator_index;
+fn bitTest(words: []const DominanceWord, index: usize) bool {
+    const bit = @as(DominanceWord, 1) << @intCast(index % dominance_word_bits);
+    return words[index / dominance_word_bits] & bit != 0;
 }
+
+fn bitSet(words: []DominanceWord, index: usize) void {
+    const bit = @as(DominanceWord, 1) << @intCast(index % dominance_word_bits);
+    words[index / dominance_word_bits] |= bit;
+}
+
+fn fillBits(words: []DominanceWord, count: usize) void {
+    std.debug.assert(words.len == dominanceRowWords(count));
+    @memset(words, std.math.maxInt(DominanceWord));
+    const tail = count % dominance_word_bits;
+    if (tail != 0) words[words.len - 1] = (@as(DominanceWord, 1) << @intCast(tail)) - 1;
+}
+
+const DominanceStorage = struct {
+    relations: []DominanceWord,
+    roots: []DominanceWord,
+    scratch: []DominanceWord,
+    order: []usize,
+};
 
 fn computeRelations(
     cfg: *const RegionControlFlow,
     kind: DominanceKind,
-    relations: []bool,
-    roots: []bool,
-    scratch: []bool,
-) void {
+    storage: DominanceStorage,
+) usize {
     const blocks = cfg.blockInfos();
     const block_count = blocks.len;
-    if (block_count == 0) return;
-    const relation_count = std.math.mul(
-        usize,
-        block_count,
-        block_count,
-    ) catch unreachable;
-    std.debug.assert(relations.len == relation_count);
-    std.debug.assert(roots.len == block_count);
-    std.debug.assert(scratch.len == block_count);
+    if (block_count == 0) return 0;
+    const row_words = dominanceRowWords(block_count);
+    std.debug.assert(storage.relations.len == block_count * row_words);
+    std.debug.assert(storage.roots.len == row_words);
+    std.debug.assert(storage.scratch.len == row_words);
+    std.debug.assert(storage.order.len == block_count);
 
-    computeRoots(cfg, kind, roots);
+    computeRoots(cfg, kind, storage.roots);
+    const cursors = storage.relations[0..block_count];
+    orderDominanceBlocks(cfg, kind, storage.roots, storage.scratch, storage.order, cursors);
 
     for (0..block_count) |block_index| {
-        const row = relations[block_index * block_count ..][0..block_count];
-        if (roots[block_index]) {
-            @memset(row, false);
-            row[block_index] = true;
+        const row = storage.relations[block_index * row_words ..][0..row_words];
+        if (bitTest(storage.roots, block_index)) {
+            @memset(row, 0);
+            bitSet(row, block_index);
         } else {
-            @memset(row, true);
+            fillBits(row, block_count);
         }
     }
 
+    var rounds: usize = 0;
     var changed = true;
     while (changed) {
+        rounds += 1;
+        std.debug.assert(rounds <= block_count + 1);
         changed = false;
-        for (0..block_count) |block_index| {
-            if (roots[block_index]) continue;
-
+        for (storage.order) |block_index| {
+            if (bitTest(storage.roots, block_index)) continue;
             const inputs = switch (kind) {
                 .forward => blocks[block_index].predecessors,
                 .reverse => blocks[block_index].successors,
             };
-
-            @memset(scratch, true);
+            const scratch = storage.scratch;
+            fillBits(scratch, block_count);
             for (inputs) |input| {
                 const input_index = cfg.indexOf(input) orelse continue;
-                const input_row = relations[input_index * block_count ..][0..block_count];
-                for (scratch, input_row) |*slot, input_bit| {
-                    slot.* = slot.* and input_bit;
-                }
+                const input_row = storage.relations[input_index * row_words ..][0..row_words];
+                for (scratch, input_row) |*word, input_word| word.* &= input_word;
             }
-            scratch[block_index] = true;
+            bitSet(scratch, block_index);
 
-            const row = relations[block_index * block_count ..][0..block_count];
-            if (!std.mem.eql(bool, row, scratch)) {
+            const row = storage.relations[block_index * row_words ..][0..row_words];
+            if (!std.mem.eql(DominanceWord, row, scratch)) {
                 @memcpy(row, scratch);
                 changed = true;
             }
         }
     }
+    return rounds;
 }
 
-fn computeRoots(cfg: *const RegionControlFlow, kind: DominanceKind, roots: []bool) void {
+fn orderDominanceBlocks(
+    cfg: *const RegionControlFlow,
+    kind: DominanceKind,
+    roots: []const DominanceWord,
+    visited: []DominanceWord,
+    order: []usize,
+    cursors: []usize,
+) void {
     const blocks = cfg.blockInfos();
-    std.debug.assert(roots.len == blocks.len);
-    @memset(roots, false);
+    const block_count = blocks.len;
+    std.debug.assert(order.len == block_count);
+    std.debug.assert(cursors.len == block_count);
+    @memset(visited, 0);
+    var finished: usize = 0;
+    for ([_]bool{ true, false }) |from_roots| {
+        for (0..block_count) |start| {
+            if (bitTest(visited, start)) continue;
+            if (from_roots and !bitTest(roots, start)) continue;
+            bitSet(visited, start);
+            cursors[start] = 0;
+            order[0] = start;
+            var depth: usize = 1;
+            while (depth > 0) {
+                std.debug.assert(depth + finished <= block_count);
+                const node = order[depth - 1];
+                const edges = switch (kind) {
+                    .forward => blocks[node].successors,
+                    .reverse => blocks[node].predecessors,
+                };
+                if (cursors[node] < edges.len) {
+                    const next = cfg.indexOf(edges[cursors[node]]);
+                    cursors[node] += 1;
+                    const next_index = next orelse continue;
+                    if (bitTest(visited, next_index)) continue;
+                    bitSet(visited, next_index);
+                    cursors[next_index] = 0;
+                    order[depth] = next_index;
+                    depth += 1;
+                } else {
+                    depth -= 1;
+                    finished += 1;
+                    order[block_count - finished] = node;
+                }
+            }
+        }
+    }
+    std.debug.assert(finished == block_count);
+}
+
+fn computeRoots(cfg: *const RegionControlFlow, kind: DominanceKind, roots: []DominanceWord) void {
+    const blocks = cfg.blockInfos();
+    std.debug.assert(roots.len == dominanceRowWords(blocks.len));
+    @memset(roots, 0);
 
     switch (kind) {
         .forward => {
             if (cfg.entryBlock()) |entry| {
-                if (cfg.indexOf(entry)) |entry_index| roots[entry_index] = true;
+                if (cfg.indexOf(entry)) |entry_index| bitSet(roots, entry_index);
             }
             for (blocks, 0..) |info, index| {
-                if (info.predecessors.len == 0) roots[index] = true;
+                if (info.predecessors.len == 0) bitSet(roots, index);
             }
         },
         .reverse => {
             var has_exit = false;
             for (blocks, 0..) |info, index| {
                 if (info.successors.len == 0) {
-                    roots[index] = true;
+                    bitSet(roots, index);
                     has_exit = true;
                 }
             }
-            if (!has_exit) {
-                @memset(roots, true);
-            }
+            if (!has_exit) fillBits(roots, blocks.len);
         },
     }
 }
@@ -2059,7 +2134,7 @@ fn operationPrecedesOrSame(first: *ir.Operation, second: *ir.Operation) bool {
 }
 
 fn buildDiamond(ctx: *ir.Context) !struct {
-    module: @import("../dialects/fixture/root.zig").TestDialect.ModuleOp,
+    module: @import("dialects_fixture").TestDialect.ModuleOp,
     entry: *ir.Block,
     then_block: *ir.Block,
     else_block: *ir.Block,
@@ -2070,7 +2145,7 @@ fn buildDiamond(ctx: *ir.Context) !struct {
     then_term: *ir.Operation,
     else_term: *ir.Operation,
 } {
-    const test_dialect = @import("../dialects/fixture/root.zig");
+    const test_dialect = @import("dialects_fixture");
 
     try test_dialect.registerTestDialect(ctx);
     _ = try ctx.registerOperation("test.cond_br", .{});
@@ -2130,14 +2205,14 @@ fn buildDiamond(ctx: *ir.Context) !struct {
 }
 
 const NestedControlFixture = struct {
-    root: @import("../dialects/fixture/root.zig").TestDialect.ModuleOp,
-    first: @import("../dialects/fixture/root.zig").TestDialect.ModuleOp,
-    second: @import("../dialects/fixture/root.zig").TestDialect.ModuleOp,
+    root: @import("dialects_fixture").TestDialect.ModuleOp,
+    first: @import("dialects_fixture").TestDialect.ModuleOp,
+    second: @import("dialects_fixture").TestDialect.ModuleOp,
     first_branch: *ir.Operation,
 };
 
 fn buildNestedControlFixture(ctx: *ir.Context) !NestedControlFixture {
-    const test_dialect = @import("../dialects/fixture/root.zig");
+    const test_dialect = @import("dialects_fixture");
     const loc = ir.Location.getUnknown();
     const root = try test_dialect.TestDialect.ModuleOp.create(ctx, loc);
     const lhs = try test_dialect.TestDialect.ModuleOp.create(ctx, loc);
@@ -2239,3 +2314,103 @@ const ControlComputation = enum {
         };
     }
 };
+
+fn referenceRelations(
+    cfg: *const RegionControlFlow,
+    kind: DominanceKind,
+    relations: []bool,
+    roots: []bool,
+    scratch: []bool,
+) usize {
+    const blocks = cfg.blockInfos();
+    const block_count = blocks.len;
+    @memset(roots, false);
+    switch (kind) {
+        .forward => {
+            if (cfg.entryBlock()) |entry| {
+                if (cfg.indexOf(entry)) |entry_index| roots[entry_index] = true;
+            }
+            for (blocks, 0..) |info, index| {
+                if (info.predecessors.len == 0) roots[index] = true;
+            }
+        },
+        .reverse => {
+            var has_exit = false;
+            for (blocks, 0..) |info, index| {
+                if (info.successors.len == 0) {
+                    roots[index] = true;
+                    has_exit = true;
+                }
+            }
+            if (!has_exit) @memset(roots, true);
+        },
+    }
+    for (0..block_count) |block_index| {
+        const row = relations[block_index * block_count ..][0..block_count];
+        @memset(row, !roots[block_index]);
+        row[block_index] = true;
+    }
+    var rounds: usize = 0;
+    var changed = true;
+    while (changed) {
+        rounds += 1;
+        changed = false;
+        for (0..block_count) |block_index| {
+            if (roots[block_index]) continue;
+            const inputs = switch (kind) {
+                .forward => blocks[block_index].predecessors,
+                .reverse => blocks[block_index].successors,
+            };
+            @memset(scratch, true);
+            for (inputs) |input| {
+                const input_index = cfg.indexOf(input) orelse continue;
+                const input_row = relations[input_index * block_count ..][0..block_count];
+                for (scratch, input_row) |*slot, bit| slot.* = slot.* and bit;
+            }
+            scratch[block_index] = true;
+            const row = relations[block_index * block_count ..][0..block_count];
+            if (!std.mem.eql(bool, row, scratch)) {
+                @memcpy(row, scratch);
+                changed = true;
+            }
+        }
+    }
+    return rounds;
+}
+
+fn buildGeneratedRegion(
+    ctx: *ir.Context,
+    random: std.Random,
+    block_count: usize,
+    blocks: []*ir.Block,
+) !@import("dialects_fixture").TestDialect.ModuleOp {
+    const test_dialect = @import("dialects_fixture");
+    const loc = ir.Location.getUnknown();
+    const module = try test_dialect.TestDialect.ModuleOp.create(ctx, loc);
+    const region = module.getBody();
+    blocks[0] = module.getBodyBlock();
+    for (blocks[1..block_count]) |*block| block.* = try region.addBlock();
+    var builder = ir.OperationBuilder.init(ctx);
+    for (blocks[0..block_count], 0..) |block, index| {
+        const successor_count = random.uintAtMost(usize, 3);
+        if (successor_count == 0 and index + 1 < block_count and random.boolean()) {
+            var state = ir.Operation.State.init("test.cond_br", loc);
+            const later = index + 1 + random.uintLessThan(usize, block_count - index - 1);
+            state.addSuccessors(&.{blocks[later]});
+            try block.addOperation(try builder.create(state));
+            continue;
+        }
+        if (successor_count == 0) {
+            try block.addOperation(try builder.create(ir.Operation.State.init("test.return", loc)));
+            continue;
+        }
+        var successors: [3]*ir.Block = undefined;
+        for (successors[0..successor_count]) |*successor| {
+            successor.* = blocks[random.uintLessThan(usize, block_count)];
+        }
+        var state = ir.Operation.State.init("test.cond_br", loc);
+        state.addSuccessors(successors[0..successor_count]);
+        try block.addOperation(try builder.create(state));
+    }
+    return module;
+}

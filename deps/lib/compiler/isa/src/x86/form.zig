@@ -2,7 +2,7 @@ const std = @import("std");
 
 pub const FormKey = u64;
 
-pub const Prefix = enum(u5) {
+pub const Prefix = enum(u6) {
     none = 0,
     rex = 1,
     rex_b = 2,
@@ -35,6 +35,18 @@ pub const Prefix = enum(u5) {
     operand16_4_cs = 29,
     operand16_5_cs = 30,
     operand16_3_cs = 31,
+    operand16_rex = 32,
+    operand16_rex_x = 33,
+    operand16_rex_xb = 34,
+    operand16_rex_rx = 35,
+    operand16_rex_rxb = 36,
+    lock = 37,
+    lock_rex_r = 38,
+    lock_rex_rb = 39,
+    lock_rex_wb = 40,
+    lock_rex_wr = 41,
+    lock_rex_wrb = 42,
+    repeat_rex_wb = 43,
 
     pub fn bytes(self: Prefix) []const u8 {
         return switch (self) {
@@ -70,6 +82,18 @@ pub const Prefix = enum(u5) {
             .operand16_4_cs => &.{ 0x66, 0x66, 0x66, 0x66, 0x2e },
             .operand16_5_cs => &.{ 0x66, 0x66, 0x66, 0x66, 0x66, 0x2e },
             .operand16_3_cs => &.{ 0x66, 0x66, 0x66, 0x2e },
+            .operand16_rex => &.{ 0x66, 0x40 },
+            .operand16_rex_x => &.{ 0x66, 0x42 },
+            .operand16_rex_xb => &.{ 0x66, 0x43 },
+            .operand16_rex_rx => &.{ 0x66, 0x46 },
+            .operand16_rex_rxb => &.{ 0x66, 0x47 },
+            .lock => &.{0xf0},
+            .lock_rex_r => &.{ 0xf0, 0x44 },
+            .lock_rex_rb => &.{ 0xf0, 0x45 },
+            .lock_rex_wb => &.{ 0xf0, 0x49 },
+            .lock_rex_wr => &.{ 0xf0, 0x4c },
+            .lock_rex_wrb => &.{ 0xf0, 0x4d },
+            .repeat_rex_wb => &.{ 0xf3, 0x49 },
         };
     }
 
@@ -83,23 +107,22 @@ pub const Prefix = enum(u5) {
 
     pub fn rexByte(self: Prefix) u8 {
         return switch (self) {
-            .rex, .lock_rex => 0x40,
+            .rex, .operand16_rex, .lock_rex => 0x40,
             .rex_b, .operand16_rex_b, .lock_rex_b, .repeat_rex_b => 0x41,
-            .rex_x => 0x42,
-            .rex_xb => 0x43,
-            .rex_r, .operand16_rex_r => 0x44,
-            .rex_rb, .operand16_rex_rb => 0x45,
-            .rex_rx => 0x46,
-            .rex_rxb => 0x47,
-            .rex_w, .lock_rex_w => 0x48,
-            .rex_wb => 0x49,
+            .rex_x, .operand16_rex_x => 0x42,
+            .rex_xb, .operand16_rex_xb => 0x43,
+            .rex_r, .operand16_rex_r, .lock_rex_r => 0x44,
+            .rex_rb, .operand16_rex_rb, .lock_rex_rb => 0x45,
+            .rex_rx, .operand16_rex_rx => 0x46,
+            .rex_rxb, .operand16_rex_rxb => 0x47,
+            .rex_w, .lock_rex_w, .repeat_rex_w => 0x48,
+            .rex_wb, .lock_rex_wb, .repeat_rex_wb => 0x49,
             .rex_wx => 0x4a,
             .rex_wxb => 0x4b,
-            .rex_wr => 0x4c,
-            .rex_wrb => 0x4d,
+            .rex_wr, .lock_rex_wr => 0x4c,
+            .rex_wrb, .lock_rex_wrb => 0x4d,
             .rex_wrx => 0x4e,
             .rex_wrxb => 0x4f,
-            .repeat_rex_w => 0x48,
             else => 0,
         };
     }
@@ -112,9 +135,14 @@ pub const Prefix = enum(u5) {
         return switch (self) {
             .operand16,
             .operand16_cs,
+            .operand16_rex,
             .operand16_rex_b,
+            .operand16_rex_x,
+            .operand16_rex_xb,
             .operand16_rex_r,
             .operand16_rex_rb,
+            .operand16_rex_rx,
+            .operand16_rex_rxb,
             .operand16_2_cs,
             .operand16_4_cs,
             .operand16_5_cs,
@@ -133,14 +161,23 @@ pub const Prefix = enum(u5) {
 
     pub fn locked(self: Prefix) bool {
         return switch (self) {
-            .lock_rex, .lock_rex_b, .lock_rex_w => true,
+            .lock,
+            .lock_rex,
+            .lock_rex_b,
+            .lock_rex_r,
+            .lock_rex_rb,
+            .lock_rex_w,
+            .lock_rex_wb,
+            .lock_rex_wr,
+            .lock_rex_wrb,
+            => true,
             else => false,
         };
     }
 
     pub fn repeated(self: Prefix) bool {
         return switch (self) {
-            .repeat, .repeat_rex_b, .repeat_rex_w => true,
+            .repeat, .repeat_rex_b, .repeat_rex_w, .repeat_rex_wb => true,
             else => false,
         };
     }
@@ -235,7 +272,7 @@ pub const Form = packed struct(u64) {
     embedded_role: Role = .none,
     embedded_access: Access = .none,
     immediate: u8 = 0,
-    reserved: u13 = 0,
+    reserved: u12 = 0,
 
     pub fn key(self: Form) FormKey {
         return @bitCast(self);
@@ -294,6 +331,7 @@ fn modeledOne(opcode: u8) bool {
     if (opcode <= 0x05) return true;
     if (opcode >= 0x08 and opcode <= 0x0b) return true;
     if (opcode == 0x0d) return true;
+    if (opcode >= 0x10 and opcode <= 0x15) return true;
     if (opcode >= 0x18 and opcode <= 0x1d) return true;
     if (opcode >= 0x20 and opcode <= 0x25) return true;
     if (opcode >= 0x28 and opcode <= 0x2d) return true;
@@ -301,7 +339,7 @@ fn modeledOne(opcode: u8) bool {
     if (opcode == 0x38 or opcode == 0x39 or
         (opcode >= 0x3b and opcode <= 0x3d)) return true;
     if (opcode >= 0x50 and opcode <= 0x5f) return true;
-    if ((opcode >= 0x72 and opcode <= 0x77) or
+    if ((opcode >= 0x70 and opcode <= 0x79) or
         (opcode >= 0x7c and opcode <= 0x7f)) return true;
     if (opcode >= 0xb0 and opcode <= 0xbf) return true;
     return switch (opcode) {
@@ -313,12 +351,17 @@ fn modeledOne(opcode: u8) bool {
         0x83,
         0x84,
         0x85,
+        0x86,
+        0x87,
         0x88,
         0x89,
         0x8a,
         0x8b,
+        0x8c,
         0x8d,
+        0x8e,
         0x90,
+        0x99,
         0x9c,
         0xa4,
         0xa5,
@@ -331,6 +374,7 @@ fn modeledOne(opcode: u8) bool {
         0xc3,
         0xc6,
         0xc7,
+        0xc9,
         0xcd,
         0xd0,
         0xd1,
@@ -354,9 +398,9 @@ fn modeledOne(opcode: u8) bool {
 }
 
 fn modeledTwo(opcode: u8) bool {
-    if ((opcode >= 0x82 and opcode <= 0x87) or
+    if ((opcode >= 0x80 and opcode <= 0x89) or
         (opcode >= 0x8c and opcode <= 0x8f)) return true;
-    if ((opcode >= 0x92 and opcode <= 0x97) or
+    if ((opcode >= 0x90 and opcode <= 0x99) or
         (opcode >= 0x9c and opcode <= 0x9f)) return true;
     if (opcode >= 0xc8 and opcode <= 0xcf) return true;
     return switch (opcode) {
@@ -364,20 +408,28 @@ fn modeledTwo(opcode: u8) bool {
         0x10,
         0x11,
         0x1f,
+        0x20,
+        0x23,
         0x30,
         0x32,
         0x42,
         0x43,
         0x44,
         0x45,
+        0x46,
         0x47,
+        0x4c,
+        0x4d,
+        0x4e,
+        0x4f,
         0x6f,
         0x70,
         0x7f,
-        0x90,
         0xa2,
+        0xa3,
         0xaf,
         0xb0,
+        0xb1,
         0xb6,
         0xb7,
         0xbe,

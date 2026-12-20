@@ -12,16 +12,11 @@ pub const Snapshot = struct {
     native_discovery: bool,
 };
 
-/// One configure's working state, shared by every unit it captures.
 pub const Workspace = struct {
     walks: manifest.source.Walks,
-    /// Each capture writes its graph here and returns a copy of the used part.
     graph: []u8,
-    /// A capture runs inside a qualification, so each owns its descriptors.
     capture_runs: []manifest.source.Run,
     qualify_runs: []manifest.source.Run,
-    /// Holds one unit's files while `source.merge` reorders them. Every merge
-    /// copies its result back before it returns, so no file list aliases it.
     merge_files: []manifest.File,
     captured: manifest.source.Merged = .{},
     qualified: manifest.source.Merged = .{},
@@ -141,7 +136,6 @@ fn captureInner(
     try json.endArray();
     try json.endObject();
     manifest.source.merge(context.inputs.files.items, context.inputs.runs.items(), workspace.merge_files, &workspace.captured);
-    // The next capture overwrites the workspace, so the snapshot owns a copy.
     const bytes = try b.graph.arena.dupe(u8, output.buffered());
     std.debug.assert(bytes.len == 0 or bytes.ptr != workspace.graph.ptr);
     return .{ .bytes = bytes, .files = context.inputs.files.items, .native_discovery = context.native_discovery };

@@ -35,6 +35,8 @@ pub const RewritePattern = struct {
 
     order: usize,
 
+    root_key: ir.interfaces.OperationNameKey,
+
     pub fn init(
         spec: RewritePatternSpec,
         rewrite_fn: *const fn (*ir.Operation, *PatternRewriter) PatternResult,
@@ -44,6 +46,7 @@ pub const RewritePattern = struct {
             .rewrite_fn = rewrite_fn,
             .match_fn = null,
             .order = 0,
+            .root_key = .of(spec.root_op_name),
         };
     }
 
@@ -57,6 +60,7 @@ pub const RewritePattern = struct {
             .rewrite_fn = rewrite_fn,
             .match_fn = match_fn,
             .order = 0,
+            .root_key = .of(spec.root_op_name),
         };
     }
 

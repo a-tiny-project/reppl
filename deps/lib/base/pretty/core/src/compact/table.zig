@@ -78,8 +78,6 @@ pub const RenderError = error{
 const TableLimits = Limits;
 const TableCapacity = Capacity;
 
-/// Renders a compact table into storage derived from an exact input inspection.
-/// The returned slice is borrowed until the next render or `deinit`.
 pub const Table = struct {
     pub const claim: alloc_phase.capacity.Declaration = .{
         .source = .{
@@ -248,7 +246,6 @@ comptime {
     alloc_phase.capacity.requireAllocatorExactOwnerShape(Table);
 }
 
-/// Renders one compact table into a caller-owned allocation.
 pub fn table(
     allocator: Allocator,
     columns: []const Column,

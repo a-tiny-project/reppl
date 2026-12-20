@@ -1,10 +1,11 @@
+const schema = @import("schema");
 const std = @import("std");
-const ir = @import("core/root.zig");
+const ir = @import("core");
 const rewrite = ir.rewrite;
-const core_dialects = @import("core/root.zig").dialects;
-const passes = @import("passes/root.zig");
-const backends = @import("backends/root.zig");
-const translation_mod = backends.translation;
+const core_dialects = ir.dialects;
+const passes = @import("passes");
+const artifact = @import("artifact");
+const translation_mod = @import("translation");
 
 const Allocator = std.mem.Allocator;
 
@@ -53,16 +54,29 @@ pub const TestUtilityRegistration = struct {
 
 pub const PackageExtension = struct {
     name: []const u8,
+    resources: []const schema.ResourceSchema = &.{},
     dialects: []const DialectRegistration = &.{},
     dialect_extensions: []const DialectExtensionRegistration = &.{},
     passes: []const PassRegistration = &.{},
     pipelines: []const passes.PipelineRegistration = &.{},
     conversions: []const ConversionRegistration = &.{},
-    instrumentations: []const passes.PassInstrumentation = &.{},
+    instrumentations: []const passes.instrumentation.PassInstrumentation = &.{},
     backend_translations: []const BackendTranslationRegistration = &.{},
     test_utilities: []const TestUtilityRegistration = &.{},
 
     pub fn registerContext(self: PackageExtension, ctx: *ir.Context) anyerror!void {
+        for (self.resources) |resource| {
+            switch (try ctx.registerResourceSchema(resource)) {
+                .ok => {},
+                .duplicate => return error.DuplicateResourceSchema,
+                .malformed => return error.MalformedIdentity,
+                .sealed => return error.ResourceSchemasSealed,
+                .overload => |overload| return switch (overload.limit) {
+                    .entries => error.ResourceSchemaEntryLimitExceeded,
+                    .name_bytes => error.ResourceSchemaNameLimitExceeded,
+                },
+            }
+        }
         for (self.dialects) |dialect| {
             try ctx.registerDialectLoader(dialect.name, dialect.load);
             if (dialect.is_backend) {
@@ -78,8 +92,9 @@ pub const PackageExtension = struct {
 
 pub const choir_optimization_package_extension = PackageExtension{
     .name = "choir-optimization",
-    .passes = &passes.optimization_pass_registrations,
-    .pipelines = &passes.optimization_pipeline_registrations,
+    .resources = &artifact.resource.schemas,
+    .passes = &passes.optimizations.optimization_pass_registrations,
+    .pipelines = &passes.optimizations.optimization_pipeline_registrations,
 };
 
 pub const ExtensionRegistry = struct {
@@ -88,7 +103,7 @@ pub const ExtensionRegistry = struct {
     passes: std.ArrayListUnmanaged(PassRegistration) = .empty,
     pipelines: std.ArrayListUnmanaged(passes.PipelineRegistration) = .empty,
     conversions: std.ArrayListUnmanaged(ConversionRegistration) = .empty,
-    instrumentations: std.ArrayListUnmanaged(passes.PassInstrumentation) = .empty,
+    instrumentations: std.ArrayListUnmanaged(passes.instrumentation.PassInstrumentation) = .empty,
     backend_translations: std.ArrayListUnmanaged(BackendTranslationRegistration) = .empty,
     test_utilities: std.ArrayListUnmanaged(TestUtilityRegistration) = .empty,
 
@@ -114,7 +129,7 @@ pub const ExtensionRegistry = struct {
         appendSliceAssumeCapacity(PassRegistration, &self.passes, extension.passes);
         appendSliceAssumeCapacity(passes.PipelineRegistration, &self.pipelines, extension.pipelines);
         appendSliceAssumeCapacity(ConversionRegistration, &self.conversions, extension.conversions);
-        appendSliceAssumeCapacity(passes.PassInstrumentation, &self.instrumentations, extension.instrumentations);
+        appendSliceAssumeCapacity(passes.instrumentation.PassInstrumentation, &self.instrumentations, extension.instrumentations);
         appendSliceAssumeCapacity(BackendTranslationRegistration, &self.backend_translations, extension.backend_translations);
         appendSliceAssumeCapacity(TestUtilityRegistration, &self.test_utilities, extension.test_utilities);
     }
@@ -261,13 +276,13 @@ fn runFakePipelinePass(ctx: *passes.PassContext) passes.PassResult {
 
 fn buildFakePipeline(manager: *passes.OpPassManager) anyerror!void {
     try manager.addPass(.{
-        .name = "external-fake-pipeline-pass",
+        .name = .of("external-fake-pipeline-pass"),
         .description = "fake external package pipeline pass",
         .run_fn = runFakePipelinePass,
     });
 }
 
-fn beforeFakePass(_: ?*anyopaque, _: passes.PassInfo) void {
+fn beforeFakePass(_: ?*anyopaque, _: passes.instrumentation.PassInfo) void {
     fake_before_pass_runs += 1;
 }
 

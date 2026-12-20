@@ -1,8 +1,23 @@
 pub const backend = @import("backend.zig");
 pub const binary = @import("binary/root.zig");
 pub const emission = @import("emission/root.zig");
+pub const emit = @import("emit.zig");
+pub const host_module = @import("host_module.zig");
+pub const linker = @import("linker.zig");
+pub const structurize = @import("structurize.zig");
+pub const window = @import("window.zig");
 
 pub const Backend = backend.Backend;
-pub const Module = emission.Module;
-pub const ModuleEmitter = emission.ModuleEmitter;
+pub const Arch = emit.Arch;
+pub const EmitOptions = emit.Options;
+pub const Stats = emit.Stats;
+pub const compileLow = emit.compileLow;
+pub const compileFunctions = emit.compileFunctions;
+pub const emitLegalized = emit.emitLegalized;
+pub const ExternalHost = emit.ExternalHost;
+pub const CompiledFunctions = emit.CompiledFunctions;
+pub const CompiledFunction = emit.CompiledFunction;
+pub const Relocation = emit.Relocation;
+pub const FuncType = emit.FuncType;
+pub const LocalRun = emit.LocalRun;
 pub const Options = emission.Options;

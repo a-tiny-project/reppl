@@ -1,6 +1,3 @@
-//! Deterministic JSON escaping, tree rendering, and allocation-free streaming.
-//! Streaming scopes own punctuation and escaping; callers close every scope with `end`.
-
 const document = @import("document.zig");
 const escape = @import("escape.zig");
 const field = @import("field.zig");

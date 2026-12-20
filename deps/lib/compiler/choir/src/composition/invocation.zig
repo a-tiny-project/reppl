@@ -17,8 +17,6 @@ pub const State = enum {
     failed,
 };
 
-/// One call's owned ABI resources and state, bound to a live `LoadedComposition`.
-/// Resource byte slices remain caller-owned and must outlive invocation completion.
 pub const Invocation = struct {
     allocator: Allocator,
     owner: *loaded.LoadedComposition,
@@ -78,10 +76,6 @@ pub const Invocation = struct {
     }
 };
 
-/// A context-bound wrapper around one process-local raw fragment address.
-/// `address` is public for callers that supply the composition's ABI context
-/// and frame directly; `invoke` additionally requires a prepared invocation
-/// owned by the same loaded composition.
 pub const Entry = struct {
     owner: *loaded.LoadedComposition,
     address: usize,

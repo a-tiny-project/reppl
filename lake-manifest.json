@@ -1,20 +1,27 @@
-{"version": "1.2.0",
+{
+ "version": "1.2.0",
  "packagesDir": ".lake/packages",
- "packages":
- [{"type": "path",
+ "packages": [
+  {
+   "type": "path",
    "scope": "",
    "name": "trust",
    "manifestFile": "lake-manifest.json",
    "inherited": false,
    "dir": "proofs/trust",
-   "configFile": "lakefile.toml"},
-  {"type": "path",
+   "configFile": "lakefile.toml"
+  },
+  {
+   "type": "path",
    "scope": "",
-   "name": "problib",
+   "name": "probability",
    "manifestFile": "lake-manifest.json",
    "inherited": false,
-   "dir": "proofs/libraries/problib",
-   "configFile": "lakefile.toml"}],
+   "dir": "proofs/probability",
+   "configFile": "lakefile.lean"
+  }
+ ],
  "name": "reppl",
  "lakeDir": ".lake",
- "fixedToolchain": false}
+ "fixedToolchain": false
+}

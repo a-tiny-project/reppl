@@ -1,22 +1,27 @@
 const std = @import("std");
 const core = @import("../root.zig");
 const registry = @import("registry.zig");
-const Type = core.Type;
+const op_spec_mod = @import("op_spec.zig");
+const template_mod = @import("template.zig");
 const IrValue = core.Value;
 const Location = core.Location;
 const Operation = core.Operation;
 const Block = core.Block;
 const Region = core.Region;
-const OperationBuilder = core.OperationBuilder;
 const Attribute = core.Attribute;
 const interfaces = core.interfaces;
-const core_traits = core.traits;
 const VerifyOpInterface = core.VerifyOpInterface;
 const VerifyRegionOpInterface = core.VerifyRegionOpInterface;
 const Context = core.Context;
 const Dialect = registry.Dialect;
 const OpInterfaceFallbackEntry = registry.OpInterfaceFallbackEntry;
 const TypeInterfaceFallbackEntry = registry.TypeInterfaceFallbackEntry;
+
+pub const shape = op_spec_mod.shape;
+pub const segments = op_spec_mod.segments;
+pub const opSpec = op_spec_mod.opSpec;
+pub const typeConstraint = op_spec_mod.typeConstraint;
+pub const operationTemplate = template_mod.operationTemplate;
 
 pub const OperationTraitSpec = struct {
     id: interfaces.TraitId,
@@ -57,7 +62,7 @@ pub const OperationSpec = struct {
     dynamic_traits: []const OperationTraitSpec = &.{},
 };
 
-const OperationLayout = struct {
+pub const OperationLayout = struct {
     operands: []const []const u8 = &.{},
     results: []const []const u8 = &.{},
     regions: []const []const u8 = &.{},
@@ -192,11 +197,11 @@ fn segmentBounds(comptime segment_spec: interfaces.OperationSegmentSpec, op: *co
     };
 }
 
-fn tryComponentNames(comptime values: anytype, comptime field_name: []const u8) void {
+pub fn tryComponentNames(comptime values: anytype, comptime field_name: []const u8) void {
     _ = componentNamesFromValue(values, field_name);
 }
 
-fn componentNamesFromValue(comptime values: anytype, comptime field_name: []const u8) []const []const u8 {
+pub fn componentNamesFromValue(comptime values: anytype, comptime field_name: []const u8) []const []const u8 {
     const Values = @TypeOf(values);
     if (Values == interfaces.CountRange) return &.{};
     return switch (@typeInfo(Values)) {
@@ -353,7 +358,7 @@ fn validateAttributeSpec(comptime spec: AttributeSpec) AttributeSpec {
     return spec;
 }
 
-fn attributeSpecsFromDecl(comptime spec: anytype, comptime name: []const u8) []const AttributeSpec {
+pub fn attributeSpecsFromDecl(comptime spec: anytype, comptime name: []const u8) []const AttributeSpec {
     if (comptime !@hasField(@TypeOf(spec), name)) return &.{};
     return attributeSpecsFromValue(@field(spec, name), name);
 }
@@ -442,7 +447,7 @@ fn validateAttributeSpecs(comptime specs: []const AttributeSpec, comptime field_
     }
 }
 
-fn attributeNamesFromSpecs(comptime specs: []const AttributeSpec) []const []const u8 {
+pub fn attributeNamesFromSpecs(comptime specs: []const AttributeSpec) []const []const u8 {
     const names = comptime blk: {
         var out: [specs.len][]const u8 = undefined;
         for (specs, 0..) |spec, index| {
@@ -505,7 +510,7 @@ fn attribute_names_with_required_storage(
     };
 }
 
-fn attributeNamesWithRequired(
+pub fn attributeNamesWithRequired(
     comptime attrs: []const []const u8,
     comptime required_attrs: []const []const u8,
 ) []const []const u8 {
@@ -573,7 +578,7 @@ fn attribute_specs_with_required_storage(
     };
 }
 
-fn attributeSpecsWithRequired(
+pub fn attributeSpecsWithRequired(
     comptime attrs: []const AttributeSpec,
     comptime required_attrs: []const AttributeSpec,
 ) []const AttributeSpec {
@@ -641,7 +646,7 @@ fn attribute_specs_with_names_storage(
     };
 }
 
-fn attributeSpecsWithNames(
+pub fn attributeSpecsWithNames(
     comptime specs: []const AttributeSpec,
     comptime names: []const []const u8,
 ) []const AttributeSpec {
@@ -655,7 +660,10 @@ pub const TypeSpec = struct {
 };
 
 pub const DialectSpec = struct {
+    pub const default_version: u32 = 0;
+
     name: []const u8,
+    version: u32 = default_version,
     operations: []const OperationSpec = &.{},
     types: []const TypeSpec = &.{},
     dialect_attributes: []const []const u8 = &.{},
@@ -665,6 +673,7 @@ pub const DialectSpec = struct {
 };
 
 pub const DialectSpecOptions = struct {
+    version: u32 = DialectSpec.default_version,
     types: []const TypeSpec = &.{},
     dialect_attributes: []const []const u8 = &.{},
     interfaces: []const interfaces.InterfaceEntry = &.{},
@@ -672,9 +681,69 @@ pub const DialectSpecOptions = struct {
     type_interface_fallbacks: []const TypeInterfaceFallbackEntry = &.{},
 };
 
+pub fn specNames(comptime spec: DialectSpec) []const []const u8 {
+    const Names = struct {
+        const values = blk: {
+            var names: [spec.operations.len][]const u8 = undefined;
+            for (spec.operations, &names) |operation_spec, *name| name.* = operation_spec.name;
+            break :blk names;
+        };
+    };
+    return &Names.values;
+}
+
+pub fn ResolvedKinds(comptime spec: DialectSpec) type {
+    return struct {
+        registry: *const interfaces.SealedOperationRegistry,
+        operation_kinds: []const interfaces.OperationKindId,
+
+        const Self = @This();
+
+        const absent_kinds = blk: {
+            var kinds: [spec.operations.len]interfaces.OperationKindId = undefined;
+            @memset(&kinds, .invalid);
+            break :blk kinds;
+        };
+
+        pub fn absent(sealed: *const interfaces.SealedOperationRegistry) Self {
+            return .{ .registry = sealed, .operation_kinds = &absent_kinds };
+        }
+
+        pub inline fn named(self: Self, comptime name: []const u8) interfaces.OperationKind {
+            const index = comptime index: {
+                for (spec.operations, 0..) |op, index| {
+                    if (std.mem.eql(u8, op.name, name)) break :index index;
+                }
+                @compileError("operation is absent from dialect spec: " ++ name);
+            };
+            return .{ .registry = self.registry, .id = self.operation_kinds[index], .name = name };
+        }
+
+        pub inline fn kind(self: Self, comptime Op: type) interfaces.OperationKind {
+            return self.named(operationNameFor(Op));
+        }
+    };
+}
+
+pub fn resolveKinds(ctx: *Context, comptime spec: DialectSpec) error{DialectSchemaMismatch}!ResolvedKinds(spec) {
+    const sealed = ctx.dialect_registry.operation_registry.sealed.?;
+    const dialect = ctx.getDialect(spec.name) orelse return .absent(sealed);
+    const names = specNames(spec);
+    if (dialect.operation_names.len == 0) return .absent(sealed);
+    if (dialect.operation_names.ptr != names.ptr) {
+        if (dialect.operation_names.len != names.len) return error.DialectSchemaMismatch;
+        for (dialect.operation_names, names) |loaded, expected| {
+            if (!std.mem.eql(u8, loaded, expected)) return error.DialectSchemaMismatch;
+        }
+    }
+    std.debug.assert(dialect.operation_kinds.len == names.len);
+    return .{ .registry = sealed, .operation_kinds = dialect.operation_kinds };
+}
+
 pub fn dialectSpec(comptime DialectType: type, comptime options: DialectSpecOptions) DialectSpec {
     if (!@hasDecl(DialectType, "name")) @compileError("dialect type must declare name");
     return .{
+        .version = options.version,
         .name = DialectType.name,
         .operations = operations(DialectType),
         .types = options.types,
@@ -691,657 +760,6 @@ pub fn operationName(comptime dialect_name: []const u8, comptime mnemonic: []con
     return dialect_name ++ "." ++ mnemonic;
 }
 
-pub const shape = struct {
-    pub fn of(comptime spec: anytype) interfaces.OperationShape {
-        comptime validateSpec(@TypeOf(spec));
-        return .{
-            .operands = field(spec, "operands"),
-            .results = field(spec, "results"),
-            .regions = field(spec, "regions"),
-            .successors = field(spec, "successors"),
-        };
-    }
-
-    pub fn fixed(
-        comptime operands: anytype,
-        comptime results: anytype,
-        comptime regions: anytype,
-        comptime successors: anytype,
-    ) interfaces.OperationShape {
-        return of(.{
-            .operands = operands,
-            .results = results,
-            .regions = regions,
-            .successors = successors,
-        });
-    }
-
-    pub fn leaf(comptime operands: anytype, comptime results: anytype) interfaces.OperationShape {
-        return of(.{
-            .operands = operands,
-            .results = results,
-            .regions = 0,
-            .successors = 0,
-        });
-    }
-
-    pub fn noNested(comptime spec: anytype) interfaces.OperationShape {
-        comptime validateNoNestedSpec(@TypeOf(spec));
-        const base = of(spec);
-        return .{
-            .operands = base.operands,
-            .results = base.results,
-            .regions = interfaces.CountRange.exactly(0),
-            .successors = interfaces.CountRange.exactly(0),
-        };
-    }
-
-    pub fn exactly(comptime count: usize) interfaces.CountRange {
-        return interfaces.CountRange.exactly(count);
-    }
-
-    pub fn atLeast(comptime count: usize) interfaces.CountRange {
-        return interfaces.CountRange.atLeast(count);
-    }
-
-    pub fn atMost(comptime count: usize) interfaces.CountRange {
-        return interfaces.CountRange.atMost(count);
-    }
-
-    pub fn between(comptime min: usize, comptime max: usize) interfaces.CountRange {
-        return interfaces.CountRange.between(min, max);
-    }
-
-    pub fn any() interfaces.CountRange {
-        return .{};
-    }
-
-    pub fn range(comptime value: anytype) interfaces.CountRange {
-        return rangeFrom(value);
-    }
-
-    fn field(comptime spec: anytype, comptime name: []const u8) interfaces.CountRange {
-        if (comptime @hasField(@TypeOf(spec), name)) {
-            return rangeFrom(@field(spec, name));
-        }
-        return .{};
-    }
-
-    fn rangeFrom(comptime value: anytype) interfaces.CountRange {
-        const Value = @TypeOf(value);
-        if (Value == interfaces.CountRange) return value;
-        return switch (@typeInfo(Value)) {
-            .comptime_int => blk: {
-                if (value < 0) @compileError("operation shape count cannot be negative");
-                break :blk interfaces.CountRange.exactly(@as(usize, value));
-            },
-            .int => |int_info| blk: {
-                if (int_info.signedness == .signed and value < 0) {
-                    @compileError("operation shape count cannot be negative");
-                }
-                break :blk interfaces.CountRange.exactly(@intCast(value));
-            },
-            .pointer => |pointer_info| switch (pointer_info.size) {
-                .one => switch (@typeInfo(pointer_info.child)) {
-                    .array => |array_info| blk: {
-                        if (array_info.child == u8) {
-                            @compileError("operation shape fields must use a list of component names, not one component name");
-                        }
-                        tryComponentNames(value.*, "shape");
-                        break :blk interfaces.CountRange.exactly(array_info.len);
-                    },
-                    .@"struct" => |struct_info| blk: {
-                        tryComponentNames(value.*, "shape");
-                        break :blk interfaces.CountRange.exactly(struct_info.field_names.len);
-                    },
-                    else => @compileError("operation shape fields must be integer counts, CountRange values, or component name lists"),
-                },
-                .slice => blk: {
-                    tryComponentNames(value, "shape");
-                    break :blk interfaces.CountRange.exactly(value.len);
-                },
-                else => @compileError("operation shape fields must be integer counts, CountRange values, or component name lists"),
-            },
-            .array => |array_info| blk: {
-                if (array_info.child == u8) {
-                    @compileError("operation shape fields must use a list of component names, not one component name");
-                }
-                tryComponentNames(value, "shape");
-                break :blk interfaces.CountRange.exactly(array_info.len);
-            },
-            .@"struct" => |struct_info| blk: {
-                tryComponentNames(value, "shape");
-                break :blk interfaces.CountRange.exactly(struct_info.field_names.len);
-            },
-            else => @compileError("operation shape fields must be integer counts or CountRange values"),
-        };
-    }
-
-    fn validateSpec(comptime Spec: type) void {
-        switch (@typeInfo(Spec)) {
-            .@"struct" => |struct_info| {
-                inline for (struct_info.field_names) |field_name| {
-                    if (!std.mem.eql(u8, field_name, "operands") and
-                        !std.mem.eql(u8, field_name, "results") and
-                        !std.mem.eql(u8, field_name, "regions") and
-                        !std.mem.eql(u8, field_name, "successors"))
-                    {
-                        @compileError("unknown operation shape field: " ++ field_name);
-                    }
-                }
-            },
-            else => @compileError("operation shape spec must be a struct literal"),
-        }
-    }
-
-    fn validateNoNestedSpec(comptime Spec: type) void {
-        validateSpec(Spec);
-        if (@hasField(Spec, "regions")) @compileError("noNested operation shape cannot specify regions");
-        if (@hasField(Spec, "successors")) @compileError("noNested operation shape cannot specify successors");
-    }
-};
-
-pub const segments = struct {
-    pub const operand_attribute_name = "operand_segment_sizes";
-    pub const result_attribute_name = "result_segment_sizes";
-
-    pub fn operands(comptime values: anytype) interfaces.OperationSegmentSpec {
-        return sized(operand_attribute_name, values);
-    }
-
-    pub fn results(comptime values: anytype) interfaces.OperationSegmentSpec {
-        return sized(result_attribute_name, values);
-    }
-
-    pub fn sized(comptime attribute_name: []const u8, comptime values: anytype) interfaces.OperationSegmentSpec {
-        if (attribute_name.len == 0) @compileError("operation segment attribute name cannot be empty");
-        const segment_ranges = ranges(values);
-        if (segment_ranges.len == 0) @compileError("operation segment declaration cannot be empty");
-        return .{
-            .attribute_name = attribute_name,
-            .segments = segment_ranges,
-        };
-    }
-
-    fn ranges(comptime values: anytype) []const interfaces.CountRange {
-        const Values = @TypeOf(values);
-        if (Values == []const interfaces.CountRange) return values;
-        return switch (@typeInfo(Values)) {
-            .pointer => |pointer_info| switch (pointer_info.size) {
-                .one => switch (@typeInfo(pointer_info.child)) {
-                    .array => rangesFromArray(values.*),
-                    .@"struct" => |struct_info| blk: {
-                        if (!struct_info.is_tuple) @compileError("operation segment values must be a comptime slice, array, or tuple");
-                        break :blk rangesFromTuple(values.*);
-                    },
-                    else => @compileError("operation segment values must be a comptime slice, array, or tuple"),
-                },
-                .slice => rangesFromSlice(values),
-                else => @compileError("operation segment values must be a comptime slice, array, or tuple"),
-            },
-            .array => rangesFromArray(values),
-            .@"struct" => |struct_info| blk: {
-                if (!struct_info.is_tuple) @compileError("operation segment values must be a comptime slice, array, or tuple");
-                break :blk rangesFromTuple(values);
-            },
-            else => @compileError("operation segment values must be a comptime slice, array, or tuple"),
-        };
-    }
-
-    fn rangesFromSlice(comptime values: anytype) []const interfaces.CountRange {
-        const value = comptime blk: {
-            var out: [values.len]interfaces.CountRange = undefined;
-            for (values, 0..) |segment, index| {
-                out[index] = shape.range(segment);
-            }
-            break :blk out;
-        };
-        return &value;
-    }
-
-    fn rangesFromArray(comptime values: anytype) []const interfaces.CountRange {
-        const value = comptime blk: {
-            var out: [values.len]interfaces.CountRange = undefined;
-            for (values, 0..) |segment, index| {
-                out[index] = shape.range(segment);
-            }
-            break :blk out;
-        };
-        return &value;
-    }
-
-    fn rangesFromTuple(comptime values: anytype) []const interfaces.CountRange {
-        const struct_info = @typeInfo(@TypeOf(values)).@"struct";
-        const value = comptime blk: {
-            var out: [struct_info.field_names.len]interfaces.CountRange = undefined;
-            for (struct_info.field_names, 0..) |name, index| {
-                out[index] = shape.range(@field(values, name));
-            }
-            break :blk out;
-        };
-        return &value;
-    }
-};
-
-pub const opSpec = struct {
-    pub const Options = struct {
-        traits: interfaces.OperationTraits = .{},
-        attrs: []const []const u8 = &.{},
-        required_attrs: []const []const u8 = &.{},
-        attribute_specs: []const AttributeSpec = &.{},
-        operand_segments: ?interfaces.OperationSegmentSpec = null,
-        result_segments: ?interfaces.OperationSegmentSpec = null,
-        operand_types: []const interfaces.OperationTypeConstraint = &.{},
-        result_types: []const interfaces.OperationTypeConstraint = &.{},
-        properties: ?interfaces.OperationPropertiesModel = null,
-        interfaces: []const interfaces.InterfaceEntry = &.{},
-        dynamic_traits: []const OperationTraitSpec = &.{},
-    };
-
-    pub fn dialect(comptime Target: type) type {
-        const Names = namesFor(Target);
-        return struct {
-            pub fn name(comptime mnemonic: []const u8) []const u8 {
-                return Names.name(mnemonic);
-            }
-
-            pub fn state(comptime OpType: type, loc: Location) Operation.State {
-                return Names.state(OpType, loc);
-            }
-
-            pub fn define(comptime spec: anytype) OperationSpec {
-                comptime validateDecl(@TypeOf(spec), "mnemonic");
-                return shapedWithLayout(Names.name(@field(spec, "mnemonic")), shapeFromDecl(spec), layoutFromDecl(spec), optionsFromDecl(spec));
-            }
-
-            pub fn leaf(comptime spec: anytype) OperationSpec {
-                comptime validateDecl(@TypeOf(spec), "mnemonic");
-                return shapedWithLayout(Names.name(@field(spec, "mnemonic")), leafShapeFromDecl(spec), layoutFromDecl(spec), optionsFromDecl(spec));
-            }
-
-            pub fn terminator(comptime spec: anytype) OperationSpec {
-                comptime validateDecl(@TypeOf(spec), "mnemonic");
-                return shapedWithLayout(Names.name(@field(spec, "mnemonic")), terminatorShapeFromDecl(spec), layoutFromDecl(spec), terminatorOptionsFromDecl(spec));
-            }
-        };
-    }
-
-    pub fn define(comptime spec: anytype) OperationSpec {
-        comptime validateDecl(@TypeOf(spec), "name");
-        return shapedWithLayout(@field(spec, "name"), shapeFromDecl(spec), layoutFromDecl(spec), optionsFromDecl(spec));
-    }
-
-    pub fn terminator(comptime spec: anytype) OperationSpec {
-        comptime validateDecl(@TypeOf(spec), "name");
-        return shapedWithLayout(@field(spec, "name"), terminatorShapeFromDecl(spec), layoutFromDecl(spec), terminatorOptionsFromDecl(spec));
-    }
-
-    pub fn shaped(comptime full_name: []const u8, comptime op_shape: interfaces.OperationShape, comptime options: Options) OperationSpec {
-        return shapedWithLayout(full_name, op_shape, .{}, options);
-    }
-
-    pub fn dynamicTraits(comptime values: anytype) []const OperationTraitSpec {
-        return asSlice(OperationTraitSpec, values, "dynamic_traits");
-    }
-
-    pub fn verifier(comptime verify_fn: *const fn (op_ptr: *const anyopaque) anyerror!void) interfaces.InterfaceEntry {
-        return VerifyOpInterface.entryFor(verify_fn);
-    }
-
-    fn shapedWithLayout(comptime full_name: []const u8, comptime op_shape: interfaces.OperationShape, comptime op_layout: OperationLayout, comptime options: Options) OperationSpec {
-        if (full_name.len == 0) @compileError("operation name cannot be empty");
-        validateLayout(op_shape, op_layout);
-        return .{
-            .name = full_name,
-            .shape = op_shape,
-            .operand_names = op_layout.operands,
-            .result_names = op_layout.results,
-            .region_names = op_layout.regions,
-            .successor_names = op_layout.successors,
-            .traits = options.traits,
-            .inherent_attribute_names = attributeNamesWithRequired(options.attrs, options.required_attrs),
-            .required_attribute_names = options.required_attrs,
-            .attribute_specs = attributeSpecsWithNames(options.attribute_specs, attributeNamesWithRequired(options.attrs, options.required_attrs)),
-            .operand_segments = options.operand_segments,
-            .result_segments = options.result_segments,
-            .operand_type_constraints = options.operand_types,
-            .result_type_constraints = options.result_types,
-            .properties_model = options.properties,
-            .interfaces = options.interfaces,
-            .dynamic_traits = options.dynamic_traits,
-        };
-    }
-
-    fn layoutFromDecl(comptime spec: anytype) OperationLayout {
-        return .{
-            .operands = layoutField(spec, "operands", "operand_names"),
-            .results = layoutField(spec, "results", "result_names"),
-            .regions = layoutField(spec, "regions", "region_names"),
-            .successors = layoutField(spec, "successors", "successor_names"),
-        };
-    }
-
-    fn shapeFromDecl(comptime spec: anytype) interfaces.OperationShape {
-        const Spec = @TypeOf(spec);
-        if (comptime @hasField(Spec, "shape")) {
-            if (@hasField(Spec, "operands")) @compileError("operation declaration cannot specify both shape and operands");
-            if (@hasField(Spec, "results")) @compileError("operation declaration cannot specify both shape and results");
-            if (@hasField(Spec, "regions")) @compileError("operation declaration cannot specify both shape and regions");
-            if (@hasField(Spec, "successors")) @compileError("operation declaration cannot specify both shape and successors");
-            return shapeFromValue(@field(spec, "shape"));
-        }
-        return .{
-            .operands = shapeField(spec, "operands"),
-            .results = shapeField(spec, "results"),
-            .regions = shapeField(spec, "regions"),
-            .successors = shapeField(spec, "successors"),
-        };
-    }
-
-    fn terminatorShapeFromDecl(comptime spec: anytype) interfaces.OperationShape {
-        const Spec = @TypeOf(spec);
-        if (@hasField(Spec, "shape")) @compileError("terminator operation declaration cannot specify shape");
-        return .{
-            .operands = shapeField(spec, "operands"),
-            .results = shapeFieldOrExact(spec, "results", 0),
-            .regions = shapeFieldOrExact(spec, "regions", 0),
-            .successors = shapeFieldOrExact(spec, "successors", 0),
-        };
-    }
-
-    fn shapeFromValue(comptime value: anytype) interfaces.OperationShape {
-        const Value = @TypeOf(value);
-        if (Value == interfaces.OperationShape) return value;
-        return shape.of(value);
-    }
-
-    fn leafShapeFromDecl(comptime spec: anytype) interfaces.OperationShape {
-        const Spec = @TypeOf(spec);
-        if (@hasField(Spec, "shape")) @compileError("leaf operation declaration cannot specify shape");
-        if (@hasField(Spec, "regions")) @compileError("leaf operation declaration cannot specify regions");
-        if (@hasField(Spec, "successors")) @compileError("leaf operation declaration cannot specify successors");
-        return .{
-            .operands = shapeField(spec, "operands"),
-            .results = shapeField(spec, "results"),
-            .regions = interfaces.CountRange.exactly(0),
-            .successors = interfaces.CountRange.exactly(0),
-        };
-    }
-
-    fn shapeField(comptime spec: anytype, comptime name: []const u8) interfaces.CountRange {
-        if (comptime @hasField(@TypeOf(spec), name)) return shape.rangeFrom(@field(spec, name));
-        return .{};
-    }
-
-    fn layoutField(comptime spec: anytype, comptime shape_name: []const u8, comptime names_name: []const u8) []const []const u8 {
-        const inferred = if (comptime @hasField(@TypeOf(spec), shape_name))
-            componentNamesFromValue(@field(spec, shape_name), shape_name)
-        else
-            &.{};
-        if (comptime @hasField(@TypeOf(spec), names_name)) {
-            const explicit = componentNamesFromValue(@field(spec, names_name), names_name);
-            if (inferred.len != 0) {
-                @compileError("operation declaration cannot specify both named " ++ shape_name ++ " and " ++ names_name);
-            }
-            return explicit;
-        }
-        return inferred;
-    }
-
-    fn validateLayout(comptime op_shape: interfaces.OperationShape, comptime op_layout: OperationLayout) void {
-        validateLayoutRange(op_shape.operands, op_layout.operands, "operand");
-        validateLayoutRange(op_shape.results, op_layout.results, "result");
-        validateLayoutRange(op_shape.regions, op_layout.regions, "region");
-        validateLayoutRange(op_shape.successors, op_layout.successors, "successor");
-    }
-
-    fn validateLayoutRange(comptime range: interfaces.CountRange, comptime names: []const []const u8, comptime kind: []const u8) void {
-        if (range.max) |max| {
-            if (names.len > max) {
-                @compileError("operation " ++ kind ++ " names cannot exceed the operation shape maximum");
-            }
-        }
-    }
-
-    fn shapeFieldOrExact(comptime spec: anytype, comptime name: []const u8, comptime count: usize) interfaces.CountRange {
-        if (comptime @hasField(@TypeOf(spec), name)) return shape.rangeFrom(@field(spec, name));
-        return interfaces.CountRange.exactly(count);
-    }
-
-    fn optionsFromDecl(comptime spec: anytype) Options {
-        const attr_specs = attributeSpecsFromDecl(spec, "attrs");
-        const required_attr_specs = attributeSpecsFromDecl(spec, "required_attrs");
-        return .{
-            .traits = declField(spec, "traits", interfaces.OperationTraits{}),
-            .attrs = attributeNamesFromSpecs(attr_specs),
-            .required_attrs = attributeNamesFromSpecs(required_attr_specs),
-            .attribute_specs = attributeSpecsWithRequired(attr_specs, required_attr_specs),
-            .operand_segments = segmentDecl(spec, "operand_segments"),
-            .result_segments = segmentDecl(spec, "result_segments"),
-            .operand_types = declSlice(interfaces.OperationTypeConstraint, spec, "operand_types"),
-            .result_types = declSlice(interfaces.OperationTypeConstraint, spec, "result_types"),
-            .properties = declField(spec, "properties", @as(?interfaces.OperationPropertiesModel, null)),
-            .interfaces = declSlice(interfaces.InterfaceEntry, spec, "interfaces"),
-            .dynamic_traits = if (comptime @hasField(@TypeOf(spec), "dynamic_traits")) dynamicTraits(@field(spec, "dynamic_traits")) else &.{},
-        };
-    }
-
-    fn terminatorOptionsFromDecl(comptime spec: anytype) Options {
-        return optionsWithDynamicTrait(optionsFromDecl(spec), trait(core_traits.Terminator));
-    }
-
-    fn declField(comptime spec: anytype, comptime name: []const u8, comptime default: anytype) @TypeOf(default) {
-        if (comptime @hasField(@TypeOf(spec), name)) return @field(spec, name);
-        return default;
-    }
-
-    fn declSlice(comptime Element: type, comptime spec: anytype, comptime name: []const u8) []const Element {
-        if (comptime !@hasField(@TypeOf(spec), name)) return &.{};
-        return asSlice(Element, @field(spec, name), name);
-    }
-
-    fn segmentDecl(comptime spec: anytype, comptime name: []const u8) ?interfaces.OperationSegmentSpec {
-        if (comptime !@hasField(@TypeOf(spec), name)) return null;
-        const value = @field(spec, name);
-        if (@TypeOf(value) != interfaces.OperationSegmentSpec) {
-            @compileError("operation declaration field " ++ name ++ " must be an OperationSegmentSpec");
-        }
-        return value;
-    }
-
-    fn asSlice(comptime Element: type, comptime values: anytype, comptime name: []const u8) []const Element {
-        const Values = @TypeOf(values);
-        if (Values == []const Element) return values;
-        switch (@typeInfo(Values)) {
-            .pointer => |pointer_info| {
-                switch (pointer_info.size) {
-                    .one => switch (@typeInfo(pointer_info.child)) {
-                        .array => |array_info| {
-                            const typed = comptime blk: {
-                                var out: [array_info.len]Element = undefined;
-                                for (values.*, 0..) |value, index| {
-                                    out[index] = asElement(Element, value);
-                                }
-                                break :blk out;
-                            };
-                            return &typed;
-                        },
-                        .@"struct" => |struct_info| {
-                            if (!struct_info.is_tuple) @compileError("operation declaration field " ++ name ++ " must be a comptime slice, array, or tuple");
-                            const typed = comptime blk: {
-                                var out: [struct_info.field_names.len]Element = undefined;
-                                for (struct_info.field_names, 0..) |field_name, index| {
-                                    out[index] = asElement(Element, @field(values.*, field_name));
-                                }
-                                break :blk out;
-                            };
-                            return &typed;
-                        },
-                        else => @compileError("operation declaration field " ++ name ++ " must be a comptime slice or array pointer"),
-                    },
-                    .slice => {
-                        const typed = comptime blk: {
-                            var out: [values.len]Element = undefined;
-                            for (values, 0..) |value, index| {
-                                out[index] = asElement(Element, value);
-                            }
-                            break :blk out;
-                        };
-                        return &typed;
-                    },
-                    else => @compileError("operation declaration field " ++ name ++ " must be a comptime slice or array pointer"),
-                }
-            },
-            .array => |array_info| {
-                const typed = comptime blk: {
-                    var out: [array_info.len]Element = undefined;
-                    for (values, 0..) |value, index| {
-                        out[index] = asElement(Element, value);
-                    }
-                    break :blk out;
-                };
-                return &typed;
-            },
-            .@"struct" => |struct_info| {
-                if (!struct_info.is_tuple) @compileError("operation declaration field " ++ name ++ " must be a comptime slice, array, or tuple");
-                const typed = comptime blk: {
-                    var out: [struct_info.field_names.len]Element = undefined;
-                    for (struct_info.field_names, 0..) |field_name, index| {
-                        out[index] = asElement(Element, @field(values, field_name));
-                    }
-                    break :blk out;
-                };
-                return &typed;
-            },
-            else => @compileError("operation declaration field " ++ name ++ " must be a comptime slice or array pointer"),
-        }
-    }
-
-    fn asElement(comptime Element: type, comptime value: anytype) Element {
-        const Value = @TypeOf(value);
-        if (Element == OperationTraitSpec and Value == type) return trait(value);
-        if (Value == Element) return value;
-        return switch (@typeInfo(Element)) {
-            .@"struct" => |element_info| blk: {
-                var out: Element = undefined;
-                for (element_info.field_names) |field_name| {
-                    @field(out, field_name) = @field(value, field_name);
-                }
-                break :blk out;
-            },
-            else => value,
-        };
-    }
-
-    fn optionsWithDynamicTrait(comptime options: Options, comptime trait_spec: OperationTraitSpec) Options {
-        return .{
-            .traits = options.traits.merge(trait_spec.traits),
-            .attrs = options.attrs,
-            .required_attrs = options.required_attrs,
-            .attribute_specs = options.attribute_specs,
-            .operand_segments = options.operand_segments,
-            .result_segments = options.result_segments,
-            .operand_types = options.operand_types,
-            .result_types = options.result_types,
-            .properties = options.properties,
-            .interfaces = options.interfaces,
-            .dynamic_traits = dynamicTraitsWith(options.dynamic_traits, trait_spec),
-        };
-    }
-
-    fn dynamicTraitsWith(comptime dynamic_traits: []const OperationTraitSpec, comptime trait_spec: OperationTraitSpec) []const OperationTraitSpec {
-        for (dynamic_traits) |existing| {
-            if (existing.id == trait_spec.id) @compileError("operation dynamic trait is duplicated");
-        }
-        const values = comptime blk: {
-            var out: [dynamic_traits.len + 1]OperationTraitSpec = undefined;
-            for (dynamic_traits, 0..) |existing, index| {
-                out[index] = existing;
-            }
-            out[dynamic_traits.len] = trait_spec;
-            break :blk out;
-        };
-        return &values;
-    }
-
-    fn validateDecl(comptime Spec: type, comptime name_field: []const u8) void {
-        switch (@typeInfo(Spec)) {
-            .@"struct" => |struct_info| {
-                if (!@hasField(Spec, name_field)) @compileError("operation declaration must declare " ++ name_field);
-                inline for (struct_info.field_names) |field_name| {
-                    if (!isDeclField(field_name, name_field)) {
-                        @compileError("unknown operation declaration field: " ++ field_name);
-                    }
-                }
-            },
-            else => @compileError("operation declaration must be a struct literal"),
-        }
-    }
-
-    fn isDeclField(comptime field_name: []const u8, comptime name_field: []const u8) bool {
-        return std.mem.eql(u8, field_name, name_field) or
-            std.mem.eql(u8, field_name, "shape") or
-            std.mem.eql(u8, field_name, "operands") or
-            std.mem.eql(u8, field_name, "operand_names") or
-            std.mem.eql(u8, field_name, "results") or
-            std.mem.eql(u8, field_name, "result_names") or
-            std.mem.eql(u8, field_name, "regions") or
-            std.mem.eql(u8, field_name, "region_names") or
-            std.mem.eql(u8, field_name, "successors") or
-            std.mem.eql(u8, field_name, "successor_names") or
-            std.mem.eql(u8, field_name, "traits") or
-            std.mem.eql(u8, field_name, "attrs") or
-            std.mem.eql(u8, field_name, "required_attrs") or
-            std.mem.eql(u8, field_name, "operand_segments") or
-            std.mem.eql(u8, field_name, "result_segments") or
-            std.mem.eql(u8, field_name, "operand_types") or
-            std.mem.eql(u8, field_name, "result_types") or
-            std.mem.eql(u8, field_name, "properties") or
-            std.mem.eql(u8, field_name, "interfaces") or
-            std.mem.eql(u8, field_name, "dynamic_traits");
-    }
-
-    fn namesFor(comptime Target: type) type {
-        if (comptime isDialectType(Target)) return operationNames(Target);
-        if (comptime isOperationNamesType(Target)) return Target;
-        @compileError("opSpec.dialect expects a dialect type or operationNames result");
-    }
-
-    fn isDialectType(comptime Target: type) bool {
-        if (!@hasDecl(Target, "name")) return false;
-        return switch (@typeInfo(@TypeOf(@field(Target, "name")))) {
-            .pointer => true,
-            else => false,
-        };
-    }
-
-    fn isOperationNamesType(comptime Target: type) bool {
-        if (!@hasDecl(Target, "name")) return false;
-        if (!@hasDecl(Target, "state")) return false;
-        return switch (@typeInfo(@TypeOf(@field(Target, "name")))) {
-            .@"fn" => true,
-            else => false,
-        };
-    }
-};
-
-pub const typeConstraint = struct {
-    pub fn exact(comptime index: usize, comptime type_name: []const u8) interfaces.OperationTypeConstraint {
-        return .{
-            .index = index,
-            .type_name = type_name,
-        };
-    }
-
-    pub fn parameterized(comptime index: usize, comptime type_name: []const u8) interfaces.OperationTypeConstraint {
-        return .{
-            .index = index,
-            .type_name = type_name,
-            .allow_parameterized = true,
-        };
-    }
-};
-
 pub fn operationAttribute(comptime spec: OperationSpec, comptime attr_name: []const u8) AttributeSpec {
     inline for (spec.attribute_specs) |attribute_spec| {
         if (comptime std.mem.eql(u8, attribute_spec.name, attr_name)) return attribute_spec;
@@ -1357,1055 +775,6 @@ pub fn operationDialectAttributeName(comptime spec: OperationSpec, comptime attr
         else => @compileError("operation attribute is not dialect-backed: " ++ attr_name),
     };
 }
-
-fn validateOperationAttributeStorage(comptime spec: OperationSpec, comptime attr_name: []const u8, comptime expected: std.meta.Tag(AttributeStorage)) void {
-    const attribute_spec = comptime operationAttribute(spec, attr_name);
-    const actual = comptime std.meta.activeTag(attribute_spec.storage);
-    if (actual == expected) return;
-    if (actual == .any) @compileError("operation attribute does not declare storage kind: " ++ attr_name);
-    @compileError("operation attribute storage kind does not match accessor: " ++ attr_name);
-}
-
-fn operationAttributeAccessors(comptime OpType: type, comptime spec: OperationSpec) type {
-    return struct {
-        pub fn setI64Attr(self: OpType, comptime attr_name: []const u8, value: i64) !void {
-            validateOperationAttributeStorage(spec, attr_name, .i64);
-            try self.op.setAttr(attr_name, try self.op.getContext().getI64Attr(value));
-        }
-
-        pub fn getI64Attr(self: OpType, comptime attr_name: []const u8) ?i64 {
-            validateOperationAttributeStorage(spec, attr_name, .i64);
-            const attribute_value = self.op.getAttrAs(Attribute.IntegerAttr, attr_name) orelse return null;
-            return attribute_value.getValue();
-        }
-
-        pub fn setBoolAttr(self: OpType, comptime attr_name: []const u8, value: bool) !void {
-            validateOperationAttributeStorage(spec, attr_name, .bool);
-            try self.op.setAttr(attr_name, try self.op.getContext().getBoolAttr(value));
-        }
-
-        pub fn getBoolAttr(self: OpType, comptime attr_name: []const u8) ?bool {
-            validateOperationAttributeStorage(spec, attr_name, .bool);
-            const attribute_value = self.op.getAttrAs(Attribute.BoolAttr, attr_name) orelse return null;
-            return attribute_value.getValue();
-        }
-
-        pub fn setStringAttr(self: OpType, comptime attr_name: []const u8, value: []const u8) !void {
-            validateOperationAttributeStorage(spec, attr_name, .string);
-            try self.op.setAttr(attr_name, try self.op.getContext().getStringAttr(value));
-        }
-
-        pub fn getStringAttr(self: OpType, comptime attr_name: []const u8) ?[]const u8 {
-            validateOperationAttributeStorage(spec, attr_name, .string);
-            const attribute_value = self.op.getAttrAs(Attribute.StringAttr, attr_name) orelse return null;
-            return attribute_value.getValue();
-        }
-
-        pub fn setDialectAttrPayload(self: OpType, comptime attr_name: []const u8, payload: []const u8) !void {
-            try self.op.setAttr(attr_name, try self.op.getContext().getDialectAttr(operationDialectAttributeName(spec, attr_name), payload));
-        }
-
-        pub fn getDialectAttrPayload(self: OpType, comptime attr_name: []const u8) ?[]const u8 {
-            const attribute_value = self.op.getAttr(attr_name) orelse return null;
-            if (!std.mem.eql(u8, attribute_value.abstract.name, operationDialectAttributeName(spec, attr_name))) return null;
-            const dialect_attr = attribute_value.cast(Attribute.DialectAttr) orelse return null;
-            return dialect_attr.payload;
-        }
-
-        pub fn dialectAttrName(comptime attr_name: []const u8) []const u8 {
-            return operationDialectAttributeName(spec, attr_name);
-        }
-    };
-}
-
-pub const operationTemplate = struct {
-    pub const FoldFn = *const fn (
-        op: *const anyopaque,
-        results: *interfaces.FoldResults,
-    ) anyerror!void;
-
-    pub const FixedResultTypeFn = *const fn (ctx: *Context) anyerror!Type;
-
-    pub fn dialect(comptime DialectType: type) type {
-        return struct {
-            pub fn binarySameType(
-                comptime mnemonic: []const u8,
-                comptime options: opSpec.Options,
-            ) type {
-                return operationTemplate.binarySameType(DialectType, mnemonic, options);
-            }
-
-            pub fn binarySameTypeFold(
-                comptime mnemonic: []const u8,
-                comptime options: opSpec.Options,
-                comptime fold_fn: FoldFn,
-            ) type {
-                return operationTemplate.binarySameTypeFold(DialectType, mnemonic, options, fold_fn);
-            }
-
-            pub fn binaryFixedResult(
-                comptime mnemonic: []const u8,
-                comptime options: opSpec.Options,
-                comptime result_type_fn: FixedResultTypeFn,
-            ) type {
-                return operationTemplate.binaryFixedResult(DialectType, mnemonic, options, result_type_fn);
-            }
-
-            pub fn unarySameType(
-                comptime mnemonic: []const u8,
-                comptime options: opSpec.Options,
-            ) type {
-                return operationTemplate.unarySameType(DialectType, mnemonic, options);
-            }
-
-            pub fn unarySameTypeFold(
-                comptime mnemonic: []const u8,
-                comptime options: opSpec.Options,
-                comptime fold_fn: FoldFn,
-            ) type {
-                return operationTemplate.unarySameTypeFold(DialectType, mnemonic, options, fold_fn);
-            }
-
-            pub fn unaryFixedResult(
-                comptime mnemonic: []const u8,
-                comptime options: opSpec.Options,
-                comptime result_type_fn: FixedResultTypeFn,
-            ) type {
-                return operationTemplate.unaryFixedResult(DialectType, mnemonic, options, result_type_fn);
-            }
-
-            pub fn unarySameTypeStringAttr(
-                comptime mnemonic: []const u8,
-                comptime attr_name: []const u8,
-                comptime attr_value: []const u8,
-                comptime options: opSpec.Options,
-            ) type {
-                return operationTemplate.unarySameTypeStringAttr(DialectType, mnemonic, attr_name, attr_value, options);
-            }
-
-            pub fn unaryExplicitTypeFold(
-                comptime mnemonic: []const u8,
-                comptime options: opSpec.Options,
-                comptime fold_fn: FoldFn,
-            ) type {
-                return operationTemplate.unaryExplicitTypeFold(DialectType, mnemonic, options, fold_fn);
-            }
-
-            pub fn unaryExplicitType(
-                comptime mnemonic: []const u8,
-                comptime options: opSpec.Options,
-            ) type {
-                return operationTemplate.unaryExplicitType(DialectType, mnemonic, options);
-            }
-
-            pub fn unaryNoResult(
-                comptime mnemonic: []const u8,
-                comptime options: opSpec.Options,
-            ) type {
-                return operationTemplate.unaryNoResult(DialectType, mnemonic, options);
-            }
-
-            pub fn ternarySameType(
-                comptime mnemonic: []const u8,
-                comptime options: opSpec.Options,
-            ) type {
-                return operationTemplate.ternarySameType(DialectType, mnemonic, options);
-            }
-
-            pub fn ternarySameTypeFold(
-                comptime mnemonic: []const u8,
-                comptime options: opSpec.Options,
-                comptime fold_fn: FoldFn,
-            ) type {
-                return operationTemplate.ternarySameTypeFold(DialectType, mnemonic, options, fold_fn);
-            }
-
-            pub fn selectSameType(
-                comptime mnemonic: []const u8,
-                comptime options: opSpec.Options,
-            ) type {
-                return operationTemplate.selectSameType(DialectType, mnemonic, options);
-            }
-
-            pub fn selectSameTypeFold(
-                comptime mnemonic: []const u8,
-                comptime options: opSpec.Options,
-                comptime fold_fn: FoldFn,
-            ) type {
-                return operationTemplate.selectSameTypeFold(DialectType, mnemonic, options, fold_fn);
-            }
-
-            pub fn explicitLeaf(
-                comptime OpType: type,
-                comptime spec: anytype,
-            ) type {
-                return operationTemplate.explicitLeaf(DialectType, OpType, spec);
-            }
-
-            pub fn explicit(
-                comptime OpType: type,
-                comptime spec: anytype,
-            ) type {
-                return operationTemplate.explicit(DialectType, OpType, spec);
-            }
-
-            pub fn explicitTerminator(
-                comptime OpType: type,
-                comptime spec: anytype,
-            ) type {
-                return operationTemplate.explicitTerminator(DialectType, OpType, spec);
-            }
-        };
-    }
-
-    pub fn binarySameType(
-        comptime DialectType: type,
-        comptime mnemonic: []const u8,
-        comptime options: opSpec.Options,
-    ) type {
-        return binarySameTypeImpl(DialectType, mnemonic, options, null);
-    }
-
-    pub fn binarySameTypeFold(
-        comptime DialectType: type,
-        comptime mnemonic: []const u8,
-        comptime options: opSpec.Options,
-        comptime fold_fn: FoldFn,
-    ) type {
-        return binarySameTypeImpl(DialectType, mnemonic, options, fold_fn);
-    }
-
-    pub fn binaryFixedResult(
-        comptime DialectType: type,
-        comptime mnemonic: []const u8,
-        comptime options: opSpec.Options,
-        comptime result_type_fn: FixedResultTypeFn,
-    ) type {
-        return binaryFixedResultImpl(DialectType, mnemonic, options, result_type_fn);
-    }
-
-    pub fn unarySameType(
-        comptime DialectType: type,
-        comptime mnemonic: []const u8,
-        comptime options: opSpec.Options,
-    ) type {
-        return unarySameTypeImpl(DialectType, mnemonic, options, null);
-    }
-
-    pub fn unarySameTypeFold(
-        comptime DialectType: type,
-        comptime mnemonic: []const u8,
-        comptime options: opSpec.Options,
-        comptime fold_fn: FoldFn,
-    ) type {
-        return unarySameTypeImpl(DialectType, mnemonic, options, fold_fn);
-    }
-
-    pub fn unaryFixedResult(
-        comptime DialectType: type,
-        comptime mnemonic: []const u8,
-        comptime options: opSpec.Options,
-        comptime result_type_fn: FixedResultTypeFn,
-    ) type {
-        return unaryFixedResultImpl(DialectType, mnemonic, options, result_type_fn);
-    }
-
-    pub fn unarySameTypeStringAttr(
-        comptime DialectType: type,
-        comptime mnemonic: []const u8,
-        comptime attr_name: []const u8,
-        comptime attr_value: []const u8,
-        comptime options: opSpec.Options,
-    ) type {
-        return unarySameTypeStringAttrImpl(DialectType, mnemonic, attr_name, attr_value, options);
-    }
-
-    pub fn unaryExplicitTypeFold(
-        comptime DialectType: type,
-        comptime mnemonic: []const u8,
-        comptime options: opSpec.Options,
-        comptime fold_fn: FoldFn,
-    ) type {
-        return unaryExplicitTypeImpl(DialectType, mnemonic, options, fold_fn);
-    }
-
-    pub fn unaryExplicitType(
-        comptime DialectType: type,
-        comptime mnemonic: []const u8,
-        comptime options: opSpec.Options,
-    ) type {
-        return unaryExplicitTypeImpl(DialectType, mnemonic, options, null);
-    }
-
-    pub fn unaryNoResult(
-        comptime DialectType: type,
-        comptime mnemonic: []const u8,
-        comptime options: opSpec.Options,
-    ) type {
-        return unaryNoResultImpl(DialectType, mnemonic, options);
-    }
-
-    pub fn ternarySameType(
-        comptime DialectType: type,
-        comptime mnemonic: []const u8,
-        comptime options: opSpec.Options,
-    ) type {
-        return ternarySameTypeImpl(DialectType, mnemonic, options, null);
-    }
-
-    pub fn ternarySameTypeFold(
-        comptime DialectType: type,
-        comptime mnemonic: []const u8,
-        comptime options: opSpec.Options,
-        comptime fold_fn: FoldFn,
-    ) type {
-        return ternarySameTypeImpl(DialectType, mnemonic, options, fold_fn);
-    }
-
-    pub fn selectSameType(
-        comptime DialectType: type,
-        comptime mnemonic: []const u8,
-        comptime options: opSpec.Options,
-    ) type {
-        return selectSameTypeImpl(DialectType, mnemonic, options, null);
-    }
-
-    pub fn selectSameTypeFold(
-        comptime DialectType: type,
-        comptime mnemonic: []const u8,
-        comptime options: opSpec.Options,
-        comptime fold_fn: FoldFn,
-    ) type {
-        return selectSameTypeImpl(DialectType, mnemonic, options, fold_fn);
-    }
-
-    pub fn explicitLeaf(
-        comptime DialectType: type,
-        comptime OpType: type,
-        comptime spec: anytype,
-    ) type {
-        const op_specs = opSpec.dialect(DialectType);
-        const generated_spec = op_specs.leaf(spec);
-        const accessors = operationAttributeAccessors(OpType, generated_spec);
-        return struct {
-            pub const operation_spec = generated_spec;
-            pub const operation_name = generated_spec.name;
-            pub const setI64Attr = accessors.setI64Attr;
-            pub const getI64Attr = accessors.getI64Attr;
-            pub const setBoolAttr = accessors.setBoolAttr;
-            pub const getBoolAttr = accessors.getBoolAttr;
-            pub const setStringAttr = accessors.setStringAttr;
-            pub const getStringAttr = accessors.getStringAttr;
-            pub const setDialectAttrPayload = accessors.setDialectAttrPayload;
-            pub const getDialectAttrPayload = accessors.getDialectAttrPayload;
-            pub const dialectAttrName = accessors.dialectAttrName;
-
-            pub fn createLeaf(
-                ctx: *Context,
-                loc: Location,
-                operands: []const *IrValue,
-                result_types: []const Type,
-            ) !OpType {
-                var builder = OperationBuilder.init(ctx);
-                var state = Operation.State.initStatic(operation_name, loc);
-                state.addOperands(operands);
-                state.addTypes(result_types);
-                const op = try builder.create(state);
-                return .{ .op = op };
-            }
-
-            pub fn getOperand(self: OpType, comptime component_name: []const u8) *IrValue {
-                return operand(operation_spec, self.op, component_name);
-            }
-
-            pub fn getOptionalOperand(self: OpType, comptime component_name: []const u8) ?*IrValue {
-                return optionalOperand(operation_spec, self.op, component_name);
-            }
-
-            pub fn getOperandSegment(self: OpType, comptime component_name: []const u8) ?[]const *IrValue {
-                return operandSegmentValues(operation_spec, self.op, component_name);
-            }
-
-            pub fn getOperandSegmentValue(self: OpType, comptime component_name: []const u8) ?*IrValue {
-                return operandSegmentValue(operation_spec, self.op, component_name);
-            }
-
-            pub fn getNamedResult(self: OpType, comptime component_name: []const u8) *IrValue {
-                return result(operation_spec, self.op, component_name);
-            }
-
-            pub fn getOptionalResult(self: OpType, comptime component_name: []const u8) ?*IrValue {
-                return optionalResult(operation_spec, self.op, component_name);
-            }
-
-            pub fn getResultSegment(self: OpType, comptime component_name: []const u8) ?[]IrValue {
-                return resultSegmentValues(operation_spec, self.op, component_name);
-            }
-
-            pub fn getResultSegmentValue(self: OpType, comptime component_name: []const u8) ?*IrValue {
-                return resultSegmentValue(operation_spec, self.op, component_name);
-            }
-
-            pub fn getResult(self: OpType) *IrValue {
-                if (operation_spec.result_names.len != 1) {
-                    @compileError("operationTemplate.explicitLeaf getResult requires exactly one named result");
-                }
-                return result(operation_spec, self.op, operation_spec.result_names[0]);
-            }
-        };
-    }
-
-    pub fn explicit(
-        comptime DialectType: type,
-        comptime OpType: type,
-        comptime spec: anytype,
-    ) type {
-        const op_specs = opSpec.dialect(DialectType);
-        const generated_spec = op_specs.define(spec);
-        const accessors = operationAttributeAccessors(OpType, generated_spec);
-        return struct {
-            pub const operation_spec = generated_spec;
-            pub const operation_name = generated_spec.name;
-            pub const setI64Attr = accessors.setI64Attr;
-            pub const getI64Attr = accessors.getI64Attr;
-            pub const setBoolAttr = accessors.setBoolAttr;
-            pub const getBoolAttr = accessors.getBoolAttr;
-            pub const setStringAttr = accessors.setStringAttr;
-            pub const getStringAttr = accessors.getStringAttr;
-            pub const setDialectAttrPayload = accessors.setDialectAttrPayload;
-            pub const getDialectAttrPayload = accessors.getDialectAttrPayload;
-            pub const dialectAttrName = accessors.dialectAttrName;
-
-            pub fn createOperation(
-                ctx: *Context,
-                loc: Location,
-                operands: []const *IrValue,
-                result_types: []const Type,
-                region_bodies: []const *Region,
-                successors: []const *Block,
-            ) !OpType {
-                var builder = OperationBuilder.init(ctx);
-                var state = Operation.State.initStatic(operation_name, loc);
-                state.addOperands(operands);
-                state.addTypes(result_types);
-                state.addRegionBodies(region_bodies);
-                state.addSuccessors(successors);
-                const op = try builder.create(state);
-                return .{ .op = op };
-            }
-
-            pub fn getOperand(self: OpType, comptime component_name: []const u8) *IrValue {
-                return operand(operation_spec, self.op, component_name);
-            }
-
-            pub fn getOptionalOperand(self: OpType, comptime component_name: []const u8) ?*IrValue {
-                return optionalOperand(operation_spec, self.op, component_name);
-            }
-
-            pub fn getOperandSegment(self: OpType, comptime component_name: []const u8) ?[]const *IrValue {
-                return operandSegmentValues(operation_spec, self.op, component_name);
-            }
-
-            pub fn getOperandSegmentValue(self: OpType, comptime component_name: []const u8) ?*IrValue {
-                return operandSegmentValue(operation_spec, self.op, component_name);
-            }
-
-            pub fn getNamedResult(self: OpType, comptime component_name: []const u8) *IrValue {
-                return result(operation_spec, self.op, component_name);
-            }
-
-            pub fn getOptionalResult(self: OpType, comptime component_name: []const u8) ?*IrValue {
-                return optionalResult(operation_spec, self.op, component_name);
-            }
-
-            pub fn getResultSegment(self: OpType, comptime component_name: []const u8) ?[]IrValue {
-                return resultSegmentValues(operation_spec, self.op, component_name);
-            }
-
-            pub fn getResultSegmentValue(self: OpType, comptime component_name: []const u8) ?*IrValue {
-                return resultSegmentValue(operation_spec, self.op, component_name);
-            }
-
-            pub fn getRegion(self: OpType, comptime component_name: []const u8) *Region {
-                return region(operation_spec, self.op, component_name);
-            }
-
-            pub fn getOptionalRegion(self: OpType, comptime component_name: []const u8) ?*Region {
-                return optionalRegion(operation_spec, self.op, component_name);
-            }
-
-            pub fn getSuccessor(self: OpType, comptime component_name: []const u8) *Block {
-                return successor(operation_spec, self.op, component_name);
-            }
-
-            pub fn getOptionalSuccessor(self: OpType, comptime component_name: []const u8) ?*Block {
-                return optionalSuccessor(operation_spec, self.op, component_name);
-            }
-        };
-    }
-
-    pub fn explicitTerminator(
-        comptime DialectType: type,
-        comptime OpType: type,
-        comptime spec: anytype,
-    ) type {
-        const op_specs = opSpec.dialect(DialectType);
-        const generated_spec = op_specs.terminator(spec);
-        const accessors = operationAttributeAccessors(OpType, generated_spec);
-        return struct {
-            pub const operation_spec = generated_spec;
-            pub const operation_name = generated_spec.name;
-            pub const setI64Attr = accessors.setI64Attr;
-            pub const getI64Attr = accessors.getI64Attr;
-            pub const setBoolAttr = accessors.setBoolAttr;
-            pub const getBoolAttr = accessors.getBoolAttr;
-            pub const setStringAttr = accessors.setStringAttr;
-            pub const getStringAttr = accessors.getStringAttr;
-            pub const setDialectAttrPayload = accessors.setDialectAttrPayload;
-            pub const getDialectAttrPayload = accessors.getDialectAttrPayload;
-            pub const dialectAttrName = accessors.dialectAttrName;
-
-            pub fn createTerminator(
-                ctx: *Context,
-                loc: Location,
-                operands: []const *IrValue,
-                successors: []const *Block,
-            ) !OpType {
-                var builder = OperationBuilder.init(ctx);
-                var state = Operation.State.initStatic(operation_name, loc);
-                state.addOperands(operands);
-                state.addSuccessors(successors);
-                const op = try builder.create(state);
-                return .{ .op = op };
-            }
-
-            pub fn getOperand(self: OpType, comptime component_name: []const u8) *IrValue {
-                return operand(operation_spec, self.op, component_name);
-            }
-
-            pub fn getOptionalOperand(self: OpType, comptime component_name: []const u8) ?*IrValue {
-                return optionalOperand(operation_spec, self.op, component_name);
-            }
-
-            pub fn getOperandSegment(self: OpType, comptime component_name: []const u8) ?[]const *IrValue {
-                return operandSegmentValues(operation_spec, self.op, component_name);
-            }
-
-            pub fn getOperandSegmentValue(self: OpType, comptime component_name: []const u8) ?*IrValue {
-                return operandSegmentValue(operation_spec, self.op, component_name);
-            }
-
-            pub fn getSuccessor(self: OpType, comptime component_name: []const u8) *Block {
-                return successor(operation_spec, self.op, component_name);
-            }
-
-            pub fn getOptionalSuccessor(self: OpType, comptime component_name: []const u8) ?*Block {
-                return optionalSuccessor(operation_spec, self.op, component_name);
-            }
-        };
-    }
-
-    fn binarySameTypeImpl(
-        comptime DialectType: type,
-        comptime mnemonic: []const u8,
-        comptime options: opSpec.Options,
-        comptime fold_fn: ?FoldFn,
-    ) type {
-        const generated_spec = opSpec.shaped(operationName(DialectType.name, mnemonic), shape.leaf(2, 1), options);
-        if (fold_fn) |fold_impl| {
-            return struct {
-                op: *Operation,
-
-                pub const operation_spec = generated_spec;
-                pub const operation_name = operation_spec.name;
-                pub const fold = fold_impl;
-
-                pub fn create(ctx: *Context, loc: Location, lhs: *IrValue, rhs: *IrValue) !@This() {
-                    var builder = OperationBuilder.init(ctx);
-                    var state = Operation.State.initStatic(operation_name, loc);
-                    state.addOperands(&.{ lhs, rhs });
-                    state.addTypes(&.{lhs.type});
-                    const op = try builder.create(state);
-                    return .{ .op = op };
-                }
-
-                pub fn getResult(self: *const @This()) *IrValue {
-                    return self.op.getResult(0).?;
-                }
-
-                pub fn getLhs(self: @This()) *IrValue {
-                    return self.op.getOperand(0).?;
-                }
-
-                pub fn getRhs(self: @This()) *IrValue {
-                    return self.op.getOperand(1).?;
-                }
-            };
-        }
-
-        return struct {
-            op: *Operation,
-
-            pub const operation_spec = generated_spec;
-            pub const operation_name = operation_spec.name;
-
-            pub fn create(ctx: *Context, loc: Location, lhs: *IrValue, rhs: *IrValue) !@This() {
-                var builder = OperationBuilder.init(ctx);
-                var state = Operation.State.initStatic(operation_name, loc);
-                state.addOperands(&.{ lhs, rhs });
-                state.addTypes(&.{lhs.type});
-                const op = try builder.create(state);
-                return .{ .op = op };
-            }
-
-            pub fn getResult(self: *const @This()) *IrValue {
-                return self.op.getResult(0).?;
-            }
-
-            pub fn getLhs(self: @This()) *IrValue {
-                return self.op.getOperand(0).?;
-            }
-
-            pub fn getRhs(self: @This()) *IrValue {
-                return self.op.getOperand(1).?;
-            }
-        };
-    }
-
-    fn binaryFixedResultImpl(
-        comptime DialectType: type,
-        comptime mnemonic: []const u8,
-        comptime options: opSpec.Options,
-        comptime result_type_fn: FixedResultTypeFn,
-    ) type {
-        const generated_spec = opSpec.shaped(operationName(DialectType.name, mnemonic), shape.leaf(2, 1), options);
-        return struct {
-            op: *Operation,
-
-            pub const operation_spec = generated_spec;
-            pub const operation_name = operation_spec.name;
-
-            pub fn create(ctx: *Context, loc: Location, lhs: *IrValue, rhs: *IrValue) !@This() {
-                var builder = OperationBuilder.init(ctx);
-                var state = Operation.State.initStatic(operation_name, loc);
-                state.addOperands(&.{ lhs, rhs });
-                state.addTypes(&.{try result_type_fn(ctx)});
-                const op = try builder.create(state);
-                return .{ .op = op };
-            }
-
-            pub fn getResult(self: *const @This()) *IrValue {
-                return self.op.getResult(0).?;
-            }
-
-            pub fn getLhs(self: @This()) *IrValue {
-                return self.op.getOperand(0).?;
-            }
-
-            pub fn getRhs(self: @This()) *IrValue {
-                return self.op.getOperand(1).?;
-            }
-        };
-    }
-
-    fn unarySameTypeImpl(
-        comptime DialectType: type,
-        comptime mnemonic: []const u8,
-        comptime options: opSpec.Options,
-        comptime fold_fn: ?FoldFn,
-    ) type {
-        const generated_spec = opSpec.shaped(operationName(DialectType.name, mnemonic), shape.leaf(1, 1), options);
-        if (fold_fn) |fold_impl| {
-            return struct {
-                op: *Operation,
-
-                pub const operation_spec = generated_spec;
-                pub const operation_name = operation_spec.name;
-                pub const fold = fold_impl;
-
-                pub fn create(ctx: *Context, loc: Location, input: *IrValue) !@This() {
-                    var builder = OperationBuilder.init(ctx);
-                    var state = Operation.State.initStatic(operation_name, loc);
-                    state.addOperands(&.{input});
-                    state.addTypes(&.{input.type});
-                    const op = try builder.create(state);
-                    return .{ .op = op };
-                }
-
-                pub fn getResult(self: *const @This()) *IrValue {
-                    return self.op.getResult(0).?;
-                }
-
-                pub fn getInput(self: @This()) *IrValue {
-                    return self.op.getOperand(0).?;
-                }
-            };
-        }
-
-        return struct {
-            op: *Operation,
-
-            pub const operation_spec = generated_spec;
-            pub const operation_name = operation_spec.name;
-
-            pub fn create(ctx: *Context, loc: Location, input: *IrValue) !@This() {
-                var builder = OperationBuilder.init(ctx);
-                var state = Operation.State.initStatic(operation_name, loc);
-                state.addOperands(&.{input});
-                state.addTypes(&.{input.type});
-                const op = try builder.create(state);
-                return .{ .op = op };
-            }
-
-            pub fn getResult(self: *const @This()) *IrValue {
-                return self.op.getResult(0).?;
-            }
-
-            pub fn getInput(self: @This()) *IrValue {
-                return self.op.getOperand(0).?;
-            }
-        };
-    }
-
-    fn unaryFixedResultImpl(
-        comptime DialectType: type,
-        comptime mnemonic: []const u8,
-        comptime options: opSpec.Options,
-        comptime result_type_fn: FixedResultTypeFn,
-    ) type {
-        const generated_spec = opSpec.shaped(operationName(DialectType.name, mnemonic), shape.leaf(1, 1), options);
-        return struct {
-            op: *Operation,
-
-            pub const operation_spec = generated_spec;
-            pub const operation_name = operation_spec.name;
-
-            pub fn create(ctx: *Context, loc: Location, input: *IrValue) !@This() {
-                var builder = OperationBuilder.init(ctx);
-                var state = Operation.State.initStatic(operation_name, loc);
-                state.addOperands(&.{input});
-                state.addTypes(&.{try result_type_fn(ctx)});
-                const op = try builder.create(state);
-                return .{ .op = op };
-            }
-
-            pub fn getResult(self: *const @This()) *IrValue {
-                return self.op.getResult(0).?;
-            }
-
-            pub fn getInput(self: @This()) *IrValue {
-                return self.op.getOperand(0).?;
-            }
-        };
-    }
-
-    fn unarySameTypeStringAttrImpl(
-        comptime DialectType: type,
-        comptime mnemonic: []const u8,
-        comptime attr_name: []const u8,
-        comptime attr_value: []const u8,
-        comptime options: opSpec.Options,
-    ) type {
-        const generated_options = optionsWithAttr(options, attr_name);
-        const generated_spec = opSpec.shaped(operationName(DialectType.name, mnemonic), shape.leaf(1, 1), generated_options);
-        return struct {
-            op: *Operation,
-
-            pub const operation_spec = generated_spec;
-            pub const operation_name = operation_spec.name;
-
-            pub fn create(ctx: *Context, loc: Location, input: *IrValue) !@This() {
-                var builder = OperationBuilder.init(ctx);
-                var state = Operation.State.initStatic(operation_name, loc);
-                state.addOperands(&.{input});
-                state.addTypes(&.{input.type});
-                const op = try builder.create(state);
-                try op.setAttr(attr_name, try ctx.getStringAttr(attr_value));
-                return .{ .op = op };
-            }
-
-            pub fn getResult(self: *const @This()) *IrValue {
-                return self.op.getResult(0).?;
-            }
-
-            pub fn getInput(self: @This()) *IrValue {
-                return self.op.getOperand(0).?;
-            }
-
-            pub fn getStringAttr(self: @This()) ?[]const u8 {
-                const attr = self.op.getAttrAs(Attribute.StringAttr, attr_name) orelse return null;
-                return attr.getValue();
-            }
-        };
-    }
-
-    fn unaryExplicitTypeImpl(
-        comptime DialectType: type,
-        comptime mnemonic: []const u8,
-        comptime options: opSpec.Options,
-        comptime fold_fn: ?FoldFn,
-    ) type {
-        const generated_spec = opSpec.shaped(operationName(DialectType.name, mnemonic), shape.leaf(1, 1), options);
-        if (fold_fn) |fold_impl| {
-            return struct {
-                op: *Operation,
-
-                pub const operation_spec = generated_spec;
-                pub const operation_name = operation_spec.name;
-                pub const fold = fold_impl;
-
-                pub fn create(ctx: *Context, loc: Location, input: *IrValue, result_type: Type) !@This() {
-                    var builder = OperationBuilder.init(ctx);
-                    var state = Operation.State.initStatic(operation_name, loc);
-                    state.addOperands(&.{input});
-                    state.addTypes(&.{result_type});
-                    const op = try builder.create(state);
-                    return .{ .op = op };
-                }
-
-                pub fn getResult(self: *const @This()) *IrValue {
-                    return self.op.getResult(0).?;
-                }
-
-                pub fn getInput(self: @This()) *IrValue {
-                    return self.op.getOperand(0).?;
-                }
-            };
-        }
-
-        return struct {
-            op: *Operation,
-
-            pub const operation_spec = generated_spec;
-            pub const operation_name = operation_spec.name;
-
-            pub fn create(ctx: *Context, loc: Location, input: *IrValue, result_type: Type) !@This() {
-                var builder = OperationBuilder.init(ctx);
-                var state = Operation.State.initStatic(operation_name, loc);
-                state.addOperands(&.{input});
-                state.addTypes(&.{result_type});
-                const op = try builder.create(state);
-                return .{ .op = op };
-            }
-
-            pub fn getResult(self: *const @This()) *IrValue {
-                return self.op.getResult(0).?;
-            }
-
-            pub fn getInput(self: @This()) *IrValue {
-                return self.op.getOperand(0).?;
-            }
-        };
-    }
-
-    fn unaryNoResultImpl(
-        comptime DialectType: type,
-        comptime mnemonic: []const u8,
-        comptime options: opSpec.Options,
-    ) type {
-        const generated_spec = opSpec.shaped(operationName(DialectType.name, mnemonic), shape.leaf(1, 0), options);
-        return struct {
-            op: *Operation,
-
-            pub const operation_spec = generated_spec;
-            pub const operation_name = operation_spec.name;
-
-            pub fn create(ctx: *Context, loc: Location, input: *IrValue) !@This() {
-                var builder = OperationBuilder.init(ctx);
-                var state = Operation.State.initStatic(operation_name, loc);
-                state.addOperands(&.{input});
-                const op = try builder.create(state);
-                return .{ .op = op };
-            }
-
-            pub fn getInput(self: @This()) *IrValue {
-                return self.op.getOperand(0).?;
-            }
-        };
-    }
-
-    fn ternarySameTypeImpl(
-        comptime DialectType: type,
-        comptime mnemonic: []const u8,
-        comptime options: opSpec.Options,
-        comptime fold_fn: ?FoldFn,
-    ) type {
-        const generated_spec = opSpec.shaped(operationName(DialectType.name, mnemonic), shape.leaf(3, 1), options);
-        if (fold_fn) |fold_impl| {
-            return struct {
-                op: *Operation,
-
-                pub const operation_spec = generated_spec;
-                pub const operation_name = operation_spec.name;
-                pub const fold = fold_impl;
-
-                pub fn create(ctx: *Context, loc: Location, a: *IrValue, b: *IrValue, c: *IrValue) !@This() {
-                    var builder = OperationBuilder.init(ctx);
-                    var state = Operation.State.initStatic(operation_name, loc);
-                    state.addOperands(&.{ a, b, c });
-                    state.addTypes(&.{a.type});
-                    const op = try builder.create(state);
-                    return .{ .op = op };
-                }
-
-                pub fn getResult(self: *const @This()) *IrValue {
-                    return self.op.getResult(0).?;
-                }
-
-                pub fn getA(self: @This()) *IrValue {
-                    return self.op.getOperand(0).?;
-                }
-
-                pub fn getB(self: @This()) *IrValue {
-                    return self.op.getOperand(1).?;
-                }
-
-                pub fn getC(self: @This()) *IrValue {
-                    return self.op.getOperand(2).?;
-                }
-            };
-        }
-
-        return struct {
-            op: *Operation,
-
-            pub const operation_spec = generated_spec;
-            pub const operation_name = operation_spec.name;
-
-            pub fn create(ctx: *Context, loc: Location, a: *IrValue, b: *IrValue, c: *IrValue) !@This() {
-                var builder = OperationBuilder.init(ctx);
-                var state = Operation.State.initStatic(operation_name, loc);
-                state.addOperands(&.{ a, b, c });
-                state.addTypes(&.{a.type});
-                const op = try builder.create(state);
-                return .{ .op = op };
-            }
-
-            pub fn getResult(self: *const @This()) *IrValue {
-                return self.op.getResult(0).?;
-            }
-
-            pub fn getA(self: @This()) *IrValue {
-                return self.op.getOperand(0).?;
-            }
-
-            pub fn getB(self: @This()) *IrValue {
-                return self.op.getOperand(1).?;
-            }
-
-            pub fn getC(self: @This()) *IrValue {
-                return self.op.getOperand(2).?;
-            }
-        };
-    }
-
-    fn selectSameTypeImpl(
-        comptime DialectType: type,
-        comptime mnemonic: []const u8,
-        comptime options: opSpec.Options,
-        comptime fold_fn: ?FoldFn,
-    ) type {
-        const generated_spec = opSpec.shaped(operationName(DialectType.name, mnemonic), shape.leaf(3, 1), options);
-        if (fold_fn) |fold_impl| {
-            return struct {
-                op: *Operation,
-
-                pub const operation_spec = generated_spec;
-                pub const operation_name = operation_spec.name;
-                pub const fold = fold_impl;
-
-                pub fn create(ctx: *Context, loc: Location, condition: *IrValue, true_value: *IrValue, false_value: *IrValue) !@This() {
-                    var builder = OperationBuilder.init(ctx);
-                    var state = Operation.State.initStatic(operation_name, loc);
-                    state.addOperands(&.{ condition, true_value, false_value });
-                    state.addTypes(&.{true_value.type});
-                    const op = try builder.create(state);
-                    return .{ .op = op };
-                }
-
-                pub fn getResult(self: *const @This()) *IrValue {
-                    return self.op.getResult(0).?;
-                }
-
-                pub fn getCondition(self: @This()) *IrValue {
-                    return self.op.getOperand(0).?;
-                }
-
-                pub fn getTrueValue(self: @This()) *IrValue {
-                    return self.op.getOperand(1).?;
-                }
-
-                pub fn getFalseValue(self: @This()) *IrValue {
-                    return self.op.getOperand(2).?;
-                }
-            };
-        }
-
-        return struct {
-            op: *Operation,
-
-            pub const operation_spec = generated_spec;
-            pub const operation_name = operation_spec.name;
-
-            pub fn create(ctx: *Context, loc: Location, condition: *IrValue, true_value: *IrValue, false_value: *IrValue) !@This() {
-                var builder = OperationBuilder.init(ctx);
-                var state = Operation.State.initStatic(operation_name, loc);
-                state.addOperands(&.{ condition, true_value, false_value });
-                state.addTypes(&.{true_value.type});
-                const op = try builder.create(state);
-                return .{ .op = op };
-            }
-
-            pub fn getResult(self: *const @This()) *IrValue {
-                return self.op.getResult(0).?;
-            }
-
-            pub fn getCondition(self: @This()) *IrValue {
-                return self.op.getOperand(0).?;
-            }
-
-            pub fn getTrueValue(self: @This()) *IrValue {
-                return self.op.getOperand(1).?;
-            }
-
-            pub fn getFalseValue(self: @This()) *IrValue {
-                return self.op.getOperand(2).?;
-            }
-        };
-    }
-
-    fn optionsWithAttr(comptime options: opSpec.Options, comptime attr_name: []const u8) opSpec.Options {
-        return .{
-            .traits = options.traits,
-            .attrs = attrsWithName(options.attrs, attr_name),
-            .required_attrs = attrsWithName(options.required_attrs, attr_name),
-            .attribute_specs = attributeSpecsWithNames(options.attribute_specs, attrsWithName(options.attrs, attr_name)),
-            .operand_segments = options.operand_segments,
-            .result_segments = options.result_segments,
-            .operand_types = options.operand_types,
-            .result_types = options.result_types,
-            .properties = options.properties,
-            .interfaces = options.interfaces,
-            .dynamic_traits = options.dynamic_traits,
-        };
-    }
-
-    fn attrsWithName(comptime attrs: []const []const u8, comptime attr_name: []const u8) []const []const u8 {
-        if (attr_name.len == 0) @compileError("operation attribute name cannot be empty");
-        for (attrs) |existing| {
-            if (std.mem.eql(u8, existing, attr_name)) @compileError("operation attribute name is duplicated");
-        }
-        const values = comptime blk: {
-            var out: [attrs.len + 1][]const u8 = undefined;
-            for (attrs, 0..) |attr, index| {
-                out[index] = attr;
-            }
-            out[attrs.len] = attr_name;
-            break :blk out;
-        };
-        return &values;
-    }
-};
 
 pub fn operationNames(comptime DialectType: type) type {
     return struct {
@@ -2524,15 +893,6 @@ fn operation_spec_storage(comptime DialectType: type, comptime count: usize) typ
     const decls = comptime std.meta.declarations(DialectType);
     return struct {
         const values = blk: {
-            // operation reflects 17 metadata fields, checks 16 legacy fields,
-            // and checks five implicit interfaces plus name/kind dispatch.
-            // Budget 64 reflection steps per declaration, each with 512
-            // branches for its name, attribute, and interface walks. The
-            // collector owns this allowance because its work scales with
-            // declarations, even when its table is a container-level const.
-            // The factor is an allowance, not a proved bound on arbitrary
-            // metadata: CollectorQuotaFixture below exceeds the default quota
-            // and fits within this allowance.
             const branches_per_declaration = 64 * 512;
             @setEvalBranchQuota(@max(1000, decls.len * branches_per_declaration));
             var out: [count]OperationSpec = undefined;
@@ -2588,10 +948,32 @@ pub fn typeNames(comptime Names: type) []const TypeSpec {
     return &values;
 }
 
-pub fn loadDialectSpec(ctx: *Context, spec: DialectSpec) !void {
-    if (dialectSpecLoaded(ctx, spec)) return;
-    try ensureDialectSpecLoaded(ctx, spec);
-    try ctx.prepareDialectLoadRecordStorage(spec.name, spec.operations.len, spec.types.len);
+const LoadableDialectSpec = struct {
+    spec: DialectSpec,
+    operation_names: []const []const u8,
+};
+
+pub fn loadDialectSpec(ctx: *Context, comptime spec: DialectSpec) !void {
+    const Loadable = struct {
+        const value: LoadableDialectSpec = .{ .spec = spec, .operation_names = specNames(spec) };
+    };
+    return loadDialectSpecRuntime(ctx, &Loadable.value);
+}
+
+fn loadDialectSpecRuntime(ctx: *Context, loadable: *const LoadableDialectSpec) !void {
+    const spec = loadable.spec;
+    if (dialectSpecLoaded(ctx, loadable)) return;
+    if (spec.operations.len != 0 and ctx.isSealed()) return error.RegistrySealed;
+    const kinds = try ctx.prepareDialectLoadRecordStorage(spec.name, spec.operations.len, spec.types.len);
+    const allocator = core.context.configurationInterfaceAllocator(ctx);
+    ensureDialectSpecLoaded(ctx, spec) catch |err| {
+        allocator.free(kinds);
+        return err;
+    };
+    const dialect = ctx.getDialect(spec.name).?;
+    allocator.free(dialect.operation_kinds);
+    dialect.operation_kinds = kinds;
+    dialect.operation_names = loadable.operation_names;
     try registerDialectAttributes(ctx, spec.dialect_attributes);
     try ctx.registerOperationBatch(spec.operations);
 
@@ -2627,6 +1009,7 @@ pub fn loadDialectSpec(ctx: *Context, spec: DialectSpec) !void {
             else => return err,
         };
     }
+    dialect.loaded_spec = &loadable.spec;
 }
 
 fn registerOperationDetails(ctx: *Context, op: OperationSpec) !void {
@@ -2735,14 +1118,11 @@ fn ensureDialectSpecLoaded(ctx: *Context, spec: DialectSpec) !void {
     state.value_ptr.* = .loaded;
 }
 
-fn dialectSpecLoaded(ctx: *Context, spec: DialectSpec) bool {
-    for (spec.dialect_attributes) |name| {
-        if (ctx.lookupAttributeType(name) == null) return false;
-    }
-    if (spec.operations.len != 0) return ctx.lookupOperation(spec.operations[0].name) != null;
-    if (spec.types.len != 0) return ctx.lookupType(spec.types[0].name) != null;
-    if (ctx.dialect_registry.load_state.get(spec.name)) |state| return state == .loaded;
-    return ctx.dialect_registry.loaded.get(spec.name) != null;
+fn dialectSpecLoaded(ctx: *Context, loadable: *const LoadableDialectSpec) bool {
+    const dialect = ctx.getDialect(loadable.spec.name) orelse return false;
+    if (dialect.loaded_spec == &loadable.spec) return true;
+    std.debug.assert(dialect.loaded_spec == null);
+    return false;
 }
 
 fn operationInterfaces(comptime OpType: type, comptime metadata_interfaces: []const interfaces.InterfaceEntry) []const interfaces.InterfaceEntry {
@@ -2844,10 +1224,6 @@ fn nestedOperationSpecFromValue(comptime value: anytype) ?OperationSpec {
     return value.operation_spec;
 }
 
-fn isStringValue(comptime value: anytype) bool {
-    return asString(value).len != 0;
-}
-
 fn typeSpecFromValue(comptime value: anytype) ?TypeSpec {
     if (@TypeOf(value) == TypeSpec) return value;
     const name = asString(value);
@@ -2868,107 +1244,4 @@ fn asString(comptime value: anytype) []const u8 {
         },
         else => "",
     };
-}
-
-/// A dialect of 64 distinct operations beside declarations that are not
-/// operations. Each operation is its own type with its own name and
-/// attribute, so the collector reflects and walks every one afresh.
-const CollectorQuotaFixture = struct {
-    pub const name = "many";
-    const ops = operationTemplate.dialect(@This());
-    pub const width: usize = 3;
-    pub const Plain = struct {};
-    pub fn helper() void {}
-
-    fn Leaf(comptime index: usize) type {
-        return struct {
-            op: *Operation,
-
-            pub const leaf = ops.explicitLeaf(@This(), .{
-                .mnemonic = std.fmt.comptimePrint("op{d:0>2}", .{index}),
-                .operands = .{"input"},
-                .results = .{"output"},
-                .required_attrs = .{attribute.integer(std.fmt.comptimePrint("a{d:0>2}", .{index}))},
-            });
-            pub const operation_name = leaf.operation_name;
-        };
-    }
-
-    pub const Op00 = Leaf(0);
-    pub const Op01 = Leaf(1);
-    pub const Op02 = Leaf(2);
-    pub const Op03 = Leaf(3);
-    pub const Op04 = Leaf(4);
-    pub const Op05 = Leaf(5);
-    pub const Op06 = Leaf(6);
-    pub const Op07 = Leaf(7);
-    pub const Op08 = Leaf(8);
-    pub const Op09 = Leaf(9);
-    pub const Op10 = Leaf(10);
-    pub const Op11 = Leaf(11);
-    pub const Op12 = Leaf(12);
-    pub const Op13 = Leaf(13);
-    pub const Op14 = Leaf(14);
-    pub const Op15 = Leaf(15);
-    pub const Op16 = Leaf(16);
-    pub const Op17 = Leaf(17);
-    pub const Op18 = Leaf(18);
-    pub const Op19 = Leaf(19);
-    pub const Op20 = Leaf(20);
-    pub const Op21 = Leaf(21);
-    pub const Op22 = Leaf(22);
-    pub const Op23 = Leaf(23);
-    pub const Op24 = Leaf(24);
-    pub const Op25 = Leaf(25);
-    pub const Op26 = Leaf(26);
-    pub const Op27 = Leaf(27);
-    pub const Op28 = Leaf(28);
-    pub const Op29 = Leaf(29);
-    pub const Op30 = Leaf(30);
-    pub const Op31 = Leaf(31);
-    pub const Op32 = Leaf(32);
-    pub const Op33 = Leaf(33);
-    pub const Op34 = Leaf(34);
-    pub const Op35 = Leaf(35);
-    pub const Op36 = Leaf(36);
-    pub const Op37 = Leaf(37);
-    pub const Op38 = Leaf(38);
-    pub const Op39 = Leaf(39);
-    pub const Op40 = Leaf(40);
-    pub const Op41 = Leaf(41);
-    pub const Op42 = Leaf(42);
-    pub const Op43 = Leaf(43);
-    pub const Op44 = Leaf(44);
-    pub const Op45 = Leaf(45);
-    pub const Op46 = Leaf(46);
-    pub const Op47 = Leaf(47);
-    pub const Op48 = Leaf(48);
-    pub const Op49 = Leaf(49);
-    pub const Op50 = Leaf(50);
-    pub const Op51 = Leaf(51);
-    pub const Op52 = Leaf(52);
-    pub const Op53 = Leaf(53);
-    pub const Op54 = Leaf(54);
-    pub const Op55 = Leaf(55);
-    pub const Op56 = Leaf(56);
-    pub const Op57 = Leaf(57);
-    pub const Op58 = Leaf(58);
-    pub const Op59 = Leaf(59);
-    pub const Op60 = Leaf(60);
-    pub const Op61 = Leaf(61);
-    pub const Op62 = Leaf(62);
-    pub const Op63 = Leaf(63);
-
-    pub const spec = dialectSpec(@This(), .{});
-};
-
-fn operationTemplateNoopFold(
-    _: *const anyopaque,
-    _: *interfaces.FoldResults,
-) anyerror!void {}
-
-fn operationTemplateNoopVerify(_: *const anyopaque) anyerror!void {}
-
-fn operationTemplateFixedBoolType(ctx: *Context) anyerror!Type {
-    return ctx.getDialectTypeFromName("template_fixed.bool");
 }

@@ -1,13 +1,9 @@
-//! Reachable ordinary functions in callee-first order for GPU stage backends.
-//!
-//! Every stage backend plans its module here before it checks anything of its own, so a module
-//! all of them refuse is refused here by one name. A stage body, and every helper a stage reaches,
-//! holds only the memory `gpu.stage.admitsMemory` admits. A helper only kernels reach keeps the
-//! kernel vocabulary.
-
 const std = @import("std");
-const choir = @import("../../root.zig");
-const gpu = @import("../../dialects/gpu/root.zig");
+const choir = struct {
+    pub const dialects = @import("dialects");
+    pub const ir = @import("core");
+};
+const gpu = @import("dialects").gpu;
 
 const ir = choir.ir;
 const FuncDialect = choir.dialects.FuncDialect;
@@ -25,10 +21,8 @@ pub const Plan = struct {
     functions: std.StringHashMapUnmanaged(*ir.Operation) = .{},
     marks: std.AutoHashMapUnmanaged(*ir.Operation, Mark) = .{},
     helpers: std.ArrayListUnmanaged(*ir.Operation) = .empty,
-    /// Receives the refused memory operation or helper name.
     refused: ?*[]const u8 = null,
 
-    /// Plans the stages first, so a helper both stages and kernels reach meets the stage rules.
     pub fn init(allocator: std.mem.Allocator, module: *ir.Operation, refused: ?*[]const u8) PlanError!Plan {
         var plan = Plan{ .allocator = allocator, .refused = refused };
         errdefer plan.deinit();
@@ -64,9 +58,6 @@ pub const Plan = struct {
         return self.functions.get(name);
     }
 
-    /// A call made directly by a stage entry has depth zero. A completed mark
-    /// holds the helper's tallest remaining call depth, with 255 reserved for
-    /// the active DFS mark. No accepted helper height exceeds 63.
     fn visitHelper(self: *Plan, func: *ir.Operation, depth: usize, stage: bool) PlanError!Mark {
         try self.checkDepth(func, depth, 0);
         if (self.marks.get(func)) |mark| {
@@ -120,10 +111,6 @@ pub const Plan = struct {
         };
     }
 
-    /// SPIR-V's Aliasing rule says "behavior is undefined if operations on two distinct memory
-    /// object declarations dynamically access the same memory locations" when one writes and
-    /// neither is Aliased. A repeated alloca would make two pointer parameters alias that way.
-    /// https://registry.khronos.org/SPIR-V/specs/unified1/SPIRV.html#Aliasing
     fn admittedCallOperands(self: *Plan, call: FuncDialect.CallOp) PlanError!bool {
         var seen: std.AutoHashMapUnmanaged(*ir.Value, void) = .{};
         defer seen.deinit(self.allocator);

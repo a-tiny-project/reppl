@@ -7,20 +7,15 @@ pub const selection_receipt_flag = "--test-selection-receipt";
 pub const supervised_receipts_flag = "--test-supervised-receipts";
 pub const tree_flag = "--test-tree";
 pub const cwd_flag = "--test-cwd";
-/// Where the tree lives: `disk`, the directory `tree_flag` names, or `memory`.
 pub const tree_store_flag = "--test-tree-store";
 pub const input_flag = "--test-input";
 pub const weights_flag = "--test-weights";
 pub const rows_flag = "--test-rows";
 pub const seed_flag = "--seed";
 pub const timeout_flag = "--test-timeout-ms";
-/// One test's own deadline, `<milliseconds>=<test name>`, in place of `timeout_flag`'s.
 pub const deadline_flag = "--test-deadline-ms";
-/// The most tests one run may give their own deadline.
 pub const max_deadlines = 8;
-/// No test's own deadline exceeds this, so a hang ends within it whatever the argv lists.
 pub const deadline_max_ms: u64 = 600_000;
-/// The largest executable, in bytes, a run admits before its first test.
 pub const binary_limit_flag = "--test-binary-limit";
 pub const timeout_text_bytes = 20;
 pub const timeout_max_ms = std.math.maxInt(u64) / std.time.ns_per_ms;
@@ -46,21 +41,28 @@ const value_flags = [_][]const u8{
 pub const Failure = union(enum) {
     missing_executable,
     missing_value: []const u8,
+    invalid_seed,
     unsupported: []const u8,
     too_many_arguments,
 };
 
 pub const Action = union(enum) {
-    run,
+    run: struct { seed: u32 = 0 },
     help,
     failure: Failure,
 };
 
 pub fn parse(iterator: anytype) Action {
     if (iterator.next() == null) return .{ .failure = .missing_executable };
+    var action: Action = .{ .run = .{} };
     for (0..max_arguments) |_| {
-        const argument = iterator.next() orelse return .run;
+        const argument = iterator.next() orelse return action;
         if (isHelp(argument)) return .help;
+        if (joinedValue(argument, seed_flag)) {
+            action.run.seed = std.fmt.parseUnsigned(u32, argument[seed_flag.len + 1 ..], 0) catch
+                return .{ .failure = .invalid_seed };
+            continue;
+        }
         for (value_flags) |flag| {
             if (std.mem.eql(u8, argument, flag)) {
                 if (iterator.next() == null) {
@@ -70,11 +72,10 @@ pub fn parse(iterator: anytype) Action {
             }
             if (joinedValue(argument, flag)) break;
         } else {
-            if (joinedValue(argument, seed_flag)) continue;
             return .{ .failure = .{ .unsupported = argument } };
         }
     }
-    if (iterator.next() == null) return .run;
+    if (iterator.next() == null) return action;
     return .{ .failure = .too_many_arguments };
 }
 
@@ -105,7 +106,6 @@ fn parseSlice(values: []const []const u8) Action {
     return parse(&iterator);
 }
 
-/// One decimal duration, bounded before conversion to awake nanoseconds.
 pub fn timeoutValue(value: []const u8) !u64 {
     if (value.len == 0) return error.InvalidTestTimeout;
     if (value.len > timeout_text_bytes) return error.TestTimeoutOverflow;
@@ -145,7 +145,6 @@ pub const Deadline = struct {
     milliseconds: u64,
 };
 
-/// The tests an argv gives their own deadline. Names borrow from the argv.
 pub const Deadlines = struct {
     entries: [max_deadlines]Deadline = undefined,
     count: usize = 0,
@@ -155,8 +154,6 @@ pub const Deadlines = struct {
     }
 };
 
-/// One `<milliseconds>=<test name>` value. The name is the rest of the value, so it may
-/// hold any byte a test name does.
 pub fn deadlineValue(value: []const u8) !Deadline {
     const separator = std.mem.indexOfScalar(u8, value, '=') orelse return error.InvalidTestDeadline;
     const name = value[separator + 1 ..];
@@ -167,8 +164,6 @@ pub fn deadlineValue(value: []const u8) !Deadline {
     return .{ .name = name, .milliseconds = milliseconds };
 }
 
-/// Every test the argv gives its own deadline. A test listed twice is refused, whatever
-/// its two values, so no entry can shadow another.
 pub fn deadlines(iterator: anytype) !Deadlines {
     _ = iterator.next() orelse return error.MissingExecutable;
     var selected: Deadlines = .{};
@@ -199,7 +194,6 @@ pub fn deadlines(iterator: anytype) !Deadlines {
     return selected;
 }
 
-/// The position of the test named exactly `name`, or null when `test_fns` has none.
 pub fn testIndex(test_fns: anytype, name: []const u8) ?usize {
     for (test_fns, 0..) |test_fn, index| {
         if (std.mem.eql(u8, test_fn.name, name)) return index;
@@ -207,7 +201,6 @@ pub fn testIndex(test_fns: anytype, name: []const u8) ?usize {
     return null;
 }
 
-/// The run's executable limit in bytes, or null when the argv sets none.
 pub fn binaryLimit(iterator: anytype) !?u64 {
     _ = iterator.next() orelse return error.MissingExecutable;
     var selected: ?u64 = null;

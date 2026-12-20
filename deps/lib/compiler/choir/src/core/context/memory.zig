@@ -1,25 +1,15 @@
 const std = @import("std");
-const alloc_phase = @import("alloc_phase");
+const alloc_arena = @import("alloc_arena");
+const schema = @import("schema");
 const alloc_fixed = @import("alloc_fixed");
 
 const Alignment = std.mem.Alignment;
 const Allocator = std.mem.Allocator;
-const FixedBufferAllocator = alloc_fixed.FixedBuffer;
 
-/// The smallest alignment `Capacity.derive` accepts.
-///
-/// Every segment is placed under the limits' `maximum_alignment`, and the
-/// storage opens with the `Memory` header, so an alignment under the
-/// header's own would put the header where its own type cannot be read.
-/// `derive` refuses one with `error.CapacityOverflow`.
-///
-/// THE FLOOR IS PUBLIC BECAUSE A CALLER STATES THE ALIGNMENT. `Memory` is
-/// not one of the names `Context` re-exports, so a caller that lets a person
-/// state this figure has no other way to ask what the smallest legal one is,
-/// and a number copied into the caller drifts the day this one moves.
 pub const minimum_alignment: Alignment = .fromByteUnits(@alignOf(Memory));
 
 pub const Limits = struct {
+    resource_schemas: schema.Limits = .{ .entries = 0, .name_bytes = 0 },
     maximum_alignment: Alignment,
     configuration: Configuration,
     types: Types,
@@ -56,22 +46,11 @@ pub const Limits = struct {
         payload_bytes: usize,
     };
 
-    /// The bytes `limits` reserves for `selected`.
-    ///
-    /// THE GROUPING AND THE NAMES ARE TWO VIEWS OF ONE SET OF FIGURES. The
-    /// fields above are grouped by the table they size, because that is how
-    /// the context is built. `Segment` names the same figures flat, because
-    /// that is how a caller states one of them, how `Usage` reports it, and
-    /// how an exhaustion names the one that filled. This map is the seam
-    /// between the two views, and it lives here so that a segment added to
-    /// the enum cannot compile until this switch answers for it.
     pub fn at(self: Limits, selected: Segment) usize {
         var held = self;
         return held.field(selected).*;
     }
 
-    /// Replaces the bytes `self` reserves for `selected`, which is how a
-    /// caller states one capacity and leaves the rest as they were.
     pub fn set(self: *Limits, selected: Segment, bytes: usize) void {
         self.field(selected).* = bytes;
     }
@@ -96,6 +75,7 @@ pub const Limits = struct {
     }
 
     pub const testing: Limits = .{
+        .resource_schemas = schema.resource.limits,
         .maximum_alignment = .@"64",
         .configuration = .{
             .table_bytes = 512 * 1024,
@@ -124,6 +104,7 @@ pub const Limits = struct {
     };
 
     pub const standard: Limits = .{
+        .resource_schemas = schema.resource.limits,
         .maximum_alignment = .@"64",
         .configuration = .{
             .table_bytes = 64 * 1024,
@@ -152,71 +133,14 @@ pub const Limits = struct {
     };
 };
 
-/// The largest total a context's storage may come to.
-///
-/// A JUDGEMENT WITH AN ARGUMENT, NOT A MEASUREMENT OF ONE ALLOCATOR. An
-/// allocator may add a header to a request, round it to a page, and count the
-/// request itself more than once before it answers. `ArenaAllocator` counts it
-/// twice: its fast path has already advanced the node's end index by the
-/// request by the time it reaches
-/// `mem.alignForward(usize, @sizeOf(Node) + aligned_index + n, 2)`, so the sum
-/// it forms there is the request twice over plus what the arena already holds.
-/// A quarter of the address space leaves the other three quarters for that
-/// second copy, for everything the allocator holds, and for its own header. A
-/// half does not: half aborts on a warm arena where a page below half answers
-/// null, and a page below half is a measurement of one arena at one warmth
-/// rather than a figure, since the slack a page buys is spent once the arena
-/// holds more than a page. Exhausting a quarter would take an allocator
-/// already holding eight exbibytes, which no host grants.
-///
-/// No host grants a total this large either. On a 64-bit `usize` it is more
-/// than a hundred billion times the total `Limits.testing` states, which is
-/// the larger of the two presets this file carries. On a 32-bit `usize` the
-/// quarter comes to one byte under a gibibyte, which is still more than
-/// twenty-six times that same total and is a quarter of everything such a
-/// host can address at all. Refusing at or above the figure denies no caller
-/// anything on either width. Past the edge an allocator's behaviour
-/// is its own business and not something this library can read:
-/// `std.mem.Allocator.rawAlloc` is documented to answer null when it cannot
-/// allocate, and an allocator that aborts instead does so on state this
-/// library cannot see, since the same figure a fresh `ArenaAllocator` refuses
-/// cleanly aborts one that already holds a node.
-///
-/// The figure is pinned from below rather than derived: a test places the
-/// largest limits this admits into a warm arena and holds that `Context.init`
-/// answers `error.OutOfMemory` and never aborts. That test is what fails the
-/// day an allocator's growth changes, which is the only derivation that stays
-/// true.
 pub const maximum_storage_bytes: usize = std.math.maxInt(usize) / 4;
 
-/// Which stated figure `derive` cannot place, what was asked for, and the
-/// largest that segment could have taken.
-///
-/// `largest` IS READ IN `derive`'s PLACEMENT ORDER. It is the most this
-/// segment could have taken GIVEN THE SEGMENTS PLACED BEFORE IT, so it is the
-/// answer to "write this figure instead" and not a property of the segment on
-/// its own. A caller that lowers an earlier segment raises this one.
 pub const Refusal = struct {
     segment: Segment,
     stated: usize,
     largest: usize,
 };
 
-/// The first segment figure `derive` cannot place, or null when every one
-/// fits.
-///
-/// ALLOCATION FREE AND SIDE EFFECT FREE, so a caller asks before it builds
-/// anything and says the sentence in its own words, with the segment, the
-/// figure stated and the figure that would be admitted.
-///
-/// IT ANSWERS ABOUT THE FIGURES AND NOT THE ALIGNMENT. `derive` also refuses
-/// an alignment under `minimum_alignment`, which is public for exactly that
-/// reason and which a caller checks against directly. Given an alignment
-/// `derive` accepts, `derive` answers `error.CapacityOverflow` exactly when
-/// this answers non-null: a partial sum that would wrap has already crossed
-/// half the address space, so `maximum_storage_bytes` subsumes the arithmetic
-/// every `place` performs and no sum inside `derive` can fail once this has
-/// passed.
 pub fn refusal(limits: Limits) ?Refusal {
     const alignment = limits.maximum_alignment.toByteUnits();
     if (alignment < @alignOf(Memory)) return null;
@@ -232,9 +156,6 @@ pub fn refusal(limits: Limits) ?Refusal {
     return null;
 }
 
-/// `cursor` rounded up to `alignment`, or null when that lands at or past
-/// `maximum_storage_bytes`. `cursor` is at most the ceiling on entry, so the
-/// rounding itself cannot wrap.
 fn alignedWithin(cursor: usize, alignment: usize) ?usize {
     std.debug.assert(cursor <= maximum_storage_bytes);
     std.debug.assert(alignment != 0);
@@ -263,18 +184,16 @@ pub const Segment = enum {
     transient,
 };
 
-/// Which segment a request found full, and how many bytes it asked for.
-///
-/// The limit and the bytes in use at that moment are the segment's own
-/// `SegmentUsage`, so a caller that reports an exhaustion reads all four
-/// figures without this type repeating two of them.
 pub const Exhausted = struct {
     segment: Segment,
     requested_bytes: usize,
+    frontier_bytes: usize,
+    needed_bytes: usize,
 };
 
 pub const SegmentUsage = struct {
     frontier_bytes: usize,
+    peak_bytes: usize,
     reserved_bytes: usize,
 
     pub fn remainingBytes(self: SegmentUsage) usize {
@@ -306,18 +225,23 @@ pub const Usage = struct {
 };
 
 const SegmentAllocator = struct {
-    fixed: FixedBufferAllocator,
+    fixed: alloc_fixed.Tracked,
+    growing: ?alloc_arena.Arena = null,
+    shared: ?*alloc_fixed.Tracked = null,
     buffer: []u8,
-    exhausted_segment: *?Segment,
-    exhausted_request: *usize,
+    held: usize = 0,
+    held_peak: usize = 0,
+    refused_growth: ?Growth = null,
+    memory: *Memory,
     segment_name: Segment,
+
+    const Growth = struct { len: usize, end: usize };
 
     fn init(buffer: []u8, memory: *Memory, segment_name: Segment) SegmentAllocator {
         return .{
-            .fixed = FixedBufferAllocator.init(buffer),
+            .fixed = alloc_fixed.Tracked.init(buffer),
             .buffer = buffer,
-            .exhausted_segment = &memory.exhausted_segment,
-            .exhausted_request = &memory.exhausted_request,
+            .memory = memory,
             .segment_name = segment_name,
         };
     }
@@ -341,8 +265,14 @@ const SegmentAllocator = struct {
         return_address: usize,
     ) ?[*]u8 {
         const self: *SegmentAllocator = @ptrCast(@alignCast(context));
-        const result = self.fixed.allocator().rawAlloc(len, alignment, return_address);
-        if (result == null) self.recordExhaustion(len);
+        const growth = self.refused_growth;
+        self.refused_growth = null;
+        const result = if (self.growing) |*arena| arena.allocator().rawAlloc(len, alignment, return_address) else self.tracked().allocator().rawAlloc(len, alignment, return_address);
+        if (result == null) {
+            self.memory.exhausted = self.refusal(len, alignment, growth);
+            return null;
+        }
+        self.hold(0, len);
         return result;
     }
 
@@ -354,7 +284,11 @@ const SegmentAllocator = struct {
         return_address: usize,
     ) bool {
         const self: *SegmentAllocator = @ptrCast(@alignCast(context));
-        return self.fixed.allocator().rawResize(memory, alignment, new_len, return_address);
+        const resized = if (self.growing) |*arena| arena.allocator().rawResize(memory, alignment, new_len, return_address) else self.tracked().allocator().rawResize(memory, alignment, new_len, return_address);
+        if (resized) {
+            self.hold(memory.len, new_len);
+        } else if (self.growing == null) self.refuseGrowth(memory, new_len);
+        return resized;
     }
 
     fn remap(
@@ -365,7 +299,11 @@ const SegmentAllocator = struct {
         return_address: usize,
     ) ?[*]u8 {
         const self: *SegmentAllocator = @ptrCast(@alignCast(context));
-        return self.fixed.allocator().rawRemap(memory, alignment, new_len, return_address);
+        const result = if (self.growing) |*arena| arena.allocator().rawRemap(memory, alignment, new_len, return_address) else self.tracked().allocator().rawRemap(memory, alignment, new_len, return_address);
+        if (result != null) {
+            self.hold(memory.len, new_len);
+        } else if (self.growing == null) self.refuseGrowth(memory, new_len);
+        return result;
     }
 
     fn free(
@@ -375,16 +313,63 @@ const SegmentAllocator = struct {
         return_address: usize,
     ) void {
         const self: *SegmentAllocator = @ptrCast(@alignCast(context));
-        self.fixed.allocator().rawFree(memory, alignment, return_address);
+        if (self.growing) |*arena| arena.allocator().rawFree(memory, alignment, return_address) else self.tracked().allocator().rawFree(memory, alignment, return_address);
+        self.hold(memory.len, 0);
     }
 
-    fn recordExhaustion(self: *SegmentAllocator, requested_bytes: usize) void {
-        self.exhausted_segment.* = self.segment_name;
-        self.exhausted_request.* = requested_bytes;
+    fn tracked(self: *SegmentAllocator) *alloc_fixed.Tracked {
+        return self.shared orelse &self.fixed;
+    }
+
+    fn hold(self: *SegmentAllocator, released: usize, taken: usize) void {
+        self.held = self.held - released + taken;
+        self.held_peak = @max(self.held_peak, self.held);
+    }
+
+    fn frontier(self: *const SegmentAllocator) usize {
+        if (self.growing) |arena| return arena.queryCapacity();
+        const owner = self.shared orelse &self.fixed;
+        return owner.status().used_bytes;
+    }
+
+    fn refuseGrowth(self: *SegmentAllocator, memory: []u8, new_len: usize) void {
+        self.refused_growth = null;
+        if (new_len <= memory.len) return;
+        const start = std.math.sub(usize, @intFromPtr(memory.ptr), @intFromPtr(self.buffer.ptr)) catch return;
+        if (start +| memory.len != self.frontier()) return;
+        self.refused_growth = .{ .len = new_len, .end = start +| new_len };
+    }
+
+    fn refusal(self: *const SegmentAllocator, len: usize, alignment: Alignment, growth: ?Growth) Exhausted {
+        const used = self.frontier();
+        if (growth) |refused| if (refused.len == len) return .{
+            .segment = self.segment_name,
+            .requested_bytes = refused.end -| used,
+            .frontier_bytes = used,
+            .needed_bytes = refused.end,
+        };
+        return .{
+            .segment = self.segment_name,
+            .requested_bytes = len,
+            .frontier_bytes = used,
+            .needed_bytes = self.end(len, alignment) orelse std.math.maxInt(usize),
+        };
+    }
+
+    fn end(self: *const SegmentAllocator, bytes: usize, alignment: Alignment) ?usize {
+        const used = self.frontier();
+        if (self.growing != null) return std.math.add(usize, used, bytes) catch null;
+        const offset = std.mem.alignPointerOffset(
+            self.buffer.ptr + used,
+            alignment.toByteUnits(),
+        ) orelse return null;
+        const aligned = std.math.add(usize, used, offset) catch return null;
+        return std.math.add(usize, aligned, bytes) catch null;
     }
 };
 
 pub const Capacity = struct {
+    resource_schemas: schema.Limits,
     storage_bytes: usize,
     storage_alignment: Alignment,
     memory: Slice,
@@ -402,6 +387,7 @@ pub const Capacity = struct {
     diagnostic_handlers: Slice,
     diagnostic_payloads: Slice,
     transient: Slice,
+    pool: Slice = .{ .offset = 0, .bytes = 0 },
 
     pub const Slice = struct {
         offset: usize,
@@ -410,6 +396,7 @@ pub const Capacity = struct {
 
     pub fn asLimits(self: Capacity) Limits {
         return .{
+            .resource_schemas = self.resource_schemas,
             .maximum_alignment = self.storage_alignment,
             .configuration = .{
                 .table_bytes = self.configuration_tables.bytes,
@@ -459,6 +446,7 @@ pub const Capacity = struct {
         const diagnostic_payloads = try place(limits.diagnostics.payload_bytes, requested_alignment, &cursor);
         const transient = try place(limits.transient_bytes, requested_alignment, &cursor);
         return .{
+            .resource_schemas = limits.resource_schemas,
             .storage_bytes = cursor,
             .storage_alignment = limits.maximum_alignment,
             .memory = memory,
@@ -478,13 +466,23 @@ pub const Capacity = struct {
             .transient = transient,
         };
     }
+
+    pub fn pooled(schemas: schema.Limits, pool_bytes: usize) error{CapacityOverflow}!Capacity {
+        var limits = Limits.standard;
+        limits.resource_schemas = schemas;
+        inline for (comptime std.meta.tags(Segment)) |selected| limits.set(selected, 0);
+        var capacity = try derive(limits);
+        var cursor = capacity.storage_bytes;
+        capacity.pool = try place(pool_bytes, limits.maximum_alignment.toByteUnits(), &cursor);
+        if (cursor > maximum_storage_bytes) return error.CapacityOverflow;
+        capacity.storage_bytes = cursor;
+        return capacity;
+    }
 };
 
 pub const Memory = struct {
-    exhausted_segment: ?Segment,
-    /// The size of the request that found `exhausted_segment` full. It is
-    /// read only beside that segment, through `exhaustion`.
-    exhausted_request: usize,
+    exhausted: ?Exhausted,
+    pool: ?alloc_fixed.Tracked,
     configuration_tables: SegmentAllocator,
     configuration_names: SegmentAllocator,
     configuration_interfaces: SegmentAllocator,
@@ -502,8 +500,7 @@ pub const Memory = struct {
 
     pub fn init(storage: [*]u8, capacity: Capacity) *Memory {
         const self: *Memory = @ptrCast(@alignCast(storage + capacity.memory.offset));
-        self.exhausted_segment = null;
-        self.exhausted_request = 0;
+        self.exhausted = null;
         self.configuration_tables = SegmentAllocator.init(segment(storage, capacity.configuration_tables), self, .configuration_tables);
         self.configuration_names = SegmentAllocator.init(segment(storage, capacity.configuration_names), self, .configuration_names);
         self.configuration_interfaces = SegmentAllocator.init(segment(storage, capacity.configuration_interfaces), self, .configuration_interfaces);
@@ -518,7 +515,28 @@ pub const Memory = struct {
         self.diagnostic_handlers = SegmentAllocator.init(segment(storage, capacity.diagnostic_handlers), self, .diagnostic_handlers);
         self.diagnostic_payloads = SegmentAllocator.init(segment(storage, capacity.diagnostic_payloads), self, .diagnostic_payloads);
         self.transient = SegmentAllocator.init(segment(storage, capacity.transient), self, .transient);
+        self.pool = null;
+        if (capacity.pool.bytes != 0) {
+            const shared = segment(storage, capacity.pool);
+            self.pool = alloc_fixed.Tracked.init(shared);
+            inline for (comptime std.meta.tags(Segment)) |selected| {
+                @field(self, @tagName(selected)).shared = &self.pool.?;
+                @field(self, @tagName(selected)).buffer = shared;
+            }
+        }
         return self;
+    }
+
+    pub fn growFrom(self: *Memory, allocator: Allocator) void {
+        inline for (comptime std.meta.tags(Segment)) |selected| {
+            @field(self, @tagName(selected)).growing = alloc_arena.Arena.init(allocator);
+        }
+    }
+
+    pub fn deinit(self: *Memory) void {
+        inline for (comptime std.meta.tags(Segment)) |selected| {
+            if (@field(self, @tagName(selected)).growing) |arena| arena.deinit();
+        }
     }
 
     pub fn usage(self: *const Memory) Usage {
@@ -541,8 +559,28 @@ pub const Memory = struct {
     }
 
     pub fn exhaustion(self: *const Memory) ?Exhausted {
-        const segment_name = self.exhausted_segment orelse return null;
-        return .{ .segment = segment_name, .requested_bytes = self.exhausted_request };
+        return self.exhausted;
+    }
+
+    pub fn poolUsage(self: *const Memory) ?SegmentUsage {
+        const pool = self.pool orelse return null;
+        const status = pool.status();
+        return .{
+            .frontier_bytes = status.used_bytes,
+            .peak_bytes = status.peak_bytes,
+            .reserved_bytes = self.transient.buffer.len,
+        };
+    }
+
+    pub fn exhaust(self: *Memory, selected: Segment, requested_bytes: usize, alignment: Alignment) void {
+        const allocator = switch (selected) {
+            inline else => |segment_name| &@field(self, @tagName(segment_name)),
+        };
+        self.exhausted = allocator.refusal(requested_bytes, alignment, null);
+    }
+
+    pub fn clearExhaustion(self: *Memory) void {
+        self.exhausted = null;
     }
 
     pub fn hasCapacity(
@@ -554,12 +592,8 @@ pub const Memory = struct {
         const allocator = switch (selected) {
             inline else => |segment_name| &@field(self, @tagName(segment_name)),
         };
-        const offset = std.mem.alignPointerOffset(
-            allocator.buffer.ptr + alloc_fixed.used(&allocator.fixed),
-            alignment.toByteUnits(),
-        ) orelse return false;
-        const aligned = std.math.add(usize, alloc_fixed.used(&allocator.fixed), offset) catch return false;
-        const end = std.math.add(usize, aligned, bytes) catch return false;
+        if (allocator.growing != null) return true;
+        const end = allocator.end(bytes, alignment) orelse return false;
         return end <= allocator.buffer.len;
     }
 };
@@ -647,14 +681,23 @@ fn segment(storage: [*]u8, capacity: Capacity.Slice) []u8 {
 }
 
 fn segmentUsage(allocator: *const SegmentAllocator) SegmentUsage {
+    if (allocator.growing) |arena| {
+        const held = arena.queryCapacity();
+        return .{ .frontier_bytes = held, .peak_bytes = held, .reserved_bytes = held };
+    }
+    if (allocator.shared) |pool| return .{
+        .frontier_bytes = allocator.held,
+        .peak_bytes = allocator.held_peak,
+        .reserved_bytes = allocator.held + (allocator.buffer.len - pool.status().used_bytes),
+    };
+    const fixed = allocator.fixed.status();
     return .{
-        .frontier_bytes = alloc_fixed.used(&allocator.fixed),
+        .frontier_bytes = fixed.used_bytes,
+        .peak_bytes = fixed.peak_bytes,
         .reserved_bytes = allocator.buffer.len,
     };
 }
 
-/// Limits whose every segment states `bytes`, under the testing alignment, so
-/// a test can move one figure and leave the rest flat.
 fn flatLimits(bytes: usize) Limits {
     var limits = Limits.testing;
     for (std.enums.values(Segment)) |selected| limits.set(selected, bytes);

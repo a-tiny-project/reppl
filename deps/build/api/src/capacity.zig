@@ -21,22 +21,30 @@ pub const memory_environment = "TINY_BUILD_RESOURCE_TOTAL_MIB";
 pub const effective_cpu_environment = "TINY_BUILD_EFFECTIVE_CPU_COUNT";
 pub const effective_memory_environment = "TINY_BUILD_EFFECTIVE_TOTAL_MIB";
 pub const effective_tree_environment = "TINY_BUILD_EFFECTIVE_TREE_MIB";
+pub const memory_profile_environment = "TINY_MEMORY_PROFILE";
+pub const constrained_threshold_bytes: u64 = 8 * gibibyte;
+const scale_reference_bytes: u64 = 16 * gibibyte;
+const default_tree_claim_floor_mib: u64 = 1024;
+const default_measured_claim_granule_mib: u64 = 64;
 
-/// The compile-time maxima that size admission state. A host capacity record
-/// chooses the operating values under them, and a governor checks every
-/// record against them before it admits with one.
+pub const MemoryProfile = enum {
+    standard,
+    toaster,
+};
+
+pub fn parseMemoryProfile(text: []const u8) ?MemoryProfile {
+    if (std.mem.eql(u8, text, "standard") or std.mem.eql(u8, text, "default")) return .standard;
+    if (std.mem.eql(u8, text, "toaster")) return .toaster;
+    return null;
+}
+
 pub const Limits = struct {
-    /// Most ordinary slots, and so most memory tokens, a record may declare.
     ordinary_max_slots: u32,
-    /// Most heavy slots a record may declare.
     heavy_max_slots: u32,
-    /// Most CPU tokens a record may declare.
     max_cpu_tokens: u32,
-    /// Most resource descriptors one lease holds or inherits.
     max_resource_fds: u32,
 };
 
-/// The limits `capacity.policy` holds. It holds nothing else.
 pub const limits: Limits = parsed: {
     if (capacity_policy.len >= max_capacity_policy_bytes) {
         @compileError("capacity policy exceeds its byte bound");
@@ -50,46 +58,20 @@ pub const limits: Limits = parsed: {
 };
 pub const max_resource_fds: u32 = limits.max_resource_fds;
 
-/// Counts the descriptors an upgraded lease holds: its ordinary and heavy slot
-/// tokens, one memory token, and one CPU token per unit of CPU weight. A valid
-/// record's CPU weight never exceeds its CPU tokens, so the limit relationship
-/// bounds every lease any valid record admits.
 fn upgradedLeaseDescriptors(cpu_weight: u32) u32 {
     return 2 + cpu_weight + 1;
 }
 
-// Workload declarations. They size claims and reserves for kinds of work and
-// change with the measurements behind them. The host capacity record holds
-// the machine's operating point, so tuning it never needs a rebuild.
-
-/// The evidence a defaulted claim cites: the file that declares the default
-/// claims below.
 pub const default_evidence_ref = "build/api/src/capacity.workloads";
-/// Bytes the admission budget leaves to the host outside every lane. The
-/// record's memory is the budget's tunable side.
 pub const host_reserve_bytes: u64 = workloads.host_reserve_mib * mebibyte;
-/// Bytes an ordinary lane claims when its manifest declares it with defaulted
-/// evidence. Nothing else falls to it.
 pub const default_memory_bytes: u64 = workloads.default_memory_claim_mib * mebibyte;
-/// Bytes claimed wherever evidence is missing, failed, or says the lane is
-/// larger: lane-less commands, lanes the manifest does not hold, heavy lanes,
-/// and lanes that declare the above-default claim.
 pub const fallback_memory_bytes: u64 = workloads.fallback_memory_claim_mib * mebibyte;
 pub const toolchain_memory_bytes: u64 = workloads.toolchain_memory_claim_mib * mebibyte;
 pub const tree_overhead_reserve_bytes: u64 = workloads.tree_overhead_reserve_mib * mebibyte;
 pub const test_step_memory_bytes: u64 = workloads.test_step_memory_claim_mib * mebibyte;
-/// Bytes one otherwise unclaimed compile step reserves in a Maker budget. The
-/// value is a sampled peak with margin, not a proven bound: the tools
-/// aggregate sampled 1312460 KiB for a ReleaseFast tool compile.
 pub const compile_step_memory_bytes: u64 = workloads.compile_step_memory_claim_mib * mebibyte;
-/// CPU jobs one lane claims unless its manifest declares otherwise.
 const build_cpu_claim: u32 = workloads.build_cpu_claim;
-/// Bytes the builders of one Zig package derivation claim: the tiny package,
-/// its Stardust plugin and the Chic platform. Each derivation hands its Maker
-/// `treeBudgetBytes` of this claim as `--maxrss` (nix/packages.nix).
 pub const zig_package_memory_bytes: u64 = workloads.zig_package_memory_claim_mib * mebibyte;
-/// Jobs one Zig package derivation runs at most, and the CPU tokens its lane
-/// claims. The derivation caps NIX_BUILD_CORES at this count.
 const zig_package_cpu_claim: u32 = workloads.zig_package_cpu_claim;
 
 comptime {
@@ -126,20 +108,38 @@ const Workloads = struct {
 const workloads = parseWorkloads(workload_declarations) catch |err|
     @compileError("invalid workload declarations: " ++ @errorName(err));
 
+const TomlSetting = struct {
+    name: []const u8,
+    value: []const u8,
+};
+
+fn parseTomlSetting(raw_line: []const u8) !?TomlSetting {
+    const without_comment = if (std.mem.indexOfScalar(u8, raw_line, '#')) |comment|
+        raw_line[0..comment]
+    else
+        raw_line;
+    const trimmed = std.mem.trim(u8, without_comment, " \t\r");
+    if (trimmed.len == 0) return null;
+    const separator = std.mem.indexOfScalar(u8, trimmed, '=') orelse
+        return error.MissingEquals;
+    const name = std.mem.trim(u8, trimmed[0..separator], " \t");
+    const value = std.mem.trim(u8, trimmed[separator + 1 ..], " \t");
+    if (name.len == 0) return error.MissingEquals;
+    return .{ .name = name, .value = value };
+}
+
 fn parseWorkloads(text: []const u8) !Workloads {
     @setEvalBranchQuota(10_000);
     if (text.len >= max_capacity_policy_bytes) return error.CapacityExceeded;
     var result = std.mem.zeroes(Workloads);
-    var lines = std.mem.tokenizeScalar(u8, text, '\n');
+    var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |line| {
-        const separator = std.mem.indexOfScalar(u8, line, '=') orelse
-            return error.MissingEquals;
-        const name = line[0..separator];
+        const setting = (try parseTomlSetting(line)) orelse continue;
         var found = false;
         inline for (comptime std.meta.fieldNames(Workloads)) |field| {
-            if (std.mem.eql(u8, name, field)) {
+            if (std.mem.eql(u8, setting.name, field)) {
                 if (@field(result, field) != 0) return error.DuplicateSetting;
-                @field(result, field) = try positive(u32, line[separator + 1 ..]);
+                @field(result, field) = try positive(u32, setting.value);
                 found = true;
             }
         }
@@ -164,12 +164,9 @@ pub const Capacity = struct {
     memory_bytes: u64,
     cpu_limited: bool = false,
     memory_limited: bool = false,
-    /// Holds the process-tree memory allowance granted by the executing lane.
-    /// A direct invocation outside any lane leaves it absent.
     tree_bytes: ?u64 = null,
-    /// Holds the operating point sealed in the host capacity record. A
-    /// capacity no record settled leaves it absent.
     operating: ?Admission = null,
+    profile: MemoryProfile = .standard,
 
     pub fn init(cpu_count: usize, memory_bytes: u64) Capacity {
         return .{
@@ -178,6 +175,101 @@ pub const Capacity = struct {
         };
     }
 };
+
+pub const ScaledWorkloads = struct {
+    host_reserve_bytes: u64,
+    default_memory_bytes: u64,
+    fallback_memory_bytes: u64,
+    toolchain_memory_bytes: u64,
+    tree_overhead_reserve_bytes: u64,
+    test_step_memory_bytes: u64,
+    compile_step_memory_bytes: u64,
+    zig_package_memory_bytes: u64,
+    tree_claim_floor_mib: u64,
+    measured_claim_granule_mib: u64,
+};
+
+pub fn isConstrained(cap: Capacity) bool {
+    return cap.profile == .toaster or cap.memory_bytes <= constrained_threshold_bytes;
+}
+
+fn scaleBytes(base_bytes: u64, basis_bytes: u64) u64 {
+    const scaled: u64 = @intCast((@as(u128, base_bytes) * @as(u128, basis_bytes)) / @as(u128, scale_reference_bytes));
+    return @max(mebibyte, scaled);
+}
+
+fn scaleMib(base_mib: u64, basis_bytes: u64) u64 {
+    const scaled: u64 = @intCast((@as(u128, base_mib) * @as(u128, basis_bytes)) / @as(u128, scale_reference_bytes));
+    return @max(1, scaled);
+}
+
+pub fn scaledWorkloads(cap: Capacity) ScaledWorkloads {
+    if (!isConstrained(cap)) {
+        return .{
+            .host_reserve_bytes = host_reserve_bytes,
+            .default_memory_bytes = default_memory_bytes,
+            .fallback_memory_bytes = fallback_memory_bytes,
+            .toolchain_memory_bytes = toolchain_memory_bytes,
+            .tree_overhead_reserve_bytes = tree_overhead_reserve_bytes,
+            .test_step_memory_bytes = test_step_memory_bytes,
+            .compile_step_memory_bytes = compile_step_memory_bytes,
+            .zig_package_memory_bytes = zig_package_memory_bytes,
+            .tree_claim_floor_mib = default_tree_claim_floor_mib,
+            .measured_claim_granule_mib = default_measured_claim_granule_mib,
+        };
+    }
+    const basis = @min(cap.memory_bytes, constrained_threshold_bytes);
+    const granule_mib = scaleMib(default_measured_claim_granule_mib, basis);
+    const raw_floor_mib = scaleMib(default_tree_claim_floor_mib, basis);
+    const floor_granules = std.math.divCeil(u64, raw_floor_mib, granule_mib) catch unreachable;
+    const floor_mib = floor_granules * granule_mib;
+    const host_reserve = @min(scaleBytes(host_reserve_bytes, basis), cap.memory_bytes / 4);
+    const tree_overhead = scaleBytes(tree_overhead_reserve_bytes, basis);
+    const test_step = scaleBytes(test_step_memory_bytes, basis);
+    const compile_step = @min(test_step, scaleBytes(compile_step_memory_bytes, basis));
+    const default_mem = scaleBytes(default_memory_bytes, basis);
+    const fallback_mem = @max(default_mem, scaleBytes(fallback_memory_bytes, basis));
+    const zig_pkg_mem = @max(tree_overhead + mebibyte, scaleBytes(zig_package_memory_bytes, basis));
+    return .{
+        .host_reserve_bytes = host_reserve,
+        .default_memory_bytes = default_mem,
+        .fallback_memory_bytes = fallback_mem,
+        .toolchain_memory_bytes = @max(fallback_mem, scaleBytes(toolchain_memory_bytes, basis)),
+        .tree_overhead_reserve_bytes = tree_overhead,
+        .test_step_memory_bytes = test_step,
+        .compile_step_memory_bytes = compile_step,
+        .zig_package_memory_bytes = zig_pkg_mem,
+        .tree_claim_floor_mib = floor_mib,
+        .measured_claim_granule_mib = granule_mib,
+    };
+}
+
+pub fn scaledPolicy(base: Policy, cap: Capacity) Policy {
+    if (!isConstrained(cap)) return base;
+    const scaled = scaledWorkloads(cap);
+    const claim = if (base.process_memory_claim == default_memory_bytes)
+        scaled.default_memory_bytes
+    else if (base.process_memory_claim == fallback_memory_bytes)
+        scaled.fallback_memory_bytes
+    else
+        scaleBytes(base.process_memory_claim, @min(cap.memory_bytes, constrained_threshold_bytes));
+    return .{
+        .memory_reserve = scaled.host_reserve_bytes,
+        .process_memory_claim = claim,
+        .max_slots = base.max_slots,
+    };
+}
+
+pub fn reservableBytesFor(cap: Capacity) u64 {
+    return cap.memory_bytes -| scaledWorkloads(cap).host_reserve_bytes;
+}
+
+pub fn treeBudgetBytesFor(tree_bytes: u64, cap: Capacity) u64 {
+    std.debug.assert(tree_bytes > 0);
+    const budget = tree_bytes -| scaledWorkloads(cap).tree_overhead_reserve_bytes;
+    std.debug.assert(budget < tree_bytes);
+    return @max(1, budget);
+}
 
 pub const Policy = struct {
     memory_reserve: u64,
@@ -216,20 +308,17 @@ fn parseLimits(text: []const u8) !Limits {
     var heavy_max_slots: ?u32 = null;
     var max_cpu_tokens: ?u32 = null;
     var resource_fds: ?u32 = null;
-    var lines = std.mem.tokenizeScalar(u8, text, '\n');
+    var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |line| {
-        const separator = std.mem.indexOfScalar(u8, line, '=') orelse
-            return error.MissingEquals;
-        const name = line[0..separator];
-        const value = line[separator + 1 ..];
-        if (std.mem.eql(u8, name, "ordinary_max_slots"))
-            try setLimit(&ordinary_max_slots, value)
-        else if (std.mem.eql(u8, name, "heavy_max_slots"))
-            try setLimit(&heavy_max_slots, value)
-        else if (std.mem.eql(u8, name, "max_cpu_tokens"))
-            try setLimit(&max_cpu_tokens, value)
-        else if (std.mem.eql(u8, name, "max_resource_fds"))
-            try setLimit(&resource_fds, value)
+        const setting = (try parseTomlSetting(line)) orelse continue;
+        if (std.mem.eql(u8, setting.name, "ordinary_max_slots"))
+            try setLimit(&ordinary_max_slots, setting.value)
+        else if (std.mem.eql(u8, setting.name, "heavy_max_slots"))
+            try setLimit(&heavy_max_slots, setting.value)
+        else if (std.mem.eql(u8, setting.name, "max_cpu_tokens"))
+            try setLimit(&max_cpu_tokens, setting.value)
+        else if (std.mem.eql(u8, setting.name, "max_resource_fds"))
+            try setLimit(&resource_fds, setting.value)
         else
             return error.UnknownSetting;
     }
@@ -255,12 +344,8 @@ pub const Admission = struct {
     ordinary_cpu_weight: u32,
     heavy_cpu_weight: u32,
     heavy_memory_weight: u32,
-    build_slots: u32,
-    build_heavy_slots: u32,
 };
 
-/// Returns the bytes a lane may hand to concurrent steps, keeping the overhead
-/// reserve for the build runner, Maker, and the governor that share the tree.
 pub fn treeBudgetBytes(tree_bytes: u64) u64 {
     std.debug.assert(tree_bytes > 0);
     const budget = tree_bytes -| tree_overhead_reserve_bytes;
@@ -272,9 +357,6 @@ pub fn reservableBytes(effective_memory_bytes: u64) u64 {
     return effective_memory_bytes -| host_reserve_bytes;
 }
 
-/// Derives the operating point a new host capacity record starts from. It is
-/// the arithmetic admission used before records existed, so a record seeded
-/// from the machine admits what the maxima admitted for every process on it.
 pub fn seed(capacity: Capacity) Admission {
     std.debug.assert(capacity.cpu_count > 0);
     const cpu_tokens: u32 = @intCast(@min(capacity.cpu_count, limits.max_cpu_tokens));
@@ -285,14 +367,9 @@ pub fn seed(capacity: Capacity) Admission {
         .ordinary_cpu_weight = cpu_weight,
         .heavy_cpu_weight = cpu_weight,
         .heavy_memory_weight = 1,
-        .build_slots = @min(limits.ordinary_max_slots, cpu_tokens),
-        .build_heavy_slots = @min(limits.heavy_max_slots, cpu_tokens),
     };
 }
 
-/// Returns the operating point admission uses. A capacity sealed from the host
-/// capacity record admits the record's values, clamped to the CPUs this
-/// process may use. A capacity no record settled admits its seed.
 pub fn admission(capacity: Capacity) Admission {
     std.debug.assert(capacity.cpu_count > 0);
     const operating = capacity.operating orelse return seed(capacity);
@@ -304,8 +381,6 @@ pub fn admission(capacity: Capacity) Admission {
         .ordinary_cpu_weight = @min(operating.ordinary_cpu_weight, cpu_tokens),
         .heavy_cpu_weight = @min(operating.heavy_cpu_weight, cpu_tokens),
         .heavy_memory_weight = operating.heavy_memory_weight,
-        .build_slots = @min(operating.build_slots, cpu_tokens),
-        .build_heavy_slots = @min(operating.build_heavy_slots, cpu_tokens),
     };
 }
 
@@ -321,11 +396,6 @@ pub fn host(
     );
 }
 
-/// Returns the machine's online CPUs before this process's CPU affinity and
-/// cgroups narrow them, so a record seeded from it holds for every process on
-/// the machine. Linux reads the kernel's online list. Elsewhere the platform
-/// count is already the machine's. The count is never below the platform
-/// count, the CPUs this process may run on.
 pub fn onlineCpuCount() usize {
     const platform = std.Thread.getCpuCount() catch 1;
     if (comptime builtin.os.tag != .linux) return platform;
@@ -341,7 +411,10 @@ pub fn detect(
     cgroups: ?[]const u8,
 ) Capacity {
     var result = Capacity.init(host_cpu, host_memory);
-    if (comptime builtin.os.tag != .linux) return result;
+    if (comptime builtin.os.tag != .linux) {
+        result.profile = if (result.memory_bytes <= constrained_threshold_bytes) .toaster else .standard;
+        return result;
+    }
 
     const membership = cgroups orelse {
         applyV2(&result, "/sys/fs/cgroup", "");
@@ -397,6 +470,16 @@ pub fn select(
             return error.MemoryOverrideOverflow;
         result.memory_limited = false;
     }
+    if (environment.get(memory_profile_environment)) |value| {
+        if (parseMemoryProfile(value)) |parsed| {
+            result.profile = if (parsed == .toaster or result.memory_bytes <= constrained_threshold_bytes)
+                .toaster
+            else
+                .standard;
+        }
+    } else {
+        result.profile = if (result.memory_bytes <= constrained_threshold_bytes) .toaster else .standard;
+    }
     return result;
 }
 
@@ -412,6 +495,7 @@ fn selectEffective(
         const memory_mib = try positive(u64, value);
         result.memory_bytes = std.math.mul(u64, memory_mib, mebibyte) catch
             return error.MemoryOverrideOverflow;
+        if (result.memory_bytes <= constrained_threshold_bytes) result.profile = .toaster;
     }
     if (environment.get(effective_tree_environment)) |value| {
         const tree_mib = try positive(u64, value);
@@ -430,6 +514,7 @@ fn positive(comptime T: type, value: []const u8) !T {
 fn finalize(result: *Capacity, host_cpu: usize, host_memory: u64) void {
     result.cpu_limited = result.cpu_count < @max(1, host_cpu);
     result.memory_limited = result.memory_bytes < @max(1, host_memory);
+    result.profile = if (result.memory_bytes <= constrained_threshold_bytes) .toaster else .standard;
 }
 
 fn applyV2(result: *Capacity, base: []const u8, group: []const u8) void {

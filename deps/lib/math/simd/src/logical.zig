@@ -1,5 +1,3 @@
-const std = @import("std");
-
 pub fn bitNot(comptime D: type, value: D.Vector) D.Vector {
     const UVector = unsignedVector(D);
     const bits: UVector = @bitCast(value);

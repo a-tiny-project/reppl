@@ -1,5 +1,4 @@
 const std = @import("std");
-const alloc_arena = @import("alloc_arena");
 
 const attribute = @import("attribute.zig");
 const Attribute = attribute.Attribute;
@@ -22,6 +21,8 @@ pub fn writeOperation(allocator: std.mem.Allocator, writer: *std.Io.Writer, op: 
     try printer.writeOperation(op, 0);
 }
 
+pub const line_columns = 80;
+
 const Printer = struct {
     writer: *std.Io.Writer,
     value_ids: std.AutoHashMap(*const Value, usize),
@@ -39,8 +40,56 @@ const Printer = struct {
     }
 
     fn writeOperation(self: *Printer, op: *Operation, indent: usize) anyerror!void {
-        try self.writeIndent(indent);
+        const attrs = op.getRawDictionaryAttrs();
+        const broken = attrs.len > 0 and try self.flatHeaderColumns(op, indent) > line_columns;
 
+        try self.writeIndent(indent);
+        try self.writeHead(op);
+        if (broken) {
+            try self.writeAttrsBroken(attrs, indent);
+        } else {
+            try self.writeAttrs(attrs);
+        }
+        try self.writeResultTypes(op);
+
+        if (op.regions.items.len == 0) {
+            try self.writer.writeAll("\n");
+            return;
+        }
+
+        for (op.regions.items) |*region| {
+            try self.writer.writeAll(" ");
+            try self.writer.writeAll("{\n");
+            var block = region.blocks.head;
+            while (block) |current| : (block = current.next) {
+                const block_indent = indent + 1;
+                try self.writeBlockHeader(current, block_indent);
+                var ops = current.getOperations();
+                while (ops.next()) |nested| {
+                    try self.writeOperation(nested, block_indent + 1);
+                }
+            }
+            try self.writeIndent(indent);
+            try self.writer.writeAll("}");
+        }
+        try self.writer.writeAll("\n");
+    }
+
+    fn flatHeaderColumns(self: *Printer, op: *Operation, indent: usize) anyerror!u64 {
+        const writer = self.writer;
+        defer self.writer = writer;
+        var buffer: [64]u8 = undefined;
+        var counter = std.Io.Writer.Discarding.init(&buffer);
+        self.writer = &counter.writer;
+        try self.writeIndent(indent);
+        try self.writeHead(op);
+        try self.writeAttrs(op.getRawDictionaryAttrs());
+        try self.writeResultTypes(op);
+        if (op.regions.items.len > 0) try self.writer.writeAll(" {");
+        return counter.fullCount();
+    }
+
+    fn writeHead(self: *Printer, op: *Operation) anyerror!void {
         if (op.results.items.len > 0) {
             for (op.results.items, 0..) |*result, index| {
                 if (index > 0) try self.writer.writeAll(", ");
@@ -70,38 +119,15 @@ const Printer = struct {
             try self.writeAttribute(properties);
             try self.writer.writeAll(")");
         }
+    }
 
-        try self.writeAttrs(op.getRawDictionaryAttrs());
-
-        if (op.results.items.len > 0) {
-            try self.writer.writeAll(" : ");
-            for (op.results.items, 0..) |result, index| {
-                if (index > 0) try self.writer.writeAll(", ");
-                try self.writeType(result.type);
-            }
+    fn writeResultTypes(self: *Printer, op: *Operation) anyerror!void {
+        if (op.results.items.len == 0) return;
+        try self.writer.writeAll(" : ");
+        for (op.results.items, 0..) |result, index| {
+            if (index > 0) try self.writer.writeAll(", ");
+            try self.writeType(result.type);
         }
-
-        if (op.regions.items.len == 0) {
-            try self.writer.writeAll("\n");
-            return;
-        }
-
-        for (op.regions.items) |*region| {
-            try self.writer.writeAll(" ");
-            try self.writer.writeAll("{\n");
-            var block = region.blocks.head;
-            while (block) |current| : (block = current.next) {
-                const block_indent = indent + 1;
-                try self.writeBlockHeader(current, block_indent);
-                var ops = current.getOperations();
-                while (ops.next()) |nested| {
-                    try self.writeOperation(nested, block_indent + 1);
-                }
-            }
-            try self.writeIndent(indent);
-            try self.writer.writeAll("}");
-        }
-        try self.writer.writeAll("\n");
     }
 
     fn writeBlockHeader(self: *Printer, block: *Block, indent: usize) anyerror!void {
@@ -130,6 +156,23 @@ const Printer = struct {
         try self.writer.writeAll("}");
     }
 
+    fn writeAttrsBroken(
+        self: *Printer,
+        attrs: []const NamedAttribute,
+        indent: usize,
+    ) anyerror!void {
+        std.debug.assert(attrs.len > 0);
+        try self.writer.writeAll(" {\n");
+        for (attrs, 0..) |attr, index| {
+            try self.writeIndent(indent + 2);
+            try self.writeNamedAttr(attr);
+            if (index + 1 < attrs.len) try self.writer.writeAll(",");
+            try self.writer.writeAll("\n");
+        }
+        try self.writeIndent(indent + 1);
+        try self.writer.writeAll("}");
+    }
+
     fn writeNamedAttr(self: *Printer, attr: NamedAttribute) anyerror!void {
         try self.writer.print("{s} = ", .{attr.name});
         try self.writeAttribute(attr.value);
@@ -149,21 +192,18 @@ const Printer = struct {
             return;
         }
         if (attr.cast(Attribute.StringAttr)) |string| {
-            try self.writeString(string.value);
+            try attribute.writeQuotedString(self.writer, string.value);
             return;
         }
         if (attr.cast(Attribute.SymbolRefAttr)) |symbol| {
-            try self.writer.print("@{s}", .{symbol.root_reference});
-            for (symbol.nested_references) |nested| {
-                try self.writer.print("::@{s}", .{nested});
-            }
+            try attribute.writeSymbolRef(self.writer, symbol.root_reference, symbol.nested_references);
             return;
         }
         if (attr.cast(Attribute.StringListAttr)) |list| {
             try self.writer.writeAll("[");
             for (list.values, 0..) |value, index| {
                 if (index > 0) try self.writer.writeAll(", ");
-                try self.writeString(value);
+                try attribute.writeQuotedString(self.writer, value);
             }
             try self.writer.writeAll("]");
             return;
@@ -190,27 +230,12 @@ const Printer = struct {
             try self.writer.print("#attr<{s}>", .{attr.abstract.name});
             if (dialect.payload.len > 0) {
                 try self.writer.writeAll("(");
-                try self.writeString(dialect.payload);
+                try attribute.writeQuotedString(self.writer, dialect.payload);
                 try self.writer.writeAll(")");
             }
             return;
         }
         try self.writer.print("{f}", .{attr});
-    }
-
-    fn writeString(self: *Printer, value: []const u8) anyerror!void {
-        try self.writer.writeByte('"');
-        for (value) |byte| {
-            switch (byte) {
-                '"' => try self.writer.writeAll("\\\""),
-                '\\' => try self.writer.writeAll("\\\\"),
-                '\n' => try self.writer.writeAll("\\n"),
-                '\r' => try self.writer.writeAll("\\r"),
-                '\t' => try self.writer.writeAll("\\t"),
-                else => try self.writer.writeByte(byte),
-            }
-        }
-        try self.writer.writeByte('"');
     }
 
     fn writeType(self: *Printer, typ: Type) anyerror!void {

@@ -4,6 +4,7 @@ const balance = @import("balance.zig");
 const command = @import("command.zig");
 const options = @import("options.zig");
 const environment = @import("../src/environment/root.zig");
+const keyed = @import("../src/invocation/root.zig").environment;
 
 pub const receipt_directory_option = options.directory_option;
 pub const receipt_token_option = options.token_option;
@@ -11,20 +12,14 @@ pub const receipt_directory_environment = options.directory_environment;
 pub const receipt_token_environment = options.token_environment;
 pub const shard_count_environment = options.shard_count_environment;
 
-/// Read once by the package and pass the effective policy to every simple run.
-/// The argv, including an explicit zero, is an ordinary run-cache input.
 pub const TestTimeout = struct {
     milliseconds: u64 = 0,
-    /// Whether a run may give a listed test its own deadline. A qualification build never
-    /// may: it certifies one deadline for every test.
     exceptions: bool = false,
 
-    /// The deadline both `required` and `exceptions` hold every unlisted test to.
     pub const qualification_ms: u64 = 120000;
+    pub const supportedOn = options.deadlinesSupportedOn;
 
-    /// One test's own deadline, for a test measured above `qualification_ms`.
     pub const Exception = struct {
-        /// The test's full name, as the runner prints it.
         name: []const u8,
         milliseconds: u64,
     };
@@ -44,15 +39,10 @@ pub const TestTimeout = struct {
     }
 
     pub fn apply(self: TestTimeout, b: *std.Build, run: *std.Build.Step.Run) void {
-        // The build runner's own `--test-timeout` acts only on a run in its test-server
-        // mode. A run that takes this deadline must stay out of that mode, or a second
-        // killer would end a listed test at the build runner's value.
         std.debug.assert(run.stdio != .zig_test);
         run.addArg(b.fmt("{s}={d}", .{ command.timeout_flag, self.milliseconds }));
     }
 
-    /// Gives `exception`'s test its own deadline in `run`, whose binary must hold that
-    /// test. Does nothing unless the build admits exceptions.
     pub fn except(self: TestTimeout, b: *std.Build, run: *std.Build.Step.Run, exception: Exception) void {
         if (!self.exceptions) return;
         std.debug.assert(self.milliseconds == qualification_ms);
@@ -90,66 +80,45 @@ pub fn addFocusedRun(
     return run.addOutputDirectoryArg(output_name);
 }
 
-/// The executable search path a cached test run sees. It is part of the cache key, so it is
-/// pinned rather than inherited: a shell with a different PATH still hits the cache.
 pub const cached_run_path = "/usr/bin:/bin";
 
-/// Runner variables that change which tests run or what they report.
-const cached_runner_environment = [_][]const u8{
-    "TINY_TIMING_RUNNER_FILTER",
-    "TINY_TIMING_RUNNER_ALLOW_EMPTY_FILTER",
-    "TINY_TIMING_RUNNER_REPEAT",
-    "TINY_TIMING_RUNNER_REPORT",
-    "TINY_TIMING_RUNNER_PROGRESS",
-    // `disk` keeps a run's tree in its cached output directory and `memory` asks for a
-    // memory-backed one, whatever the package's build requested.
-    "TINY_TIMING_RUNNER_TREE",
-};
+const cached_runner_environment = keyed.timing_runner;
 
-/// These modes run child processes or write receipts outside the cached tree. Their
-/// environment and output contracts belong to those modes, so the ordinary cached run
-/// leaves them on the original side-effecting path.
-const uncached_runner_environment = [_][]const u8{
-    options.directory_environment,
-    options.token_environment,
-    options.shard_count_environment,
-    options.shard_index_environment,
-    options.external_shard_environment,
-    "TINY_TIMING_RUNNER_SHARD_CHILD",
-    "TINY_TIMING_RUNNER_SHARD_PORT",
-    options.supervised_environment,
-    options.supervisor_child_environment,
-    options.supervisor_order_environment,
-    options.supervisor_deadline_environment,
-    options.supervisor_heartbeat_environment,
-};
+const uncached_runner_environment = keyed.timing_supervision;
+
+comptime {
+    for ([_][]const u8{
+        options.directory_environment,
+        options.token_environment,
+        options.shard_count_environment,
+        options.shard_index_environment,
+        options.external_shard_environment,
+        options.supervised_environment,
+        options.supervisor_child_environment,
+        options.supervisor_order_environment,
+        options.supervisor_deadline_environment,
+        options.supervisor_heartbeat_environment,
+    }) |name| {
+        for (uncached_runner_environment) |listed| {
+            if (std.mem.eql(u8, listed, name)) break;
+        } else @compileError(name ++ " is read at configure time but not keyed");
+    }
+}
 
 pub const CachedRunInput = struct {
-    /// Repository-relative path the tests reach from `cwd`.
     path: []const u8,
-    /// The file whose bytes the run's cache key covers.
     source: std.Build.LazyPath,
 };
 
 pub const CachedRunOptions = struct {
-    /// Repository-relative working directory the tests expect, such as `lib/research/chic`.
     cwd: []const u8,
-    /// Every file a test reads at run time. A read of any other relative path fails.
     inputs: []const CachedRunInput = &.{},
-    /// Variables a test reads, copied from the build's environment at configure time.
     environment: []const []const u8 = &.{},
-    /// Where the run's tree lives. `memory` suits tests that force many small writes, and
-    /// the runner falls back to disk when no memory-backed directory has room.
     tree: TreeStore = .disk,
 };
 
 pub const TreeStore = enum { disk, memory };
 
-/// Makes a timing-runner test run cacheable. Its key covers the test binary, arguments,
-/// declared inputs and every variable the run can see. The tests run in a private tree of
-/// the declared inputs, and the run's standard error is captured to the returned report.
-/// A build that sets the receipt directory keeps the run uncached, because receipts land
-/// outside the cache.
 pub fn addCachedRun(
     b: *std.Build,
     run: *std.Build.Step.Run,
@@ -166,8 +135,8 @@ pub fn addCachedRun(
     environment.set(run, "PATH", cached_run_path);
     environment.set(
         run,
-        "TINY_TIMING_RUNNER_COLOR",
-        b.graph.environ_map.get("TINY_TIMING_RUNNER_COLOR") orelse "0",
+        keyed.timing_color,
+        b.graph.environ_map.get(keyed.timing_color) orelse "0",
     );
     for (cached_runner_environment) |name| copyEnvironment(b, run, name);
     for (run_options.environment) |name| copyEnvironment(b, run, name);
@@ -188,21 +157,11 @@ fn copyEnvironment(b: *std.Build, run: *std.Build.Step.Run, name: []const u8) vo
 
 pub const ShardedRunOptions = struct {
     timeout: TestTimeout = .{},
-    /// The cached-run options every shard shares. Null runs every shard uncached, for a
-    /// build whose environment asks the tests for writes outside the cache.
     cached: ?CachedRunOptions,
-    /// Shard processes. The lane that runs them declares the same count as `max_jobs`.
     shards: u32,
-    /// The recorded test weights every shard assigns from. Its bytes key every shard.
     weights: std.Build.LazyPath,
-    /// Each shard's `max_rss`: the reservation the build runner schedules shards against
-    /// inside `--maxrss`. The pinned runner reports a shard that peaks above it and still
-    /// counts the step a success, so this bounds concurrency, not a shard's memory.
     shard_rss: usize,
-    /// The merge tool's source, `timing/merge.zig` in this package.
     merge_source: std.Build.LazyPath,
-    /// The largest binary, in bytes, a shard runs. A larger binary fails every shard before
-    /// its first test. Null admits any size.
     maximum_binary_bytes: ?u64 = null,
 };
 
@@ -210,18 +169,11 @@ pub const ShardedRun = struct {
     shard_runs: []const *std.Build.Step.Run,
     merge_run: *std.Build.Step.Run,
     merge_compile: *std.Build.Step.Compile,
-    /// Every shard's results in one report, after the merge checks coverage.
     report: std.Build.LazyPath,
-    /// A weights table measured by this run.
     weights: std.Build.LazyPath,
-    /// Each shard's captured report. An uncached run has none.
     shard_reports: []const ?std.Build.LazyPath,
 };
 
-/// Runs one timing-runner binary as `shards` cached external shards, each taking its
-/// longest-processing-time-first share from `weights`, and merges their rows. Each shard's
-/// argv starts from `addCachedRun`, so whatever that helper adds reaches every shard. The
-/// shard index and count are set after it clears the environment, so both key the run.
 pub fn addShardedRun(
     b: *std.Build,
     compile: *std.Build.Step.Compile,
@@ -256,7 +208,10 @@ pub fn addShardedRun(
         run.setName(b.fmt("{s} shard {d}/{d}", .{ compile.name, index + 1, run_options.shards }));
         run_options.timeout.apply(b, run);
         shard_report.* = if (run_options.cached) |cached| addCachedRun(b, run, cached) else null;
-        if (run_options.cached == null) run.has_side_effects = true;
+        if (run_options.cached == null) {
+            run.has_side_effects = true;
+            run.expectExitCode(0);
+        }
         environment.set(run, options.external_shard_environment, "1");
         environment.set(
             run,
@@ -274,5 +229,4 @@ pub fn addShardedRun(
     return .{ .report = report, .weights = table, .shard_reports = shard_reports, .shard_runs = shard_runs, .merge_run = merged, .merge_compile = merge };
 }
 
-/// The merge holds every shard's rows at once: a few MiB for the largest binary.
 const merge_rss: usize = 256 * 1024 * 1024;

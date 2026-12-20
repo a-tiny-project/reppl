@@ -1,0 +1,16 @@
+.{
+    .name = .elf,
+    .version = "26.11.0",
+    .fingerprint = 0xdcc4301fc644ec52,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .build_api = .{ .path = "../../../build/api" },
+        .cursor = .{ .path = "../../base/cursor" },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "build",
+        "src",
+    },
+}

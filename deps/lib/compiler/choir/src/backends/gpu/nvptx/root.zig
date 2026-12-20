@@ -1,6 +1,12 @@
+pub const expansion = @import("expansion.zig");
 pub const dialect = @import("dialect.zig");
 pub const conversion = @import("conversion.zig");
 pub const ptx = @import("ptx.zig");
+pub const cubin = @import("cubin.zig");
+pub const artifact = @import("artifact.zig");
+
+pub const CudaEmitOptions = artifact.CudaEmitOptions;
+pub const emitCudaArtifact = artifact.emitCudaArtifact;
 
 pub const NvptxDialect = dialect.NvptxDialect;
 

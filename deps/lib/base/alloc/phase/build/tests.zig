@@ -143,6 +143,11 @@ fn negative(
             .path = "src/capacity/negative/fragment.zig",
             .expected = "invalid claim declaration: capacity_node_outside_fragment",
         },
+        .{
+            .name = "forward-reference",
+            .path = "src/capacity/negative/reference.zig",
+            .expected = "unknown or forward capacity reference: size",
+        },
     };
     for (cases) |case| {
         const module = b.createModule(.{

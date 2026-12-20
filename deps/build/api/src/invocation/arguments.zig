@@ -33,12 +33,7 @@ pub fn parse(
     return result;
 }
 
-/// Scheduling options set how many steps Maker runs at once and how much
-/// memory they may hold together. They change neither the graph nor any
-/// compile's inputs, and admission chooses them from load, so the record
-/// leaves them out wherever they stand: `-jN` and `--maxrss <bytes>`, both
-/// before any `--`.
-pub fn withoutScheduling(
+pub fn determining(
     allocator: std.mem.Allocator,
     args: []const []const u8,
 ) std.mem.Allocator.Error![]const []const u8 {
@@ -54,10 +49,34 @@ pub fn withoutScheduling(
                 index += 1;
                 continue;
             }
+            if (iteration(arg)) continue;
         }
         result.appendAssumeCapacity(arg);
     }
     return result.items;
+}
+
+pub const selected_step_option = "iteration-step";
+pub const receipt_directory_option = "iteration-receipt-dir";
+pub const receipt_token_option = "iteration-receipt-token";
+pub const request_file_option = "iteration-request-file";
+pub const external_marker_option = "iteration-marker-exe";
+
+const iteration_options = [_][]const u8{
+    selected_step_option,
+    receipt_directory_option,
+    receipt_token_option,
+    request_file_option,
+    external_marker_option,
+};
+
+fn iteration(arg: []const u8) bool {
+    const assignment = std.mem.cutPrefix(u8, arg, "-D") orelse return false;
+    const name = assignment[0 .. std.mem.indexOfScalar(u8, assignment, '=') orelse assignment.len];
+    for (iteration_options) |option_name| {
+        if (std.mem.eql(u8, name, option_name)) return true;
+    }
+    return false;
 }
 
 fn option(result: *Parsed, arg: []const u8) !bool {
@@ -154,8 +173,6 @@ fn value(
     }
 }
 
-/// These arguments remain in the exact invocation. They affect graph selection,
-/// diagnostics or execution; they do not hide additional compiler input paths.
 fn administrative(arg: []const u8) bool {
     if (std.mem.cutPrefix(u8, arg, "--release=")) |mode| {
         return std.meta.stringToEnum(std.Build.ReleaseMode, mode) != null;

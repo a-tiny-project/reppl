@@ -1,18 +1,7 @@
-//! Versioned execution requirements shared by build catalogs and executors.
-
 const std = @import("std");
 pub const capacity = @import("capacity.zig");
 
 pub const version: u16 = 7;
-// The catalog holds one lane per generated edit lane and execution lane: 763
-// and 391 at 19a7f00a40, 1,154 together, where a registry check with root
-// visibility costs one execution lane. Two bounds meet here. The count must
-// fit, and the manifest parser returns the catalog by value, so the catalog's
-// size is held by the four MiB caller stack witness below: 1,408 lanes pass
-// it and 1,472 overflow. 1,344 keeps one 64-lane step under the last passing
-// figure. That leaves 190 lanes, which is short on purpose until the catalog
-// leaves the stack.
-pub const lane_capacity: usize = 1344;
 pub const step_bytes_max: usize = 128;
 pub const directory_bytes_max: usize = 256;
 pub const evidence_ref_bytes_max: usize = 512;
@@ -24,9 +13,6 @@ pub const ResourceClass = enum {
     heavy,
 };
 
-/// Where automatic placement may run a lane. `site` lets a site run it when
-/// this host lacks room. `site_first` sends it to a matching site even when
-/// this host has room, and runs it here only when no site matches.
 pub const Placement = enum {
     local,
     site,
@@ -152,6 +138,18 @@ pub const Platform = struct {
         .os = .host,
         .architecture = .host,
     };
+
+    pub fn matches(scope: Platform, executor: Platform) bool {
+        return (scope.os == .host or scope.os == executor.os) and
+            (scope.architecture == .host or scope.architecture == executor.architecture);
+    }
+
+    pub fn overlaps(left: Platform, right: Platform) bool {
+        const os_overlaps = left.os == .host or right.os == .host or left.os == right.os;
+        const arch_overlaps = left.architecture == .host or right.architecture == .host or
+            left.architecture == right.architecture;
+        return os_overlaps and arch_overlaps;
+    }
 };
 
 pub const EvidenceKind = enum { measured, exploratory, defaulted };
@@ -167,9 +165,6 @@ pub const Requirement = struct {
     evidence_ref: []const u8 = capacity.default_evidence_ref,
     executables: Executables = .{},
     platform: Platform,
-    /// The lane writes the source tree, so it runs where the source lives: a
-    /// site would take the writes into its own copy and leave the caller's
-    /// tree without them. Such a lane is placed locally.
     writes_source: bool = false,
 
     pub fn valid(requirement: Requirement) bool {
@@ -199,7 +194,6 @@ pub fn defaultRequirement(class: ResourceClass) Requirement {
     };
 }
 
-/// Declares a sampled tree claim while preserving ordinary lane policy.
 pub fn measuredRequirement(memory_mib: u32, evidence_ref: []const u8) Requirement {
     var requirement = defaultRequirement(.ordinary);
     requirement.memory_mib = memory_mib;
@@ -209,14 +203,111 @@ pub fn measuredRequirement(memory_mib: u32, evidence_ref: []const u8) Requiremen
     return requirement;
 }
 
-/// Local receipts over 14 days to 2026-10-06: p99 700,356 KiB and sample
-/// maximum 756,928 KiB. Claim 1.5x the larger peak, rounded up to 512 MiB.
-/// The manifest bootstrap and the registered step share this declaration.
-pub const package_catalog_requirement = measuredRequirement(1536, "build/api/src/requirements.zig");
+pub const headroom_numerator: u64 = 5;
+pub const headroom_denominator: u64 = 4;
+pub const measured_claim_granule_mib: u64 = 64;
+pub const tree_claim_floor_mib: u64 = 1024;
 
-/// The ordinary requirement for a lane without manifest evidence: a step the
-/// manifest omits, or a manifest that cannot be read. Nothing says such a lane
-/// fits the default, so it claims the fallback.
+pub fn headroomMib(peak_mib: u64) u64 {
+    const scaled = std.math.divCeil(
+        u128,
+        @as(u128, peak_mib) * headroom_numerator,
+        headroom_denominator,
+    ) catch unreachable;
+    const granules = @max(1, std.math.divCeil(u128, scaled, measured_claim_granule_mib) catch unreachable);
+    return @intCast(granules * measured_claim_granule_mib);
+}
+
+pub fn headroomMibFromKib(peak_kib: u64) u64 {
+    const granule_kib: u128 = measured_claim_granule_mib * 1024;
+    const scaled_kib = std.math.divCeil(
+        u128,
+        @as(u128, peak_kib) * headroom_numerator,
+        headroom_denominator,
+    ) catch unreachable;
+    const granules = @max(1, std.math.divCeil(u128, scaled_kib, granule_kib) catch unreachable);
+    return @intCast(granules * measured_claim_granule_mib);
+}
+
+pub fn measuredClaimMib(peak_kib: u64) u64 {
+    return headroomMibFromKib(peak_kib);
+}
+
+pub fn treeClaimMib(peak_kib: u64) u64 {
+    const base = headroomMibFromKib(peak_kib);
+    const peak_mib = std.math.divCeil(u128, peak_kib, 1024) catch unreachable;
+    const reserve_mib: u128 = capacity.tree_overhead_reserve_bytes / mebibyte;
+    const reserve_granules = std.math.divCeil(
+        u128,
+        peak_mib + reserve_mib,
+        measured_claim_granule_mib,
+    ) catch unreachable;
+    const with_reserve: u64 = @intCast(reserve_granules * measured_claim_granule_mib);
+    return @max(tree_claim_floor_mib, @max(base, with_reserve));
+}
+
+pub fn headroomMibFor(peak_mib: u64, cap: capacity.Capacity) u64 {
+    if (!capacity.isConstrained(cap)) return headroomMib(peak_mib);
+    const granule = capacity.scaledWorkloads(cap).measured_claim_granule_mib;
+    const scaled = std.math.divCeil(
+        u128,
+        @as(u128, peak_mib) * headroom_numerator,
+        headroom_denominator,
+    ) catch unreachable;
+    const granules = @max(1, std.math.divCeil(u128, scaled, granule) catch unreachable);
+    return @intCast(granules * granule);
+}
+
+pub fn headroomMibFromKibFor(peak_kib: u64, cap: capacity.Capacity) u64 {
+    if (!capacity.isConstrained(cap)) return headroomMibFromKib(peak_kib);
+    const granule = capacity.scaledWorkloads(cap).measured_claim_granule_mib;
+    const granule_kib: u128 = @as(u128, granule) * 1024;
+    const scaled_kib = std.math.divCeil(
+        u128,
+        @as(u128, peak_kib) * headroom_numerator,
+        headroom_denominator,
+    ) catch unreachable;
+    const granules = @max(1, std.math.divCeil(u128, scaled_kib, granule_kib) catch unreachable);
+    return @intCast(granules * granule);
+}
+
+pub fn treeClaimMibFor(peak_kib: u64, cap: capacity.Capacity) u64 {
+    if (!capacity.isConstrained(cap)) return treeClaimMib(peak_kib);
+    const scaled = capacity.scaledWorkloads(cap);
+    const base = headroomMibFromKibFor(peak_kib, cap);
+    const peak_mib = std.math.divCeil(u128, peak_kib, 1024) catch unreachable;
+    const reserve_mib: u128 = scaled.tree_overhead_reserve_bytes / mebibyte;
+    const reserve_granules = std.math.divCeil(
+        u128,
+        peak_mib + reserve_mib,
+        scaled.measured_claim_granule_mib,
+    ) catch unreachable;
+    const with_reserve: u64 = @intCast(reserve_granules * scaled.measured_claim_granule_mib);
+    return @max(scaled.tree_claim_floor_mib, @max(base, with_reserve));
+}
+
+pub fn defaultRequirementFor(class: ResourceClass, cap: capacity.Capacity) Requirement {
+    var requirement = defaultRequirement(class);
+    if (!capacity.isConstrained(cap)) return requirement;
+    const scaled = capacity.scaledWorkloads(cap);
+    requirement.memory_mib = @intCast((switch (class) {
+        .ordinary => scaled.default_memory_bytes,
+        .heavy => scaled.fallback_memory_bytes,
+    }) / mebibyte);
+    std.debug.assert(requirement.valid());
+    return requirement;
+}
+
+pub fn fallbackRequirementFor(cap: capacity.Capacity) Requirement {
+    var requirement = fallbackRequirement();
+    if (!capacity.isConstrained(cap)) return requirement;
+    requirement.memory_mib = @intCast(capacity.scaledWorkloads(cap).fallback_memory_bytes / mebibyte);
+    std.debug.assert(requirement.valid());
+    return requirement;
+}
+
+pub const package_catalog_requirement = measuredRequirement(960, "build/api/src/requirements.zig");
+
 pub fn fallbackRequirement() Requirement {
     var requirement = defaultRequirement(.ordinary);
     requirement.memory_mib = @intCast(capacity.fallback_memory_bytes / mebibyte);
@@ -228,7 +319,6 @@ pub const Lane = struct {
     step: []const u8,
     directory: []const u8,
     requirement: Requirement,
-    /// One alternative for a recognized focused invocation; broad remains the default.
     focused_requirement: ?*const Requirement = null,
     promoted_test_filters: bool = false,
 };
@@ -242,19 +332,20 @@ pub const FocusedError = error{
 };
 
 pub const Catalog = struct {
-    values: [lane_capacity]Lane = undefined,
-    count: u16 = 0,
+    values: []Lane = &.{},
+    count: usize = 0,
 
     pub const AddError = error{
         DuplicateLane,
         InvalidDirectory,
         InvalidRequirement,
         InvalidStep,
-        TooManyLanes,
+        OutOfMemory,
     };
 
     pub fn add(
         catalog: *Catalog,
+        allocator: std.mem.Allocator,
         step: []const u8,
         directory: []const u8,
         requirement: Requirement,
@@ -264,8 +355,12 @@ pub const Catalog = struct {
             return error.InvalidDirectory;
         }
         if (!requirement.valid()) return error.InvalidRequirement;
-        if (catalog.get(step, directory) != null) return error.DuplicateLane;
-        if (catalog.count == lane_capacity) return error.TooManyLanes;
+        if (catalog.hasOverlapping(step, directory, requirement.platform)) {
+            return error.DuplicateLane;
+        }
+        if (catalog.count == catalog.values.len) {
+            catalog.values = try allocator.realloc(catalog.values, @max(16, 2 * catalog.values.len));
+        }
         catalog.values[catalog.count] = .{
             .step = step,
             .directory = directory,
@@ -274,8 +369,13 @@ pub const Catalog = struct {
         catalog.count += 1;
     }
 
-    /// The allocator owns the focused record for at least the catalog lifetime.
-    /// Configuration creates at most one payload per lane before admission.
+    pub fn deinit(catalog: Catalog, allocator: std.mem.Allocator) void {
+        for (catalog.items()) |lane| {
+            if (lane.focused_requirement) |focused| allocator.destroy(focused);
+        }
+        allocator.free(catalog.values);
+    }
+
     pub fn addFocused(
         catalog: *Catalog,
         allocator: std.mem.Allocator,
@@ -285,13 +385,13 @@ pub const Catalog = struct {
         promoted_test_filters: bool,
     ) FocusedError!void {
         if (!requirement.valid()) return error.InvalidRequirement;
+        var matched_lane = false;
         for (catalog.values[0..catalog.count]) |*lane| {
             if (!std.mem.eql(u8, lane.step, step) or
                 !std.mem.eql(u8, lane.directory, directory)) continue;
+            matched_lane = true;
+            if (!std.meta.eql(lane.requirement.platform, requirement.platform)) continue;
             if (lane.focused_requirement != null) return error.DuplicateFocusedRequirement;
-            if (!std.meta.eql(lane.requirement.platform, requirement.platform)) {
-                return error.PlatformMismatch;
-            }
             std.debug.assert(lane.focused_requirement == null);
             const focused = try allocator.create(Requirement);
             focused.* = requirement;
@@ -299,7 +399,15 @@ pub const Catalog = struct {
             lane.promoted_test_filters = promoted_test_filters;
             return;
         }
-        return error.MissingLane;
+        return if (matched_lane) error.PlatformMismatch else error.MissingLane;
+    }
+
+    pub fn hasLane(
+        catalog: *const Catalog,
+        step: []const u8,
+        directory: []const u8,
+    ) bool {
+        return catalog.get(step, directory) != null;
     }
 
     pub fn get(
@@ -317,6 +425,40 @@ pub const Catalog = struct {
         return null;
     }
 
+    pub fn getForPlatform(
+        catalog: *const Catalog,
+        step: []const u8,
+        directory: []const u8,
+        platform: Platform,
+    ) ?Lane {
+        for (catalog.items()) |lane| {
+            if (std.mem.eql(u8, lane.step, step) and
+                std.mem.eql(u8, lane.directory, directory) and
+                lane.requirement.platform.matches(platform))
+            {
+                return lane;
+            }
+        }
+        return null;
+    }
+
+    fn hasOverlapping(
+        catalog: *const Catalog,
+        step: []const u8,
+        directory: []const u8,
+        platform: Platform,
+    ) bool {
+        for (catalog.items()) |lane| {
+            if (std.mem.eql(u8, lane.step, step) and
+                std.mem.eql(u8, lane.directory, directory) and
+                lane.requirement.platform.overlaps(platform))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     pub fn items(catalog: *const Catalog) []const Lane {
         return catalog.values[0..catalog.count];
     }
@@ -327,9 +469,10 @@ pub const Catalog = struct {
             if (stepAppearsBefore(catalog.items(), index)) continue;
             try writer.objectField(lane.step);
             try writer.beginArray();
-            for (catalog.items()) |candidate| {
+            for (catalog.items(), 0..) |candidate, candidate_index| {
                 if (!std.mem.eql(u8, candidate.step, lane.step)) continue;
-                try writer.write(WireLane.from(candidate));
+                if (laneAppearsBefore(catalog.items(), candidate_index)) continue;
+                try writeGroupedWireLane(catalog.items(), candidate_index, writer);
             }
             try writer.endArray();
         }
@@ -341,11 +484,9 @@ pub const Catalog = struct {
         source: anytype,
         options: std.json.ParseOptions,
     ) std.json.ParseError(@TypeOf(source.*))!Catalog {
-        const catalog = try allocator.create(Catalog);
-        defer allocator.destroy(catalog);
-        catalog.count = 0;
+        var catalog: Catalog = .{};
         try catalog.parseInto(allocator, source, options);
-        return catalog.*;
+        return catalog;
     }
 
     fn parseInto(
@@ -402,11 +543,7 @@ pub const Manifest = struct {
         source: anytype,
         options: std.json.ParseOptions,
     ) std.json.ParseError(@TypeOf(source.*))!Manifest {
-        // Parsing is configuration-time. One bounded scratch catalog avoids
-        // full-capacity Wire and Catalog temporaries on nested caller stacks.
-        const catalog = try allocator.create(Catalog);
-        defer allocator.destroy(catalog);
-        catalog.count = 0;
+        var catalog: Catalog = .{};
         var schema_version: ?u16 = null;
         var requirements_seen = false;
         var compatible_options = options;
@@ -442,7 +579,76 @@ pub const Manifest = struct {
         }
         return .{
             .schema_version = schema_version.?,
-            .requirements = catalog.*,
+            .requirements = catalog,
+        };
+    }
+};
+
+const WirePlatformRequirement = struct {
+    class: ResourceClass,
+    placement: Placement,
+    repository: Repository,
+    memory_mib: u32,
+    memory_bytes: ?u64 = null,
+    cpu_jobs: u16,
+    evidence_kind: EvidenceKind = .defaulted,
+    evidence_ref: []const u8 = capacity.default_evidence_ref,
+    executables: Executables,
+    platform: Platform,
+    focused_requirement: ?Requirement = null,
+    promoted_test_filters: bool = false,
+    writes_source: bool = false,
+
+    pub fn jsonStringify(entry: WirePlatformRequirement, writer: anytype) !void {
+        try writer.beginObject();
+        inline for (@typeInfo(WirePlatformRequirement).@"struct".field_names) |field_name| {
+            const emit = if (comptime std.mem.eql(u8, field_name, "focused_requirement"))
+                entry.focused_requirement != null
+            else if (comptime std.mem.eql(u8, field_name, "promoted_test_filters"))
+                entry.promoted_test_filters
+            else if (comptime std.mem.eql(u8, field_name, "writes_source"))
+                entry.writes_source
+            else
+                true;
+            if (emit) {
+                try writer.objectField(field_name);
+                try writer.write(@field(entry, field_name));
+            }
+        }
+        try writer.endObject();
+    }
+
+    fn from(lane: Lane) WirePlatformRequirement {
+        return .{
+            .class = lane.requirement.class,
+            .placement = lane.requirement.placement,
+            .repository = lane.requirement.repository,
+            .memory_mib = lane.requirement.memory_mib,
+            .memory_bytes = lane.requirement.memory_bytes,
+            .cpu_jobs = lane.requirement.cpu_jobs,
+            .evidence_kind = lane.requirement.evidence_kind,
+            .evidence_ref = lane.requirement.evidence_ref,
+            .executables = lane.requirement.executables,
+            .platform = lane.requirement.platform,
+            .focused_requirement = if (lane.focused_requirement) |focused| focused.* else null,
+            .promoted_test_filters = lane.promoted_test_filters,
+            .writes_source = lane.requirement.writes_source,
+        };
+    }
+
+    fn requirement(wire: WirePlatformRequirement) Requirement {
+        return .{
+            .class = wire.class,
+            .placement = wire.placement,
+            .repository = wire.repository,
+            .memory_mib = wire.memory_mib,
+            .memory_bytes = wire.memory_bytes,
+            .cpu_jobs = wire.cpu_jobs,
+            .evidence_kind = wire.evidence_kind,
+            .evidence_ref = wire.evidence_ref,
+            .executables = wire.executables,
+            .platform = wire.platform,
+            .writes_source = wire.writes_source,
         };
     }
 };
@@ -462,18 +668,19 @@ const WireLane = struct {
     focused_requirement: ?Requirement = null,
     promoted_test_filters: bool = false,
     writes_source: bool = false,
+    platform_requirements: []const WirePlatformRequirement = &.{},
 
     pub fn jsonStringify(lane: WireLane, writer: anytype) !void {
         try writer.beginObject();
         inline for (@typeInfo(WireLane).@"struct".field_names) |field_name| {
-            // Reader publication precedes focused declarations. Until then,
-            // default lanes emit the previous wire shape for existing users.
             const emit = if (comptime std.mem.eql(u8, field_name, "focused_requirement"))
                 lane.focused_requirement != null
             else if (comptime std.mem.eql(u8, field_name, "promoted_test_filters"))
                 lane.promoted_test_filters
             else if (comptime std.mem.eql(u8, field_name, "writes_source"))
                 lane.writes_source
+            else if (comptime std.mem.eql(u8, field_name, "platform_requirements"))
+                lane.platform_requirements.len != 0
             else
                 true;
             if (emit) {
@@ -520,6 +727,99 @@ const WireLane = struct {
     }
 };
 
+fn writeGroupedWireLane(lanes: []const Lane, first_index: usize, writer: anytype) !void {
+    const primary = lanes[first_index];
+    var matching_count: usize = 0;
+    for (lanes[first_index..]) |candidate| {
+        if (std.mem.eql(u8, candidate.step, primary.step) and
+            std.mem.eql(u8, candidate.directory, primary.directory))
+        {
+            matching_count += 1;
+        }
+    }
+    if (matching_count == 1) {
+        try writer.write(WireLane.from(primary));
+        return;
+    }
+    var wire = WireLane.from(primary);
+    wire.platform = .host;
+    if (wire.focused_requirement) |*focused| focused.platform = .host;
+    try writer.beginObject();
+    inline for (@typeInfo(WireLane).@"struct".field_names) |field_name| {
+        if (comptime std.mem.eql(u8, field_name, "platform_requirements")) {
+            try writer.objectField("platform_requirements");
+            try writer.beginArray();
+            for (lanes[first_index..]) |candidate| {
+                if (!std.mem.eql(u8, candidate.step, primary.step) or
+                    !std.mem.eql(u8, candidate.directory, primary.directory)) continue;
+                try writer.write(WirePlatformRequirement.from(candidate));
+            }
+            try writer.endArray();
+        } else {
+            const emit = if (comptime std.mem.eql(u8, field_name, "focused_requirement"))
+                wire.focused_requirement != null
+            else if (comptime std.mem.eql(u8, field_name, "promoted_test_filters"))
+                wire.promoted_test_filters
+            else if (comptime std.mem.eql(u8, field_name, "writes_source"))
+                wire.writes_source
+            else
+                true;
+            if (emit) {
+                try writer.objectField(field_name);
+                try writer.write(@field(wire, field_name));
+            }
+        }
+    }
+    try writer.endObject();
+}
+
+fn laneAppearsBefore(lanes: []const Lane, index: usize) bool {
+    std.debug.assert(index < lanes.len);
+    for (lanes[0..index]) |lane| {
+        if (std.mem.eql(u8, lane.step, lanes[index].step) and
+            std.mem.eql(u8, lane.directory, lanes[index].directory))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn addParsedLane(
+    catalog: *Catalog,
+    allocator: std.mem.Allocator,
+    step: []const u8,
+    directory: []const u8,
+    requirement: Requirement,
+    focused_requirement: ?Requirement,
+    promoted_test_filters: bool,
+) error{ DuplicateField, OutOfMemory, UnexpectedToken }!void {
+    catalog.add(allocator, step, directory, requirement) catch |err| {
+        return switch (err) {
+            error.DuplicateLane => error.DuplicateField,
+            error.OutOfMemory => error.OutOfMemory,
+            error.InvalidDirectory,
+            error.InvalidRequirement,
+            error.InvalidStep,
+            => error.UnexpectedToken,
+        };
+    };
+    if (focused_requirement) |focused| {
+        catalog.addFocused(
+            allocator,
+            step,
+            directory,
+            focused,
+            promoted_test_filters,
+        ) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.UnexpectedToken,
+        };
+    } else {
+        catalog.values[catalog.count - 1].promoted_test_filters = promoted_test_filters;
+    }
+}
+
 fn parseGroup(
     catalog: *Catalog,
     step: []const u8,
@@ -534,29 +834,28 @@ fn parseGroup(
         compatible_options.ignore_unknown_fields = true;
         compatible_options.duplicate_field_behavior = .@"error";
         const wire = try std.json.innerParse(WireLane, allocator, source, compatible_options);
-        catalog.add(step, wire.directory, wire.requirement()) catch |err| {
-            return switch (err) {
-                error.DuplicateLane => error.DuplicateField,
-                error.TooManyLanes => error.Overflow,
-                error.InvalidDirectory,
-                error.InvalidRequirement,
-                error.InvalidStep,
-                => error.UnexpectedToken,
-            };
-        };
-        if (wire.focused_requirement) |focused| {
-            catalog.addFocused(
+        if (wire.platform_requirements.len > 0) {
+            for (wire.platform_requirements) |entry| {
+                try addParsedLane(
+                    catalog,
+                    allocator,
+                    step,
+                    wire.directory,
+                    entry.requirement(),
+                    entry.focused_requirement,
+                    entry.promoted_test_filters,
+                );
+            }
+        } else {
+            try addParsedLane(
+                catalog,
                 allocator,
                 step,
                 wire.directory,
-                focused,
+                wire.requirement(),
+                wire.focused_requirement,
                 wire.promoted_test_filters,
-            ) catch |err| switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                else => return error.UnexpectedToken,
-            };
-        } else {
-            catalog.values[catalog.count - 1].promoted_test_filters = wire.promoted_test_filters;
+            );
         }
         group_count += 1;
     }
@@ -601,14 +900,14 @@ fn parseManifestOnBoundedStack(failure: *?anyerror) void {
 
 fn parseBoundedManifest() !void {
     const bytes = "{\"schema_version\":7,\"requirements\":{\"test\":[{" ++
-        "\"directory\":\"lib/research/chic\",\"class\":\"ordinary\"," ++
+        "\"directory\":\"lib/syndicate/host\",\"class\":\"ordinary\"," ++
         "\"placement\":\"site_first\",\"repository\":\"snapshot\"," ++
         "\"memory_mib\":3584,\"cpu_jobs\":4,\"executables\":[]," ++
         "\"platform\":{\"os\":\"host\",\"architecture\":\"host\"}," ++
         "\"focused_requirement\":null,\"promoted_test_filters\":true}]}}";
     const parsed = try std.json.parseFromSlice(Manifest, std.testing.allocator, bytes, .{});
     defer parsed.deinit();
-    const lane = parsed.value.requirements.get("test", "lib/research/chic").?;
+    const lane = parsed.value.requirements.get("test", "lib/syndicate/host").?;
     try std.testing.expectEqual(@as(u32, 3584), lane.requirement.memory_mib);
     try std.testing.expect(lane.promoted_test_filters);
 }

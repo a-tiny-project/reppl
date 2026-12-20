@@ -2,9 +2,8 @@ const std = @import("std");
 const manifest = @import("root.zig");
 const invocation = @import("../invocation/root.zig");
 
-/// The actual selected Zig library already belongs to toolchain/lib.
-/// Retain its selection in the invocation without duplicating its 20k rows.
 pub fn capture(inputs: *manifest.paths.Inputs, record: invocation.Record) !void {
+    if (observing(record)) return error.UnqualifiedCompilerObserver;
     if (record.maker.sysroot) |path| try directory(inputs, path, "invocation/sysroot");
     if (record.maker.libc_file) |path| try libc(inputs, path, "invocation/libc");
     for (record.maker.search_prefixes, 0..) |path, index| {
@@ -36,15 +35,19 @@ pub fn capture(inputs: *manifest.paths.Inputs, record: invocation.Record) !void 
                 const name = inputs.build.fmt("environment/{s}/{d}", .{ entry.name, index });
                 try directory(inputs, path, name);
             }
-        } else if (std.mem.startsWith(u8, entry.name, "TINY_STARDUST_") and value.len != 0) {
-            return error.UnqualifiedCompilerObserver;
         }
     }
     if (native_paths) try nixPaths(inputs);
 }
 
-/// Native discovery must be qualified by its owner before it can authorize a
-/// sealed product. An explicit libc description contributes its entire paths.
+pub fn observing(record: invocation.Record) bool {
+    for (record.environment) |entry| {
+        const value = entry.value orelse continue;
+        if (std.mem.startsWith(u8, entry.name, "TINY_STARDUST_") and value.len != 0) return true;
+    }
+    return false;
+}
+
 fn libc(inputs: *manifest.paths.Inputs, path: []const u8, name: []const u8) !void {
     const b = inputs.build;
     const absolute = try std.fs.path.resolve(b.graph.arena, &.{path});
@@ -58,7 +61,6 @@ fn libc(inputs: *manifest.paths.Inputs, path: []const u8, name: []const u8) !voi
     );
     try inputs.file(lazy, b.pathJoin(&.{ name, "description" }));
     var lines = std.mem.splitScalar(u8, bytes, '\n');
-    // The compiler still reads `gcc_dir` as an alias of `cc_dir`.
     const fields = [_][]const u8{
         "include_dir",      "sys_include_dir", "crt_dir",        "msvc_lib_dir",
         "kernel32_lib_dir", "cc_dir",          "darwin_sdk_dir", "gcc_dir",

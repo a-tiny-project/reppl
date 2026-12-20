@@ -1,11 +1,10 @@
-//! Serializable fragments and complete physical target variants.
-//! A variant selects a whole program so placement, calls, artifacts, and ABI facts cannot drift.
-
 pub const symbol = @import("symbol.zig");
 pub const fragment = @import("fragment.zig");
 pub const callsite = @import("callsite.zig");
 pub const variant = @import("variant.zig");
 pub const composition = @import("composition.zig");
+pub const linkage = @import("linkage/root.zig");
+pub const Linkage = linkage.Linkage;
 pub const serialization = @import("serialization/root.zig");
 pub const verification = @import("verification/root.zig");
 

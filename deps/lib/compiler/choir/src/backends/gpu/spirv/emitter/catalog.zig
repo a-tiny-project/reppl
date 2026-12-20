@@ -1,15 +1,19 @@
 const std = @import("std");
-const choir = @import("../../../../root.zig");
+const choir = struct {
+    pub const dialects = @import("dialects");
+    pub const ir = @import("core");
+};
 
 const ir = choir.ir;
 const dialects = choir.dialects;
 const spirv_target = @import("../root.zig");
-const gpu_target = @import("../../../../dialects/gpu/root.zig");
+const gpu_target = @import("dialects").gpu;
 const dialect_writer = @import("dialect.zig");
 const gpu = @import("gpu.zig");
 const memory = @import("memory.zig");
 const scalar = @import("scalar.zig");
 const stage = @import("stage.zig");
+const vector = @import("vector.zig");
 const SpirvOp = @import("ops.zig").SpirvOp;
 
 const GpuDialect = gpu_target.GpuDialect;
@@ -164,6 +168,8 @@ pub const entries = .{
     operation(ArithDialect.NegOp, direct(scalar.emitNegArith)),
     operation(ArithDialect.ExpOp, glslUnary(scalar.GLSLstd450.Exp)),
     operation(ArithDialect.LogOp, glslUnary(scalar.GLSLstd450.Log)),
+    operation(ArithDialect.Exp2Op, glslUnary(scalar.GLSLstd450.Exp2)),
+    operation(ArithDialect.Log2Op, glslUnary(scalar.GLSLstd450.Log2)),
     operation(ArithDialect.TanhOp, glslUnary(scalar.GLSLstd450.Tanh)),
     operation(ArithDialect.SqrtOp, direct(scalar.emitSqrtArith)),
     operation(ArithDialect.AbsOp, direct(scalar.emitAbsArith)),
@@ -180,6 +186,7 @@ pub const entries = .{
     operation(ArithDialect.OrOp, arithBitwise(.bor)),
     operation(ArithDialect.XorOp, arithBitwise(.bxor)),
     operation(ArithDialect.NotOp, direct(scalar.emitNotArith)),
+    operation(ArithDialect.PopCountOp, direct(scalar.emitPopCount)),
     operation(ArithDialect.ShlOp, arithShift(.shl)),
     operation(ArithDialect.ShrOp, arithShift(.shr)),
     operation(ArithDialect.UshrOp, arithShift(.ushr)),
@@ -188,6 +195,9 @@ pub const entries = .{
     operation(ArithDialect.BitcastOp, direct(scalar.emitBitcast)),
     operation(ArithDialect.CmpOp, direct(scalar.emitCmp)),
     operation(ArithDialect.SelectOp, direct(scalar.emitSelect)),
+    operation(ArithDialect.SplatOp, direct(vector.emitSplat)),
+    operation(ArithDialect.ExtractOp, direct(vector.emitExtract)),
+    operation(ArithDialect.InsertOp, direct(vector.emitInsert)),
     operation(MemrefDialect.LoadOp, direct(memory.emitLoad)),
     operation(MemrefDialect.StoreOp, direct(memory.emitStore)),
     operation(MemrefDialect.AtomicRmwOp, direct(memory.emitAtomicRmw)),

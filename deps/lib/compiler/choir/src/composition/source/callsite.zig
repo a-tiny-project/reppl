@@ -8,8 +8,8 @@ pub const SemanticCallSiteSpec = struct {
     name: []const u8,
     caller: source.PartitionId,
     callee: source.PartitionId,
-    inputs: []const source.BoundaryId,
-    outputs: []const source.BoundaryId,
+    inputs: []const source.Port,
+    outputs: []const source.Port,
     provenance: source.ProvenanceSpec,
 };
 
@@ -18,17 +18,17 @@ pub const SemanticCallSite = struct {
     name: []const u8,
     caller: source.PartitionId,
     callee: source.PartitionId,
-    inputs: []const source.BoundaryId,
-    outputs: []const source.BoundaryId,
+    inputs: []const source.Port,
+    outputs: []const source.Port,
     provenance: source.Provenance,
 
     pub fn init(allocator: Allocator, spec: SemanticCallSiteSpec) Allocator.Error!SemanticCallSite {
         const name = try allocator.dupe(u8, spec.name);
         errdefer allocator.free(name);
-        const inputs = try source.slice.dupeOrEmpty(source.BoundaryId, allocator, spec.inputs);
-        errdefer source.slice.freeOrEmpty(source.BoundaryId, allocator, inputs);
-        const outputs = try source.slice.dupeOrEmpty(source.BoundaryId, allocator, spec.outputs);
-        errdefer source.slice.freeOrEmpty(source.BoundaryId, allocator, outputs);
+        const inputs = try source.slice.dupeOrEmpty(source.Port, allocator, spec.inputs);
+        errdefer source.slice.freeOrEmpty(source.Port, allocator, inputs);
+        const outputs = try source.slice.dupeOrEmpty(source.Port, allocator, spec.outputs);
+        errdefer source.slice.freeOrEmpty(source.Port, allocator, outputs);
         return .{
             .id = spec.id,
             .name = name,
@@ -59,8 +59,8 @@ pub const SemanticCallSite = struct {
 
     pub fn deinit(self: *SemanticCallSite, allocator: Allocator) void {
         self.provenance.deinit(allocator);
-        source.slice.freeOrEmpty(source.BoundaryId, allocator, self.outputs);
-        source.slice.freeOrEmpty(source.BoundaryId, allocator, self.inputs);
+        source.slice.freeOrEmpty(source.Port, allocator, self.outputs);
+        source.slice.freeOrEmpty(source.Port, allocator, self.inputs);
         allocator.free(self.name);
         self.* = undefined;
     }

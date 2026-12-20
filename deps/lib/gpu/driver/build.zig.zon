@@ -1,0 +1,16 @@
+.{
+    .name = .gpu_driver,
+    .version = "26.12.0",
+    .fingerprint = 0xb19b6f7aafd6055f,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .build_api = .{ .path = "../../../build/api" },
+        .gpu_abi = .{ .path = "../abi" },
+        .sys = .{ .path = "../../base/sys" },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}

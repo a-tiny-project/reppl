@@ -1,6 +1,5 @@
 const std = @import("std");
 const ir = @import("../root.zig");
-const alloc_arena = @import("alloc_arena");
 const RewritePattern = ir.rewrite.RewritePattern;
 const PatternResult = ir.rewrite.PatternResult;
 const TypeConverter = ir.rewrite.TypeConverter;

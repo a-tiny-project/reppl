@@ -1,7 +1,7 @@
 const std = @import("std");
-const ir = @import("../core/root.zig");
+const ir = @import("core");
 const rewrite = ir.rewrite;
-const passes = @import("../passes/root.zig");
+const passes = @import("passes");
 
 pub const ConversionRewriteFn = *const fn (*ir.Operation, *rewrite.PatternRewriter) rewrite.PatternResult;
 

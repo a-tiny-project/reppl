@@ -1,7 +1,8 @@
-//! Parses textual gpu dialect kernels for the emitter tests.
-
 const std = @import("std");
-const choir = @import("../../../root.zig");
+const choir = struct {
+    pub const ir = @import("core");
+    pub const passes = @import("passes");
+};
 const backends_gpu = @import("../root.zig");
 
 const lowering = backends_gpu.lowering;
@@ -10,8 +11,6 @@ const registration = backends_gpu.registration;
 const ir = choir.ir;
 const testing = std.testing;
 
-/// Parses `source` into a verified module and checks that it prints back
-/// byte for byte, so each fixture also witnesses the gpu dialect round trip.
 pub fn parse(ctx: *ir.Context, source: []const u8) !*ir.Operation {
     std.debug.assert(source.len > 0);
     const module = try ir.parse.operation(ctx, source);
@@ -23,8 +22,6 @@ pub fn parse(ctx: *ir.Context, source: []const u8) !*ir.Operation {
     return module;
 }
 
-/// Parses `source` and runs the target lowering pipeline when one is named.
-/// `ctx` must already hold the compilation dialects.
 pub fn lower(
     ctx: *ir.Context,
     source: []const u8,
@@ -37,14 +34,22 @@ pub fn lower(
         defer pm.deinit();
         pm.enableVerifier();
         try lowering.addTargetLoweringPipeline(&pm, target_lowering);
-        try testing.expectEqual(choir.passes.PassResult.success, pm.run(module, ctx));
+        try testing.expect(pm.run(module, ctx) == .success);
     }
     return module;
 }
 
-/// Parses and lowers `source`, then returns the text that `emit` produces for
-/// `entry_name`.
 pub fn emitText(
+    source: []const u8,
+    entry_name: []const u8,
+    target: ?lowering.TargetLowering,
+    comptime emit: anytype,
+) ![]u8 {
+    return emitTextUnder(.{}, source, entry_name, target, emit);
+}
+
+pub fn emitTextUnder(
+    policy: ir.interfaces.effects.ArithmeticPolicy,
     source: []const u8,
     entry_name: []const u8,
     target: ?lowering.TargetLowering,
@@ -53,10 +58,11 @@ pub fn emitText(
     std.debug.assert(entry_name.len > 0);
     var ctx = try ir.Context.init(testing.allocator, ir.Context.Limits.testing);
     defer ctx.deinit(testing.allocator);
+    ctx.arithmetic_policy = policy;
     try registration.prepareCompilationDialects(&ctx);
     const module = try lower(&ctx, source, target);
     defer module.erase();
-    return emit(testing.allocator, entry_name, module);
+    return emit(testing.allocator, entry_name, module, null);
 }
 
 pub fn expectContains(text: []const u8, needle: []const u8) !void {

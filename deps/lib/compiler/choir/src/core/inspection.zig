@@ -1,5 +1,4 @@
 const std = @import("std");
-const alloc_arena = @import("alloc_arena");
 const Operation = @import("operation/root.zig").Operation;
 const Block = @import("block.zig").Block;
 const interfaces = @import("interfaces/root.zig");

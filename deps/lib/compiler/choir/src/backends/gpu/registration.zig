@@ -1,6 +1,9 @@
-const std = @import("std");
-const choir = @import("../../root.zig");
-const gpu = @import("../../dialects/gpu/root.zig");
+const choir = struct {
+    pub const dialects = @import("dialects");
+    pub const extensions = @import("extensions");
+    pub const ir = @import("core");
+};
+const gpu = @import("dialects").gpu;
 const spirv = @import("spirv/root.zig");
 const nvptx = @import("nvptx/root.zig");
 const lowering = @import("lowering.zig");
@@ -40,7 +43,6 @@ pub fn registerTargetDialects(ctx: *choir.ir.Context) !void {
     }
 }
 
-/// Load the native compilation dialect closure before an owned program Context activates.
 pub fn prepareCompilationDialects(ctx: *choir.ir.Context) !void {
     try choir.dialects.registerChoirDialect(ctx);
     try registerTargetDialects(ctx);

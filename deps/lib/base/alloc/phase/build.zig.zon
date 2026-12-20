@@ -14,8 +14,7 @@
         "src/capacity",
         "src/input",
         "src/observer/silent.zig",
-        "src/properties",
+        "src/reservation.zig",
         "src/root.zig",
-        "src/test.zig",
     },
 }

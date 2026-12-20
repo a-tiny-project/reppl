@@ -1,3 +1,4 @@
+pub const host = @import("host.zig");
 const base = @import("base.zig");
 const traits = @import("traits.zig");
 const attrs = @import("attrs.zig");
@@ -31,6 +32,10 @@ pub const SymbolUserAttrInterface = attrs.SymbolUserAttrInterface;
 pub const AttributeRegistry = attrs.AttributeRegistry;
 
 pub const OperationInfo = ops.OperationInfo;
+pub const OperationKindId = ops.OperationKindId;
+pub const OperationKind = ops.OperationKind;
+pub const SealedOperationRegistry = ops.SealedOperationRegistry;
+pub const OperationNameKey = ops.OperationNameKey;
 pub const CountRange = ops.CountRange;
 pub const OperationShape = ops.OperationShape;
 pub const OperationSegmentSpec = ops.OperationSegmentSpec;

@@ -11,6 +11,7 @@ const selection_data = @import("selection.zig");
 const shard_data = @import("shard.zig");
 const supervisor = @import("supervisor.zig");
 const tree = @import("tree.zig");
+const recycler = @import("recycler.zig");
 const balance = @import("balance.zig");
 const rows_data = @import("rows.zig");
 const Io = std.Io;
@@ -29,7 +30,7 @@ const shard_warmup_tag = "[tiny-test-shard-warmup]";
 pub fn main(init: sys.process.Init) void {
     var arguments = sys.process.Args.Iterator.init(init.minimal.args);
     switch (command.parse(&arguments)) {
-        .run => {},
+        .run => |run| std.testing.random_seed = run.seed,
         .help => {
             writeHelp(init.minimal.environ);
             return;
@@ -85,11 +86,13 @@ pub fn main(init: sys.process.Init) void {
             writeRunnerFailure(init.minimal.environ, "balanced shards", error.ExternalShardRequired);
             sys.process.exit(2);
         }
-        var order_storage: [max_test_functions]u32 = undefined;
+        const allocator = sys.allocator.processAllocator();
+        const order_storage = allocator.alloc(u32, builtin.test_functions.len) catch @panic("OOM");
+        defer allocator.free(order_storage);
         const order = matchingTestOrder(
             selection,
             testPriorityFilters(init.minimal.args),
-            &order_storage,
+            order_storage,
         );
         const result = shard_data.runCoordinator(init, order) catch |err| {
             shard_data.writeCoordinatorError(err);
@@ -100,6 +103,9 @@ pub fn main(init: sys.process.Init) void {
         return;
     }
     const workspace = prepareTree(init.minimal, supervised != null or child);
+    if (comptime @hasDecl(@import("root"), "enterFixtureRoot")) {
+        @import("root").enterFixtureRoot(init.minimal.environ);
+    }
     runTests(init.minimal, supervised, balanced_run, timeout_ms, deadline_overrides.slice());
     if (workspace) |prepared| prepared.finish(runner_io) catch |err| {
         writeRunnerFailure(init.minimal.environ, "test tree cleanup", err);
@@ -107,9 +113,6 @@ pub fn main(init: sys.process.Init) void {
     };
 }
 
-/// Refuses the run before any test when its own executable is larger than the argv's limit.
-/// The first argument names the binary relative to the starting directory, which a private
-/// test tree has not yet replaced.
 fn checkBinaryLimit(init: sys.process.MinimalInit) void {
     var arguments = sys.process.Args.Iterator.init(init.args);
     const limit = command.binaryLimit(&arguments) catch |err| {
@@ -130,7 +133,7 @@ fn checkBinaryLimit(init: sys.process.MinimalInit) void {
         .{ @tagName(builtin.zig_backend), bytes, limit },
     ) catch unreachable;
     var stderr_buffer: [1024]u8 = undefined;
-    var stderr_writer = sys.stdio.stderr().writerStreaming(sys.stdio.debugIo(), &stderr_buffer);
+    var stderr_writer = sys.stdio.stderr().writer(sys.stdio.debugIo(), &stderr_buffer);
     writeFailLine(&stderr_writer.interface, timingRenderOptions(init.environ), executable, message) catch {};
     stderr_writer.interface.flush() catch {};
     sys.process.exit(1);
@@ -141,8 +144,6 @@ fn executableBytes(path: []const u8) !u64 {
     return (try sys.fs.cwd().statFile(io, path, .{})).size;
 }
 
-/// A balanced shard's weights table, its position and the open rows file. Both files are
-/// opened before a private tree changes the working directory.
 const Balanced = struct {
     table: balance.Table,
     position: shard_data.Position,
@@ -207,11 +208,10 @@ fn pathFlag(args: anytype, flag: []const u8) !?[]const u8 {
     return selected;
 }
 
-/// This shard's share of the selected tests, as selection ordinals, heaviest first.
 fn balancedOrder(
     balanced: *const Balanced,
     selected: []const usize,
-    storage: *[max_test_functions]u32,
+    storage: []u32,
 ) []const u32 {
     std.debug.assert(selected.len <= max_test_functions);
     for (selected, BalanceScratch.names[0..selected.len]) |index, *name| {
@@ -227,15 +227,12 @@ fn balancedOrder(
     );
 }
 
-/// Static working memory for the one balanced assignment a shard computes.
 const BalanceScratch = struct {
     var names: [max_test_functions][]const u8 = undefined;
     var order: [max_test_functions]u32 = undefined;
     var weights: [max_test_functions]u64 = undefined;
 };
 
-/// A cached run executes inside a private tree of declared inputs. Supervised and sharded
-/// runs spawn children against the caller's working directory, so they refuse a tree.
 fn prepareTree(init: sys.process.MinimalInit, spawning: bool) ?tree.Workspace {
     var arguments = sys.process.Args.Iterator.init(init.args);
     const selected = (tree.plan(&arguments) catch |err| {
@@ -262,8 +259,6 @@ fn prepareTree(init: sys.process.MinimalInit, spawning: bool) ?tree.Workspace {
     return workspace;
 }
 
-/// The mount point a run's tree can move to. Each user's trees share one directory there,
-/// `tiny-test-trees-<uid>`.
 const memory_tree_mount = "/dev/shm";
 const memory_tree_environment = @import("carried.zig").tree;
 var memory_tree_path: [64]u8 = undefined;
@@ -273,13 +268,6 @@ const TreePlacement = union(enum) {
     disk: tree.DiskReason,
 };
 
-/// Chooses where the run's tree lives. The build asks for memory per run, and
-/// `TINY_TIMING_RUNNER_TREE` overrides it: `disk` forces the cached output directory and
-/// `memory` asks for memory. A memory request stays on disk, with its reason, unless the
-/// mount point is tmpfs with `tree.memory_free_bytes_min` free and the user's directory
-/// there passes `tree.directoryRefusal`. Nothing is created or removed before the mount
-/// passes. A run that fails or is killed leaves its tree for inspection, and the next memory
-/// run removes this user's trees whose processes no longer exist.
 fn placeTree(environ: sys.process.Environ, requested: tree.Store) TreePlacement {
     const override = sys.process.Environ.getPosix(environ, memory_tree_environment);
     switch (tree.request(requested, override)) {
@@ -312,7 +300,6 @@ fn placeTree(environ: sys.process.Environ, requested: tree.Store) TreePlacement 
         error.PathAlreadyExists => found = true,
         else => return .{ .disk = .directory_unavailable },
     };
-    // The open refuses a link, and the permissions are read from the opened directory itself.
     var shared = mount.openDir(
         runner_io,
         path[0..separator],
@@ -336,7 +323,6 @@ fn placeTree(environ: sys.process.Environ, requested: tree.Store) TreePlacement 
     return .{ .memory = .{ .shared = shared, .name = name } };
 }
 
-/// Reports whether a process exists. An answer other than absence counts as alive.
 fn processAlive(_: void, process: u32) bool {
     var path_storage: [32]u8 = undefined;
     const path = std.fmt.bufPrint(&path_storage, "/proc/{d}", .{process}) catch unreachable;
@@ -344,7 +330,6 @@ fn processAlive(_: void, process: u32) bool {
     return true;
 }
 
-/// Reads the Linux filesystem type of an opened directory. A refusal reads as unknown.
 fn filesystemType(directory: Io.Dir) ?u64 {
     const observed = sys.fd.filesystemType(directory.handle) catch return null;
     return switch (observed) {
@@ -353,16 +338,10 @@ fn filesystemType(directory: Io.Dir) ?u64 {
     };
 }
 
-/// Writes the tree the tests run in to standard error once the working directory is set:
-/// the store asked for, the one used, its filesystem and its path, so a reader can tell a
-/// memory run from a disk run and a fallback from a choice. A run without a tree, such as
-/// the receipt mode, reports the working directory it was given. Only a run whose build
-/// asked for memory or whose environment sets `TINY_TIMING_RUNNER_TREE` writes the line,
-/// so every other run's output is unchanged.
 fn writeTreeLine(environ: sys.process.Environ, asked: ?tree.Store, placement: ?TreePlacement) void {
     if (!tree.reports(asked, sys.process.Environ.getPosix(environ, memory_tree_environment))) return;
     var stderr_buffer: [std.fs.max_path_bytes + 256]u8 = undefined;
-    var stderr_writer = sys.stdio.stderr().writerStreaming(sys.stdio.debugIo(), &stderr_buffer);
+    var stderr_writer = sys.stdio.stderr().writer(sys.stdio.debugIo(), &stderr_buffer);
     const out = &stderr_writer.interface;
     var filesystem_storage: [24]u8 = undefined;
     var path_storage: [std.fs.max_path_bytes]u8 = undefined;
@@ -478,7 +457,7 @@ fn supervisedExitCode(term: sys.process.Termination, complete: bool) u8 {
 fn matchingTestOrder(
     selection: TestSelection,
     priorities: TestFilters,
-    storage: *[max_test_functions]u32,
+    storage: []u32,
 ) []const u32 {
     var scheduled: [max_test_functions]bool = @splat(false);
     var count: usize = 0;
@@ -539,7 +518,7 @@ fn elapsedMilliseconds(started: i64) u64 {
 
 fn writeHelp(environ: sys.process.Environ) void {
     var stdout_buffer: [8192]u8 = undefined;
-    var stdout_writer = sys.stdio.stdout().writerStreaming(
+    var stdout_writer = sys.stdio.stdout().writer(
         sys.stdio.debugIo(),
         &stdout_buffer,
     );
@@ -589,7 +568,7 @@ fn writeHelpDoc(
         pretty.hardline,
         builder.text("  --test-input PATH=FILE           Copy FILE to PATH below the tree root."),
         pretty.hardline,
-        builder.text("  --seed=VALUE                     Preserve the Zig test seed argument."),
+        builder.text("  --seed=VALUE                     Set Zig's unsigned 32-bit test seed."),
         pretty.hardline,
         pretty.hardline,
         builder.text(
@@ -608,6 +587,7 @@ fn writeArgumentFailure(
     var message_storage: [512]u8 = undefined;
     const message: []const u8 = switch (failure) {
         .missing_executable => "missing test executable argument",
+        .invalid_seed => "--seed requires an unsigned 32-bit integer",
         .missing_value => |flag| std.fmt.bufPrint(
             &message_storage,
             "{s} requires a value",
@@ -621,7 +601,7 @@ fn writeArgumentFailure(
         .too_many_arguments => "too many timing runner arguments",
     };
     var stderr_buffer: [8192]u8 = undefined;
-    var stderr_writer = sys.stdio.stderr().writerStreaming(
+    var stderr_writer = sys.stdio.stderr().writer(
         sys.stdio.debugIo(),
         &stderr_buffer,
     );
@@ -636,7 +616,7 @@ fn writeArgumentFailure(
 
 fn writeNoTests(environ: sys.process.Environ, filtered: bool) void {
     var stderr_buffer: [8192]u8 = undefined;
-    var stderr_writer = sys.stdio.stderr().writerStreaming(sys.stdio.debugIo(), &stderr_buffer);
+    var stderr_writer = sys.stdio.stderr().writer(sys.stdio.debugIo(), &stderr_buffer);
     writeNoTestsLine(
         &stderr_writer.interface,
         timingRenderOptions(environ),
@@ -658,10 +638,6 @@ const DeadlineOverrides = struct {
     }
 };
 
-/// The argv's per-test deadlines as positions in this binary. A listed test this binary
-/// lacks is refused, so an entry for a renamed or removed test fails the run instead of
-/// lingering. An entry without a default deadline is refused too: it would bound one test
-/// and leave the rest unbounded.
 fn testDeadlines(iterator: anytype, timeout_ms: u64) !DeadlineOverrides {
     const listed = try command.deadlines(iterator);
     if (listed.count != 0 and timeout_ms == 0) return error.TestDeadlineWithoutDefault;
@@ -679,6 +655,24 @@ fn resolveDeadlines(listed: []const command.Deadline, test_fns: anytype) !Deadli
     return resolved;
 }
 
+const RecycleHost = struct {
+    pub const Mutex = sys.thread.Mutex;
+
+    pub fn pageSize() usize {
+        return sys.memory.pageSize();
+    }
+
+    pub fn deny(memory: []align(std.heap.page_size_min) u8) bool {
+        sys.memory.protect(memory, .{}) catch return false;
+        return true;
+    }
+
+    pub fn allow(memory: []align(std.heap.page_size_min) u8) bool {
+        sys.memory.protect(memory, .{ .read = true, .write = true }) catch return false;
+        return true;
+    }
+};
+
 fn runTests(
     init: sys.process.MinimalInit,
     supervised: ?supervisor.Config,
@@ -687,6 +681,18 @@ fn runTests(
     deadline_overrides: []const deadline.Override,
 ) void {
     @disableInstrumentation();
+    var large_blocks: recycler.Recycler(RecycleHost) = .{
+        .backing = sys.allocator.processAllocator(),
+        .large_backing = sys.memory.page_allocator,
+    };
+    const recycle_active = sys.memory.protectionSupported() and
+        sys.memory.anonymousMappingSupported() and
+        recycler.enabled(init.environ);
+    if (recycle_active) execution.backing = large_blocks.allocator();
+    defer {
+        execution.backing = null;
+        large_blocks.drain();
+    }
     var guard: deadline.Guard = .{ .names = testName };
     const active: ?*deadline.Guard = if (timeout_ms == 0) null else &guard;
     if (active) |value| value.start(timeout_ms, deadline_overrides) catch |err| {
@@ -698,35 +704,41 @@ fn runTests(
     const started_ms = sys.time.milliTimestamp();
 
     var stderr_buffer: [8192]u8 = undefined;
-    var stderr_writer = sys.stdio.stderr().writerStreaming(sys.stdio.debugIo(), &stderr_buffer);
+    var stderr_writer = sys.stdio.stderr().writer(sys.stdio.debugIo(), &stderr_buffer);
     const err_out = &stderr_writer.interface;
     defer err_out.flush() catch {};
 
     const test_fns = builtin.test_functions;
     if (test_fns.len > max_test_functions) @panic("too many tests for timing runner");
-    var row_storage: [max_test_functions]Row = undefined;
-    const rows = row_storage[0..test_fns.len];
+    const allocator = sys.allocator.processAllocator();
+    const rows = allocator.alloc(Row, test_fns.len) catch @panic("OOM");
+    defer allocator.free(rows);
 
     var ok: usize = 0;
     var failed: usize = 0;
     var skipped: usize = 0;
     var total_ns: i128 = 0;
+    var total_cpu_ns: u64 = 0;
+    var total_off_cpu_ns: u64 = 0;
+    var any_usage = false;
     const progress_enabled = progressEnabled(init.environ);
     const selection = testSelection(init.args, init.environ);
     const repeat = testRepeat(init.environ);
     const report = reportEnabled(init.environ);
     const render_options = timingRenderOptions(init.environ);
     var row_count: usize = 0;
-    var selected_storage: [max_test_functions]usize = undefined;
+    const selected_storage = allocator.alloc(usize, test_fns.len) catch @panic("OOM");
+    defer allocator.free(selected_storage);
     var selected_count: usize = 0;
     for (test_fns, 0..) |t, index| if (selectedTest(selection, t.name)) {
         selected_storage[selected_count] = index;
         selected_count += 1;
     };
     var parent_order_storage: [supervisor.selected_cap]u32 = undefined;
-    var local_order_storage: [max_test_functions]u32 = undefined;
+    const local_order_storage = allocator.alloc(u32, test_fns.len) catch @panic("OOM");
+    defer allocator.free(local_order_storage);
     const scheduled_order = if (balanced) |*value|
-        balancedOrder(value, selected_storage[0..selected_count], &local_order_storage)
+        balancedOrder(value, selected_storage[0..selected_count], local_order_storage)
     else if (supervisor.childRequested(init.environ))
         supervisor.childOrder(
             init.environ,
@@ -740,7 +752,7 @@ fn runTests(
         matchingTestOrder(
             selection,
             testPriorityFilters(init.args),
-            &local_order_storage,
+            local_order_storage,
         )
     else
         &.{};
@@ -752,9 +764,13 @@ fn runTests(
             sys.process.exit(1);
         };
     defer worker.deinit();
-    var rows_file: RowsFile = .{};
+    const rows_file = allocator.create(RowsFile) catch @panic("OOM");
+    defer allocator.destroy(rows_file);
+    rows_file.* = .{};
     const rows_out = if (balanced) |*value| rows_file.start(init.environ, value, selected_count) else null;
     if (!runShardWarmups(init, err_out, render_options, rows_out, active)) {
+        execution.backing = null;
+        large_blocks.drain();
         sys.process.exit(1);
     }
 
@@ -792,6 +808,11 @@ fn runTests(
             .name = t.name,
             .test_ns = 0,
             .teardown_ns = 0,
+            .cpu_ns = 0,
+            .off_cpu_ns = 0,
+            .voluntary_csw = 0,
+            .involuntary_csw = 0,
+            .usage_observed = false,
             .status = .ok,
             .leaked = false,
         };
@@ -802,8 +823,16 @@ fn runTests(
             const run = execution.run(sys.allocator.processAllocator(), init, runner_io, t, active, i, repeat_index);
             row.test_ns += run.test_ns;
             row.teardown_ns += run.teardown_ns;
+            row.cpu_ns +|= run.cpu_ns;
+            row.off_cpu_ns +|= run.off_cpu_ns;
+            row.voluntary_csw +|= run.voluntary_csw;
+            row.involuntary_csw +|= run.involuntary_csw;
+            row.usage_observed = row.usage_observed or run.usage_observed;
             row.leaked = row.leaked or run.leaked;
             total_ns += run.test_ns + run.teardown_ns;
+            total_cpu_ns +|= run.cpu_ns;
+            total_off_cpu_ns +|= run.off_cpu_ns;
+            any_usage = any_usage or run.usage_observed;
             if (run.status != .ok) {
                 row.status = run.status;
                 report_error_name = run.error_name;
@@ -842,6 +871,8 @@ fn runTests(
         };
     }
 
+    execution.backing = null;
+    large_blocks.drain();
     if (active) |value| value.stop();
     const active_rows = rows[0..row_count];
     if (balanced) |*value| rows_file.finish(init.environ, value, active_rows);
@@ -878,6 +909,9 @@ fn runTests(
             err_out,
             render_options,
             total_ns,
+            total_cpu_ns,
+            total_off_cpu_ns,
+            any_usage,
             ok,
             skipped,
             failed,
@@ -897,8 +931,6 @@ fn runTests(
     if (failed != 0) sys.process.exit(1);
 }
 
-/// A balanced shard's rows file: the header and warmups as the shard starts, then every
-/// executed test once the shard finishes.
 const RowsFile = struct {
     buffer: [64 * 1024]u8 = undefined,
     writer: std.Io.File.Writer = undefined,
@@ -932,6 +964,10 @@ const RowsFile = struct {
             .test_ns = @intCast(row.test_ns),
             .teardown_ns = @intCast(row.teardown_ns),
             .name = row.name,
+            .cpu_ns = if (row.usage_observed) row.cpu_ns else null,
+            .off_cpu_ns = if (row.usage_observed) row.off_cpu_ns else null,
+            .voluntary_csw = if (row.usage_observed) row.voluntary_csw else null,
+            .involuntary_csw = if (row.usage_observed) row.involuntary_csw else null,
         }) catch |err| failRows(environ, err);
         out.flush() catch |err| failRows(environ, err);
         balanced.rows.close(sys.fs.debugIo());
@@ -1198,7 +1234,7 @@ fn writeRunnerFailure(
     err: anyerror,
 ) void {
     var stderr_buffer: [8192]u8 = undefined;
-    var stderr_writer = sys.stdio.stderr().writerStreaming(
+    var stderr_writer = sys.stdio.stderr().writer(
         sys.stdio.debugIo(),
         &stderr_buffer,
     );
@@ -1290,13 +1326,28 @@ fn writeTimingRow(
     var scratch: [8192]u8 = undefined;
     var scratch_state = std.heap.FixedBufferAllocator.init(&scratch);
     const builder = pretty.Builder.init(scratch_state.allocator());
-    const fields = [_]pretty.Doc{
-        try durationFieldDoc(builder, "test", row.test_ns),
-        try durationFieldDoc(builder, "teardown", row.teardown_ns),
-        try durationFieldDoc(builder, "total", row.test_ns + row.teardown_ns),
-        try statusFieldDoc(builder, row.status),
-        try boolFieldDoc(builder, "leak", row.leaked),
-    };
+    var fields_storage: [9]pretty.Doc = undefined;
+    var field_count: usize = 0;
+    fields_storage[field_count] = try durationFieldDoc(builder, "test", row.test_ns);
+    field_count += 1;
+    fields_storage[field_count] = try durationFieldDoc(builder, "teardown", row.teardown_ns);
+    field_count += 1;
+    fields_storage[field_count] = try durationFieldDoc(builder, "total", row.test_ns + row.teardown_ns);
+    field_count += 1;
+    if (row.usage_observed) {
+        fields_storage[field_count] = try durationFieldDoc(builder, "cpu", row.cpu_ns);
+        field_count += 1;
+        fields_storage[field_count] = try durationFieldDoc(builder, "off_cpu", row.off_cpu_ns);
+        field_count += 1;
+        fields_storage[field_count] = try u64FieldDoc(builder, "vcsw", row.voluntary_csw);
+        field_count += 1;
+        fields_storage[field_count] = try u64FieldDoc(builder, "ivcsw", row.involuntary_csw);
+        field_count += 1;
+    }
+    fields_storage[field_count] = try statusFieldDoc(builder, row.status);
+    field_count += 1;
+    fields_storage[field_count] = try boolFieldDoc(builder, "leak", row.leaked);
+    field_count += 1;
     const doc = try builder.group(try builder.concat(&.{
         builder.text("  "),
         try builder.styledFmt(.number, "{d}", .{rank}),
@@ -1306,7 +1357,7 @@ fn writeTimingRow(
         try builder.punct(":"),
         try builder.nest(4, try builder.concat(&.{
             pretty.softline,
-            try builder.join(fields[0..], try fieldSeparatorDoc(builder)),
+            try builder.join(fields_storage[0..field_count], try fieldSeparatorDoc(builder)),
         })),
         pretty.hardline,
     }));
@@ -1317,6 +1368,9 @@ fn writeSummaryLine(
     out: *std.Io.Writer,
     options: pretty.LayoutOptions,
     total_ns: i128,
+    total_cpu_ns: u64,
+    total_off_cpu_ns: u64,
+    usage_observed: bool,
     ok: usize,
     skipped: usize,
     failed: usize,
@@ -1325,23 +1379,42 @@ fn writeSummaryLine(
     var scratch: [4096]u8 = undefined;
     var scratch_state = std.heap.FixedBufferAllocator.init(&scratch);
     const builder = pretty.Builder.init(scratch_state.allocator());
-    const fields = [_]pretty.Doc{
-        try durationMsFieldDoc(builder, "total", total_ns),
-        try countFieldDoc(builder, "ok", ok, .value),
-        try countFieldDoc(builder, "skip", skipped, .muted),
-        try countFieldDoc(builder, "fail", failed, if (failed == 0) .number else .danger),
-        try countFieldDoc(builder, "count", count, .number),
-    };
+    var fields_storage: [7]pretty.Doc = undefined;
+    var field_count: usize = 0;
+    fields_storage[field_count] = try durationMsFieldDoc(builder, "total", total_ns);
+    field_count += 1;
+    if (usage_observed) {
+        fields_storage[field_count] = try durationMsFieldDoc(builder, "cpu", total_cpu_ns);
+        field_count += 1;
+        fields_storage[field_count] = try durationMsFieldDoc(builder, "off_cpu", total_off_cpu_ns);
+        field_count += 1;
+    }
+    fields_storage[field_count] = try countFieldDoc(builder, "ok", ok, .value);
+    field_count += 1;
+    fields_storage[field_count] = try countFieldDoc(builder, "skip", skipped, .muted);
+    field_count += 1;
+    fields_storage[field_count] = try countFieldDoc(builder, "fail", failed, if (failed == 0) .number else .danger);
+    field_count += 1;
+    fields_storage[field_count] = try countFieldDoc(builder, "count", count, .number);
+    field_count += 1;
     const doc = try builder.concat(&.{
         pretty.hardline,
         try builder.styledText(.title, "test timing"),
         try builder.punct(":"),
         builder.text(" "),
-        try builder.group(try builder.join(fields[0..], try fieldSeparatorDoc(builder))),
+        try builder.group(try builder.join(fields_storage[0..field_count], try fieldSeparatorDoc(builder))),
         pretty.hardline,
     });
     try pretty.write(out, doc, options);
     try out.flush();
+}
+
+fn u64FieldDoc(builder: pretty.Builder, label: []const u8, value: u64) !pretty.Doc {
+    return try builder.concat(&.{
+        try builder.styledText(.attribute, label),
+        try builder.punct("="),
+        try builder.styledFmt(.number, "{d}", .{value}),
+    });
 }
 
 fn durationFieldDoc(builder: pretty.Builder, label: []const u8, ns: i128) !pretty.Doc {

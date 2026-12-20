@@ -20,6 +20,7 @@ pub const MaterializedFragment = struct {
 
 pub const FragmentMaterializer = struct {
     id: source.FragmentId,
+    pipeline: source.pipeline.Identity,
     context: *anyopaque,
     materialize: *const fn (*anyopaque, Allocator, *const model.CompositionModule, *const model.Fragment) anyerror!MaterializedFragment,
 };

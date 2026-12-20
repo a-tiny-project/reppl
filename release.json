@@ -1,49 +1,65 @@
 {
-  "checks": [],
-  "examples": [
-    "Examples/Main.lean",
-    "Examples/Plots.lean"
+  "name": "reppl",
+  "title": "RePPL",
+  "license": "MIT",
+  "version": "v26.12.0",
+  "downloads": [
+    {
+      "name": "reppl-lafi-preprint.pdf",
+      "sha256": "a008c9143e2e6b0876d73a9b8483eae51e17e068c134dea7584fbfa389f52c95"
+    },
+    {
+      "name": "reppl-site.tar.gz",
+      "sha256": "51212c39e5561e03e8f49157459e7138656b5075814e986b402b3a58c7293afe"
+    }
   ],
-  "executables": [],
   "language": "lean",
   "library": true,
-  "name": "reppl",
-  "native": {
-    "build": "church-lib",
-    "checks": []
-  },
-  "paper": false,
   "root": ".",
   "systems": [
-    "x86_64-linux"
+    "x86_64-linux",
+    "aarch64-darwin"
   ],
+  "checks": [],
+  "paper": false,
   "targets": [
     "RePPL"
   ],
   "tests": [],
-  "version": "v26.10.4",
+  "executables": [],
   "workspaces": [
     {
-      "audits": [
-        "RePPL/Axioms.lean"
-      ],
-      "root": ".",
+      "root": "proofs/probability",
       "targets": [
-        "RePPL.Axioms"
-      ]
+        "Probability"
+      ],
+      "audits": []
     },
     {
-      "audits": [],
-      "root": "choir",
+      "root": ".",
       "targets": [
-        "Church"
+        "RePPL",
+        "RePPLExamples"
       ],
+      "audits": []
+    },
+    {
+      "root": "runtime/church",
+      "targets": [
+        "Church",
+        "ChurchExamples"
+      ],
+      "audits": [],
       "tests": [
         "churchSmoke"
       ]
     }
   ],
   "zig": "0.17.0",
+  "zig_compiler": "zig",
   "zig_claim_count": 0,
-  "zig_compiler": "zig"
+  "native": {
+    "build": "church-lib",
+    "checks": []
+  }
 }

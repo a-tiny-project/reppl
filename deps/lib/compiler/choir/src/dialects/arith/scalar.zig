@@ -42,6 +42,15 @@ pub fn truncate(value: i64, bits: u8) i64 {
     return signExtend(maskToBits(value, bits), bits);
 }
 
+pub fn canonicalWord(value: i64, bits: u8, signedness: std.builtin.Signedness) i64 {
+    std.debug.assert(bits >= 1);
+    std.debug.assert(bits <= 64);
+    return switch (signedness) {
+        .signed => truncate(value, bits),
+        .unsigned => unsignedResult(maskToBits(value, bits), bits),
+    };
+}
+
 pub fn addWrap(lhs: i64, rhs: i64, bits: u8) i64 {
     return truncate(lhs +% rhs, bits);
 }
@@ -58,9 +67,6 @@ pub fn negWrap(value: i64, bits: u8) i64 {
     return truncate(0 -% value, bits);
 }
 
-/// The absolute value of `value` read as a `bits`-bit signed integer, wrapping at the minimum.
-/// The operand is normalized to its width first, so its sign is the sign of those bits and not of
-/// whatever wider carrier produced it.
 pub fn absWrap(value: i64, bits: u8) i64 {
     const signed = truncate(value, bits);
     if (signed >= 0) return signed;
@@ -169,8 +175,6 @@ pub fn shiftRightLogical(value: i64, count: u6, bits: u8) i64 {
     return signExtend(maskToBits(value, bits) >> count, bits);
 }
 
-/// The f64 that carries the f32 whose bits are `bits`. A number converts exactly. A NaN keeps its
-/// sign, its quiet bit and its payload, where a host conversion would quiet a signaling NaN.
 pub fn float32Carrier(bits: u32) f64 {
     const narrow: f32 = @bitCast(bits);
     if (!std.math.isNan(narrow)) return narrow;
@@ -179,9 +183,6 @@ pub fn float32Carrier(bits: u32) f64 {
     return @bitCast(sign | 0x7ff0_0000_0000_0000 | payload);
 }
 
-/// The bits of the f32 that `carrier` carries: the inverse of `float32Carrier` on its image. A
-/// number that no f32 holds rounds to nearest. A NaN whose payload lies below f32's 23 bits
-/// becomes the quiet NaN of its sign, since f32 has no bits to hold it.
 pub fn float32Bits(carrier: f64) u32 {
     if (!std.math.isNan(carrier)) return @bitCast(@as(f32, @floatCast(carrier)));
     const wide: u64 = @bitCast(carrier);
@@ -190,9 +191,37 @@ pub fn float32Bits(carrier: f64) u32 {
     return sign | 0x7f80_0000 | if (payload == 0) @as(u32, 0x0040_0000) else payload;
 }
 
-/// The carrier of a NaN at a kind whose significand has `fraction_bits` bits below the leading
-/// one: the sign, the quiet bit and the payload bits the kind holds are kept, and the bits below
-/// them are dropped. A NaN whose whole payload lay below becomes the quiet NaN of its sign.
+pub fn float16Carrier(bits: u16) f64 {
+    const narrow: f16 = @bitCast(bits);
+    if (!std.math.isNan(narrow)) return narrow;
+    const sign: u64 = @as(u64, bits >> 15) << 63;
+    const payload: u64 = @as(u64, bits & 0x03ff) << 42;
+    return @bitCast(sign | 0x7ff0_0000_0000_0000 | payload);
+}
+
+pub fn float16Bits(carrier: f64) u16 {
+    if (!std.math.isNan(carrier)) return @bitCast(@as(f16, @floatCast(carrier)));
+    const wide: u64 = @bitCast(carrier);
+    const sign: u16 = @as(u16, @intCast(wide >> 63)) << 15;
+    const payload: u16 = @intCast((wide >> 42) & 0x03ff);
+    return sign | 0x7c00 | if (payload == 0) @as(u16, 0x0200) else payload;
+}
+
+pub fn bfloat16Carrier(bits: u16) f64 {
+    return float32Carrier(@as(u32, bits) << 16);
+}
+
+pub fn bfloat16Bits(carrier: f64) u16 {
+    if (!std.math.isNan(carrier)) {
+        const rounded: f32 = @floatCast(roundBfloat(carrier));
+        return @truncate(@as(u32, @bitCast(rounded)) >> 16);
+    }
+    const wide: u64 = @bitCast(carrier);
+    const sign: u16 = @as(u16, @intCast(wide >> 63)) << 15;
+    const payload: u16 = @intCast((wide >> 45) & 0x007f);
+    return sign | 0x7f80 | if (payload == 0) @as(u16, 0x0040) else payload;
+}
+
 pub fn nanCarrier(carrier: f64, fraction_bits: u6) f64 {
     std.debug.assert(std.math.isNan(carrier));
     std.debug.assert(fraction_bits >= 1);
@@ -205,7 +234,6 @@ pub fn nanCarrier(carrier: f64, fraction_bits: u6) f64 {
     return @bitCast((wide & ~fraction) | if (payload == 0) quiet else payload);
 }
 
-/// Test the finite truncation against exact exclusive upper bounds.
 pub fn floatToInt(value: f64, bits: u8, signed: bool) ?i64 {
     std.debug.assert(bits > 0);
     std.debug.assert(bits <= 64);
@@ -218,7 +246,6 @@ pub fn floatToInt(value: f64, bits: u8, signed: bool) ?i64 {
     return if (signed) @intFromFloat(truncated) else @bitCast(@as(u64, @intFromFloat(truncated)));
 }
 
-/// Round f64 directly to bfloat16, correcting ties introduced by the f32 intermediate.
 pub fn roundBfloat(value: f64) f64 {
     if (std.math.isNan(value)) return std.math.nan(f64);
     const narrow: f32 = @floatCast(value);
@@ -232,4 +259,17 @@ pub fn roundBfloat(value: f64) f64 {
         remainder > 0x8000 or (remainder == 0x8000 and high & 1 != 0);
     if (up) high += 1;
     return @as(f32, @bitCast(high << 16));
+}
+
+pub fn integerBfloat(value: i128) f64 {
+    const magnitude: u128 = @intCast(if (value < 0) -value else value);
+    if (magnitude < 256) return @floatFromInt(value);
+    const exponent = std.math.log2_int(u128, magnitude);
+    const shift: u7 = @intCast(exponent - 7);
+    const half = @as(u128, 1) << (shift - 1);
+    const remainder = magnitude & ((half << 1) - 1);
+    var significant = magnitude >> shift;
+    if (remainder > half or (remainder == half and significant & 1 != 0)) significant += 1;
+    const rounded: f64 = @floatFromInt(significant << shift);
+    return if (value < 0) -rounded else rounded;
 }

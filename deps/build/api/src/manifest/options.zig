@@ -1,7 +1,5 @@
 const std = @import("std");
 
-/// References are encoded by the graph owner. Administrative fields describe
-/// build execution or derived outputs; they cannot change the compiler program.
 const Class = enum { value, reference, administrative, special };
 
 const module_fields = .{
@@ -127,21 +125,38 @@ const compile_fields = .{
     .generated_llvm_bc = Class.administrative,
     .generated_llvm_ir = Class.administrative,
     .generated_h = Class.administrative,
+    .generated_inputs = Class.administrative,
 };
 
-pub fn classify(comptime T: type, comptime fields: anytype) void {
+const compile_patched = [_][]const u8{"generated_inputs"};
+
+pub fn classify(
+    comptime T: type,
+    comptime fields: anytype,
+    comptime patched: []const []const u8,
+) void {
     const actual = @typeInfo(T).@"struct".field_names;
     const declared = @typeInfo(@TypeOf(fields)).@"struct".field_names;
-    if (actual.len != declared.len) @compileError("classify every compiler input field");
-    inline for (actual, declared) |field, expected| {
-        if (!std.mem.eql(u8, field, expected)) {
+    comptime var next: usize = 0;
+    inline for (declared) |expected| {
+        if (next < actual.len and std.mem.eql(u8, actual[next], expected)) {
+            next += 1;
+        } else if (@hasField(T, expected) or !contains(patched, expected)) {
             @compileError("update the explicit compiler input classification");
         }
     }
+    if (next != actual.len) @compileError("classify every compiler input field");
+}
+
+fn contains(comptime names: []const []const u8, comptime name: []const u8) bool {
+    inline for (names) |candidate| {
+        if (std.mem.eql(u8, candidate, name)) return true;
+    }
+    return false;
 }
 
 pub fn moduleValues(json: *std.json.Stringify, value: *const std.Build.Module) !void {
-    comptime classify(std.Build.Module, module_fields);
+    comptime classify(std.Build.Module, module_fields, &.{});
     inline for (@typeInfo(std.Build.Module).@"struct".field_names) |field| {
         if (@field(module_fields, field) == .value) {
             try json.objectField(field);
@@ -152,7 +167,7 @@ pub fn moduleValues(json: *std.json.Stringify, value: *const std.Build.Module) !
     try json.write(value.c_macros.items);
     try json.objectField("resolved_target");
     if (value.resolved_target) |resolved| {
-        comptime classify(std.Build.ResolvedTarget, .{ .query = {}, .result = {} });
+        comptime classify(std.Build.ResolvedTarget, .{ .query = {}, .result = {} }, &.{});
         try json.beginObject();
         try json.objectField("query");
         try query(json, resolved.query);
@@ -162,10 +177,8 @@ pub fn moduleValues(json: *std.json.Stringify, value: *const std.Build.Module) !
     } else try json.write(null);
 }
 
-/// Records the values a compile hands the compiler. Finalization settles its
-/// linker before the attachment records it, so LLD comes with LLVM.
 pub fn compileValues(json: *std.json.Stringify, value: *const std.Build.Step.Compile) !void {
-    comptime classify(std.Build.Step.Compile, compile_fields);
+    comptime classify(std.Build.Step.Compile, compile_fields, &compile_patched);
     if (value.use_lld == true) std.debug.assert(value.use_llvm == true);
     inline for (@typeInfo(std.Build.Step.Compile).@"struct".field_names) |field| {
         if (@field(compile_fields, field) == .value) {
@@ -187,8 +200,6 @@ pub fn compileValues(json: *std.json.Stringify, value: *const std.Build.Step.Com
     try json.write(value.force_undefined_symbols.keys());
 }
 
-/// The dynamic-linker buffer tail is uninitialized storage, not an input.
-/// CPU pointers are expanded to their values; no address enters the record.
 pub fn target(json: *std.json.Stringify, value: std.Target) !void {
     comptime classify(std.Target, .{
         .cpu = {},
@@ -196,11 +207,11 @@ pub fn target(json: *std.json.Stringify, value: std.Target) !void {
         .abi = {},
         .ofmt = {},
         .dynamic_linker = {},
-    });
-    comptime classify(std.Target.Cpu, .{ .arch = {}, .model = {}, .features = {} });
-    comptime classify(std.Target.Cpu.Model, .{ .name = {}, .llvm_name = {}, .features = {} });
-    comptime classify(std.Target.DynamicLinker, .{ .buffer = {}, .len = {} });
-    comptime classify(std.Target.Os, .{ .tag = {}, .version_range = {} });
+    }, &.{});
+    comptime classify(std.Target.Cpu, .{ .arch = {}, .model = {}, .features = {} }, &.{});
+    comptime classify(std.Target.Cpu.Model, .{ .name = {}, .llvm_name = {}, .features = {} }, &.{});
+    comptime classify(std.Target.DynamicLinker, .{ .buffer = {}, .len = {} }, &.{});
+    comptime classify(std.Target.Os, .{ .tag = {}, .version_range = {} }, &.{});
     try json.write(.{
         .cpu = .{
             .arch = value.cpu.arch,
@@ -229,7 +240,7 @@ fn query(json: *std.json.Stringify, value: std.Target.Query) !void {
         .ofmt = {},
         .dynamic_linker = {},
     };
-    comptime classify(std.Target.Query, fields);
+    comptime classify(std.Target.Query, fields, &.{});
     try json.beginObject();
     inline for (@typeInfo(std.Target.Query).@"struct".field_names) |field| {
         try json.objectField(field);

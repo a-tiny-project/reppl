@@ -1,0 +1,20 @@
+const impl = @import("tldr_image").object.fixup;
+
+pub const Site = impl.Site;
+pub const Piece = impl.Piece;
+pub const Architecture = impl.Architecture;
+pub const Section = impl.Section;
+pub const Target = impl.Target;
+pub const Error = impl.Error;
+pub const Fixup = impl.Fixup;
+pub const absolute = impl.absolute;
+pub const relative32 = impl.relative32;
+pub const branch26 = impl.branch26;
+pub const clear = impl.clear;
+pub const elfAddend = impl.elfAddend;
+pub const elfType = impl.elfType;
+pub const MachO = impl.MachO;
+pub const machoType = impl.machoType;
+pub const macho_addend_kind = impl.macho_addend_kind;
+pub const macho_addend_range = impl.macho_addend_range;
+pub const coffType = impl.coffType;

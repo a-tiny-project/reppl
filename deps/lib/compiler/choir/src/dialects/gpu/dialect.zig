@@ -1,5 +1,5 @@
 const std = @import("std");
-const ir = @import("../../core/root.zig");
+const ir = @import("core");
 const dialects = @import("../root.zig");
 
 const interfaces = ir.interfaces;
@@ -15,6 +15,7 @@ pub const MemoryOrder = tags.MemoryOrder;
 pub const ShuffleMode = tags.ShuffleMode;
 pub const WarpOpKind = tags.WarpOpKind;
 pub const MmaShape = tags.MmaShape;
+pub const MmaPrecision = tags.MmaPrecision;
 pub const Stage = tags.Stage;
 
 pub const GpuDialect = struct {
@@ -1217,8 +1218,9 @@ pub const GpuDialect = struct {
         pub const operation_spec = op_specs.leaf(.{
             .mnemonic = "mma_sync",
             .interfaces = &.{gpuEffects(.synchronize, &.{}, &.{})},
-            .operands = .{ "a0", "a1", "a2", "a3", "b0", "b1", "c0", "c1", "c2", "c3" },
-            .results = .{ "d0", "d1", "d2", "d3" },
+            .operands = ir.interfaces.CountRange.between(8, 10),
+            .results = ir.interfaces.CountRange.between(2, 4),
+            .attrs = &.{"precision"},
             .required_attrs = &.{"shape"},
         });
         pub const operation_name = operation_spec.name;
@@ -1231,15 +1233,39 @@ pub const GpuDialect = struct {
             c: [mma_sync_acc_count]*ir.Value,
             shape: MmaShape,
         ) !MmaSyncOp {
+            return createWithPrecision(ctx, loc, a, b, &c, shape, .tf32_f32);
+        }
+
+        pub fn createWithPrecision(
+            ctx: *ir.Context,
+            loc: ir.Location,
+            a: [mma_sync_a_count]*ir.Value,
+            b: [mma_sync_b_count]*ir.Value,
+            c: []const *ir.Value,
+            shape: MmaShape,
+            precision: MmaPrecision,
+        ) !MmaSyncOp {
+            if (c.len != precision.accCount()) return error.InvalidOperandCount;
             try loadSpec(ctx);
             var builder = ir.OperationBuilder.init(ctx);
             var state = ir.Operation.State.initStatic(operation_name, loc);
-            state.addOperands(&.{ a[0], a[1], a[2], a[3], b[0], b[1], c[0], c[1], c[2], c[3] });
-            state.addTypes(&.{ c[0].type, c[1].type, c[2].type, c[3].type });
+            var operand_buf: [mma_sync_a_count + mma_sync_b_count + mma_sync_acc_count]*ir.Value = undefined;
+            var type_buf: [mma_sync_acc_count]ir.Type = undefined;
+            @memcpy(operand_buf[0..mma_sync_a_count], &a);
+            @memcpy(operand_buf[mma_sync_a_count..][0..mma_sync_b_count], &b);
+            for (c, 0..) |val, idx| {
+                operand_buf[mma_sync_a_count + mma_sync_b_count + idx] = val;
+                type_buf[idx] = val.type;
+            }
+            state.addOperands(operand_buf[0 .. mma_sync_a_count + mma_sync_b_count + c.len]);
+            state.addTypes(type_buf[0..c.len]);
 
             const op = try builder.create(state);
             errdefer op.erase();
             try setMmaShapeAttr(op, ctx, shape);
+            if (precision != .tf32_f32) {
+                try setMmaPrecisionAttr(op, ctx, precision);
+            }
             return .{ .op = op };
         }
 
@@ -1259,8 +1285,70 @@ pub const GpuDialect = struct {
             return self.op.getResult(index).?;
         }
 
+        pub fn getAccCount(self: MmaSyncOp) usize {
+            return self.op.getNumResults();
+        }
+
         pub fn getShape(self: MmaSyncOp) ?MmaShape {
             return getMmaShapeAttr(self.op);
+        }
+
+        pub fn getPrecision(self: MmaSyncOp) ?MmaPrecision {
+            return getMmaPrecisionAttr(self.op);
+        }
+    };
+
+    pub const ClockOp = struct {
+        op: *ir.Operation,
+
+        pub const operation_spec = op_specs.leaf(.{
+            .mnemonic = "clock",
+            .interfaces = &.{gpuStateEffects("gpu.clock")},
+            .operands = 0,
+            .results = .{"result"},
+        });
+        pub const operation_name = operation_spec.name;
+
+        pub fn create(ctx: *ir.Context, loc: ir.Location) !ClockOp {
+            try loadSpec(ctx);
+            var builder = ir.OperationBuilder.init(ctx);
+            const u64_type = try dialects.arith.ArithDialect.getU64Type(ctx);
+            var state = ir.Operation.State.initStatic(operation_name, loc);
+            state.addTypes(&.{u64_type});
+            const op = try builder.create(state);
+            errdefer op.erase();
+            return .{ .op = op };
+        }
+
+        pub fn getResult(self: *const ClockOp) *ir.Value {
+            return self.op.getResult(0).?;
+        }
+    };
+
+    pub const GlobalTimerOp = struct {
+        op: *ir.Operation,
+
+        pub const operation_spec = op_specs.leaf(.{
+            .mnemonic = "global_timer",
+            .interfaces = &.{gpuStateEffects("gpu.global_timer")},
+            .operands = 0,
+            .results = .{"result"},
+        });
+        pub const operation_name = operation_spec.name;
+
+        pub fn create(ctx: *ir.Context, loc: ir.Location) !GlobalTimerOp {
+            try loadSpec(ctx);
+            var builder = ir.OperationBuilder.init(ctx);
+            const u64_type = try dialects.arith.ArithDialect.getU64Type(ctx);
+            var state = ir.Operation.State.initStatic(operation_name, loc);
+            state.addTypes(&.{u64_type});
+            const op = try builder.create(state);
+            errdefer op.erase();
+            return .{ .op = op };
+        }
+
+        pub fn getResult(self: *const GlobalTimerOp) *ir.Value {
+            return self.op.getResult(0).?;
         }
     };
 
@@ -1774,6 +1862,17 @@ pub const GpuDialect = struct {
         const dialect_attr = op.getAttrAs(ir.Attribute.DialectAttr, "shape") orelse return null;
         return MmaShape.parse(dialect_attr.payload);
     }
+
+    fn setMmaPrecisionAttr(op: *ir.Operation, ctx: *ir.Context, precision: MmaPrecision) !void {
+        const attr = try ctx.getDialectAttr("gpu.mma_precision", precision.toString());
+        try op.setAttr("precision", attr);
+    }
+
+    fn getMmaPrecisionAttr(op: *const ir.Operation) ?MmaPrecision {
+        if (op.getAttr("precision") == null) return .tf32_f32;
+        const dialect_attr = op.getAttrAs(ir.Attribute.DialectAttr, "precision") orelse return null;
+        return MmaPrecision.fromString(dialect_attr.payload);
+    }
 };
 
 const GpuFactoryResourceCounts = struct {
@@ -1953,6 +2052,31 @@ fn checkGpuFactoryAllocationFailures(allocator: std.mem.Allocator) !void {
         .device,
     );
     defer atomic_cas.op.erase();
+}
+
+fn gpuStateEffects(comptime state_key: []const u8) interfaces.InterfaceEntry {
+    const Declaration = struct {
+        fn enumerate(subject: effects.EffectSubject, collector: *effects.Collector) void {
+            var resource = effects.Resource{};
+            resource.state_key = state_key;
+            collector.append(.{ .event = .{
+                .kind = .state_observe,
+                .resource = resource,
+                .ordered = true,
+            } });
+            collector.append(.{ .requirement = .{
+                .kind = .execution_context,
+                .subject = .operation,
+            } });
+            for (0..subject.resultCount()) |index| {
+                collector.append(.{ .result = .{ .index = index } });
+            }
+        }
+    };
+    return effects.EffectOpInterface.entryFor(.{
+        .capacity = .{ .entries = 2, .per_result = 1 },
+        .enumerate = Declaration.enumerate,
+    });
 }
 
 fn gpuEffects(

@@ -10,6 +10,7 @@ pub const scalar = @import("scalar.zig");
 pub const spec = @import("spec.zig");
 pub const stage = @import("stage.zig");
 pub const validation = @import("validation.zig");
+pub const vector = @import("vector.zig");
 pub const ops = @import("ops.zig");
 
 pub const SpirvOp = ops.SpirvOp;
@@ -18,6 +19,7 @@ pub const SpirvCodegenError = codegen.SpirvCodegenError;
 pub const FloatControls = codegen.FloatControls;
 pub const Emitter = emit.Emitter;
 pub const emitPlanWords = plan.emitPlanWords;
+pub const emitPlanWordsRecording = plan.emitPlanWordsRecording;
 pub const Builder = module.Builder;
 pub const Version = module.Version;
 pub const Header = module.Header;

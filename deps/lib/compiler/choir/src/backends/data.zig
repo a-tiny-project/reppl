@@ -1,10 +1,5 @@
-//! Pure projection of a `memref.global` declaration into a machine data symbol.
-//!
-//! Target owners decide which declarations they admit. This mapping preserves the
-//! dialect's section and size semantics for both object and native producers.
-
 const std = @import("std");
-const memref = @import("../dialects/memref.zig");
+const memref = @import("dialects").memref;
 const machine = @import("machine.zig");
 
 pub const Error = error{InvalidDataSymbol};

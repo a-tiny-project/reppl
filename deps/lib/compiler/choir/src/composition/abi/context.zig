@@ -2,7 +2,6 @@ const contract = @import("contract.zig");
 
 const Status = contract.Status;
 
-/// Stable header that binds a frame to one loaded composition.
 pub const Context = extern struct {
     version: u32,
     byte_size: u32,

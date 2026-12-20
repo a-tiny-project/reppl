@@ -6,7 +6,20 @@ pub const NSInteger = i64;
 pub const String = *opaque {};
 pub const Error = *opaque {};
 
+pub const NSRange = extern struct {
+    location: NSUInteger,
+    length: NSUInteger,
+};
+
+pub const NSNotFound: NSUInteger = std.math.maxInt(NSInteger);
+
 const utf8_string_encoding: NSUInteger = 4;
+
+extern const kCFRunLoopCommonModes: String;
+
+pub fn runLoopCommonModes() String {
+    return kCFRunLoopCommonModes;
+}
 
 pub const AutoreleasePool = struct {
     handle: apple.objc.Id,
@@ -36,12 +49,10 @@ pub fn stringFromBytes(bytes: []const u8) ?String {
     );
 }
 
-/// The string's UTF-8 bytes, valid while the string lives and the current autorelease pool stands.
 pub fn utf8(string: String) ?[*:0]const u8 {
     return apple.objc.send(?[*:0]const u8, @ptrCast(string), apple.objc.selector("UTF8String"), .{});
 }
 
-/// The error's localized description, autoreleased.
 pub fn errorDescription(error_object: Error) ?String {
     return apple.objc.send(?String, @ptrCast(error_object), apple.objc.selector("localizedDescription"), .{});
 }

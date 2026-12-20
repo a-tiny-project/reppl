@@ -1,6 +1,5 @@
 const std = @import("std");
 const ir = @import("../root.zig");
-const alloc_phase = @import("alloc_phase");
 const PatternBenefit = ir.rewrite.PatternBenefit;
 const RewritePatternSpec = ir.rewrite.RewritePatternSpec;
 const RewritePattern = ir.rewrite.RewritePattern;
@@ -63,7 +62,7 @@ pub const RewritePatternSet = struct {
 
     pub fn seal(self: *RewritePatternSet) !void {
         if (self.index != null) return;
-        std.mem.sort(RewritePattern, self.patterns.items, {}, RewritePattern.lessThan);
+        std.mem.sortUnstable(RewritePattern, self.patterns.items, {}, RewritePattern.lessThan);
         const limits = try PatternIndex.Limits.inspect(self.patterns.items);
         var index = try PatternIndex.init(self.allocator, limits);
         errdefer index.deinit(self.allocator);

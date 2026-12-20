@@ -1,11 +1,12 @@
 const std = @import("std");
-const ir = @import("../core/root.zig");
+const ir = @import("core");
+const vocabulary = @import("work");
 const rewrite = ir.rewrite;
 const pass = @import("pass/root.zig");
 const conversion = @import("conversion.zig");
 const effects = @import("effects.zig");
 const registry = @import("pipeline.zig");
-const dialects = @import("../dialects/root.zig");
+const dialects = @import("dialects");
 
 const arith = dialects.ArithDialect;
 const CmpPredicate = dialects.arith.CmpPredicate;
@@ -100,8 +101,6 @@ pub const PatternPopulationBounds = struct {
     bytes: u64,
 };
 
-/// Reservation for the default builtin/fold population, registered dialect
-/// patterns, and the caller's extra specs. This only reads population inputs.
 pub fn patternPopulationBounds(
     context: *ir.Context,
     extra: []const rewrite.RewritePatternSpec,
@@ -226,8 +225,11 @@ const CanonicalizationPatternCatalog = struct {
         op: *ir.Operation,
         rewriter: *rewrite.PatternRewriter,
     ) bool {
-        if (std.mem.eql(u8, op.name.name, scf.IfOp.operation_name)) {
+        if (op.isOp(scf.IfOp)) {
             return self.include_builtin_patterns and rewriteScfIf(op, rewriter) == .success;
+        }
+        if (op.isOp(scf.ForOp)) {
+            return self.include_builtin_patterns and rewriteScfFor(op, rewriter) == .success;
         }
         if (!effects.permitsRepeatableExpression(op)) return false;
         if (arith_operation_index.get(op.name.name)) |route_index| {
@@ -253,7 +255,7 @@ const CanonicalizationPatternCatalog = struct {
             else
                 registeredDialectPatterns(self.ctx, dialect_name);
             for (patterns) |*pattern| {
-                if (!std.mem.eql(u8, pattern.spec.root_op_name, op.name.name)) continue;
+                if (!op.name.isNamedKey(pattern.root_key, pattern.spec.root_op_name)) continue;
                 if (rewrite.tryApplyRewritePattern(pattern, op, rewriter)) {
                     return true;
                 }
@@ -304,7 +306,7 @@ const CanonicalizationPatternCatalog = struct {
             (!self.arith_patterns_are_static or route.has_dialect_pattern))
         {
             for (self.arith_patterns) |*pattern| {
-                if (!std.mem.eql(u8, pattern.spec.root_op_name, op.name.name)) continue;
+                if (!op.name.isNamedKey(pattern.root_key, pattern.spec.root_op_name)) continue;
                 if (rewrite.tryApplyRewritePattern(pattern, op, rewriter)) {
                     return true;
                 }
@@ -368,8 +370,11 @@ const CanonicalizationPatterns = struct {
         op: *ir.Operation,
         rewriter: *rewrite.PatternRewriter,
     ) bool {
-        if (std.mem.eql(u8, op.name.name, scf.IfOp.operation_name)) {
+        if (op.isOp(scf.IfOp)) {
             return self.include_scf and rewriteScfIf(op, rewriter) == .success;
+        }
+        if (op.isOp(scf.ForOp)) {
+            return self.include_scf and rewriteScfFor(op, rewriter) == .success;
         }
         if (!effects.permitsRepeatableExpression(op)) return false;
         for (self.patterns.getMatchingPatterns(op)) |*pattern| {
@@ -383,7 +388,7 @@ pub fn CanonicalizationPass(comptime spec: CanonicalizationPassSpec) type {
     return struct {
         pub fn init() pass.Pass {
             return .{
-                .name = spec.name,
+                .name = .of(spec.name),
                 .description = spec.description,
                 .run_fn = run,
                 .mutation_scope = spec.mutation_scope,
@@ -402,12 +407,13 @@ pub fn CanonicalizationPass(comptime spec: CanonicalizationPassSpec) type {
                     &patterns,
                     spec.include_builtin_patterns,
                     spec.include_registered_fold_patterns,
-                ) catch return .failure;
+                ) catch |err| return ctx.fail(err, null, "populating the initial canonicalization patterns");
                 if (spec.include_registered_canonicalization_patterns) {
-                    populateRegisteredCanonicalizationPatterns(ctx.ir_ctx, &patterns) catch return .failure;
+                    populateRegisteredCanonicalizationPatterns(ctx.ir_ctx, &patterns) catch |err|
+                        return ctx.fail(err, null, "populating the registered canonicalization patterns");
                 }
-                populate(&patterns) catch return .failure;
-                patterns.seal() catch return .failure;
+                populate(&patterns) catch |err| return ctx.fail(err, null, "populating the pass's own patterns");
+                patterns.seal() catch |err| return ctx.fail(err, null, "sealing the canonicalization patterns");
 
                 if (patterns.count() > 0) {
                     var source = CanonicalizationPatterns{
@@ -421,7 +427,8 @@ pub fn CanonicalizationPass(comptime spec: CanonicalizationPassSpec) type {
                         &source,
                         spec.greedy_config,
                     );
-                    if (observeGreedyResult(ctx, result) == .failure) return .failure;
+                    const observed = observeGreedyResult(ctx, result, spec.greedy_config);
+                    if (observed == .failure) return observed;
                     changed = changed or result.changed;
                 }
             } else {
@@ -439,7 +446,8 @@ pub fn CanonicalizationPass(comptime spec: CanonicalizationPassSpec) type {
                         &catalog,
                         spec.greedy_config,
                     );
-                    if (observeGreedyResult(ctx, result) == .failure) return .failure;
+                    const observed = observeGreedyResult(ctx, result, spec.greedy_config);
+                    if (observed == .failure) return observed;
                     changed = changed or result.changed;
                 }
             }
@@ -459,7 +467,11 @@ pub fn CanonicalizationPass(comptime spec: CanonicalizationPassSpec) type {
     };
 }
 
-fn observeGreedyResult(ctx: *pass.PassContext, result: conversion.GreedyRewriteResult) pass.PassResult {
+fn observeGreedyResult(
+    ctx: *pass.PassContext,
+    result: conversion.GreedyRewriteResult,
+    config: conversion.GreedyRewriteConfig,
+) pass.PassResult {
     if (result.changed) ctx.markModified();
     if (ctx.analysis_cache.accounting) |ledger| {
         if (result.termination == .iteration_limit or result.termination == .rewrite_limit) {
@@ -468,9 +480,25 @@ fn observeGreedyResult(ctx: *pass.PassContext, result: conversion.GreedyRewriteR
         ledger.observeCounters(.{
             .successful_rewrites = result.rewrites,
             .rewrite_iterations = result.iterations,
-        }) catch return .failure;
+        }) catch |err| return ctx.fail(err, null, "recording the rewrite counters");
     }
-    return if (result.termination == .converged) .success else .failure;
+    return switch (result.termination) {
+        .converged => .success,
+        .iteration_limit => ctx.failExceeding(error.RewriteIterationLimit, null, "rewriting to a fixed point", .{
+            .bound = "greedy rewrite iterations",
+            .limit = config.max_iterations,
+            .in_use = result.iterations,
+            .request = 1,
+        }),
+        .rewrite_limit => ctx.failExceeding(error.RewriteLimit, null, "rewriting to a fixed point", .{
+            .bound = "greedy rewrites",
+            .limit = config.max_rewrites,
+            .in_use = result.rewrites,
+            .request = 1,
+        }),
+        .invalid_context => ctx.fail(error.InvalidRewriteContext, null, "walking the operations to rewrite"),
+        .invalid_patterns => ctx.fail(error.InvalidRewritePatterns, null, "sealing the greedy rewrite's patterns"),
+    };
 }
 
 pub fn createCanonicalizationPass() pass.Pass {
@@ -494,6 +522,7 @@ pub const builtin_canonicalization_patterns = [_]rewrite.RewritePattern{
     rewrite.RewritePattern.init(.{ .name = "choir-arith-cast-fold", .root_op_name = arith.CastOp.operation_name, .benefit = 10, .products = .none }, rewriteArithCast),
     rewrite.RewritePattern.init(.{ .name = "choir-arith-bitcast-fold", .root_op_name = arith.BitcastOp.operation_name, .benefit = 10, .products = .none }, rewriteArithBitcast),
     rewrite.RewritePattern.init(.{ .name = "choir-arith-select-fold", .root_op_name = arith.SelectOp.operation_name, .benefit = 10, .products = .{ .operations = &.{arith.NotOp.operation_name} } }, rewriteArithSelect),
+    rewrite.RewritePattern.init(.{ .name = "choir-scf-for-fold", .root_op_name = scf.ForOp.operation_name, .benefit = 10, .products = .none }, rewriteScfFor),
 };
 
 const BuiltinPatternIndex = struct {
@@ -688,7 +717,7 @@ fn populateRegisteredFoldPatternsReserved(
     }
     if (op_names.items.len != expected_count) return error.OperationRegistryChanged;
 
-    std.mem.sort([]const u8, op_names.items, {}, byte_slice_less_than);
+    std.mem.sortUnstable([]const u8, op_names.items, {}, byte_slice_less_than);
 
     for (op_names.items) |op_name| {
         try patterns.add(rewrite.RewritePattern.init(registeredFoldPatternSpec(op_name), rewriteFoldInterface));
@@ -738,7 +767,7 @@ pub fn populateRegisteredCanonicalizationPatterns(ctx: *ir.Context, patterns: *r
         }
     }
 
-    std.mem.sort(RegisteredDialect, registered.items, {}, registered_dialect_less_than);
+    std.mem.sortUnstable(RegisteredDialect, registered.items, {}, registered_dialect_less_than);
 
     for (registered.items) |entry| {
         try patterns.ensureUnusedCapacity(entry.vtable.patterns.len);
@@ -803,10 +832,79 @@ pub fn isTriviallyDead(op: *ir.Operation) bool {
 fn rewriteScfIf(op: *ir.Operation, rewriter: *rewrite.PatternRewriter) rewrite.PatternResult {
     const if_op = scf.IfOp{ .op = op };
     const condition = constantBoolFromValue(if_op.getCondition()) orelse return .failure;
-    if (op.getNumResults() == 0) {
-        return rewriteEffectlessConstantIf(if_op, condition, rewriter);
+    const selected = selectedIfBlock(if_op, condition) orelse {
+        if (op.getNumResults() != 0) return .failure;
+        rewriter.eraseOp(op) catch return .failure;
+        return .success;
+    };
+    if (selected.operations.head == null) {
+        if (op.getNumResults() != 0) return .failure;
+        rewriter.eraseOp(op) catch return .failure;
+        return .success;
     }
-    return rewriteYieldOnlyConstantIf(if_op, condition, rewriter);
+    return spliceBody(op, selected, rewriter);
+}
+
+fn rewriteScfFor(op: *ir.Operation, rewriter: *rewrite.PatternRewriter) rewrite.PatternResult {
+    const loop = scf.ForOp{ .op = op };
+    if (op.getNumOperands() < 3) return .failure;
+    const lower = constantIntFromValue(loop.getLowerBound()) orelse return .failure;
+    const upper = constantIntFromValue(loop.getUpperBound()) orelse return .failure;
+    const step = constantIntFromValue(loop.getStep()) orelse return .failure;
+    if (lower < 0 or upper < 0 or step <= 0) return .failure;
+    const initial = loop.getInitArgs();
+    if (initial.len != op.getNumResults()) return .failure;
+    if (lower >= upper) {
+        rewriter.replaceOp(op, initial) catch return .failure;
+        return .success;
+    }
+    const second = std.math.add(i64, lower, step) catch return .failure;
+    if (second < upper) return .failure;
+
+    const body = loop.getBodyBlock();
+    if (body.arguments.items.len != initial.len + 1) return .failure;
+    if (!splices(op, body)) return .failure;
+    rewriter.replaceAllUsesWith(body.arguments.items[0], loop.getLowerBound()) catch return .failure;
+    for (body.arguments.items[1..], initial) |carried, start| {
+        rewriter.replaceAllUsesWith(carried, start) catch return .failure;
+    }
+    return spliceBody(op, body, rewriter);
+}
+
+fn splices(op: *ir.Operation, body: *ir.Block) bool {
+    const yield = yieldTerminator(body) orelse return false;
+    if (yield.operands.items.len != op.getNumResults()) return false;
+    var member: ?*ir.Operation = @ptrCast(@alignCast(body.operations.head));
+    while (member) |inner| : (member = inner.next_op) {
+        if (inner.successors.items.len != 0) return false;
+    }
+    return true;
+}
+
+fn spliceBody(op: *ir.Operation, body: *ir.Block, rewriter: *rewrite.PatternRewriter) rewrite.PatternResult {
+    if (!splices(op, body)) return .failure;
+    const yield = yieldTerminator(body).?;
+    const yielded = rewriter.allocator.alloc(*ir.Value, yield.operands.items.len) catch return .failure;
+    defer rewriter.allocator.free(yielded);
+    var member: ?*ir.Operation = @ptrCast(@alignCast(body.operations.head));
+    while (member) |inner| {
+        if (inner == yield) break;
+        const next = inner.next_op;
+        inner.moveBefore(op) catch return .failure;
+        member = next;
+    }
+    for (yield.operands.items, yielded) |operand, *value| {
+        value.* = rewriter.getRemappedValue(operand.value);
+    }
+    rewriter.replaceOp(op, yielded) catch return .failure;
+    return .success;
+}
+
+fn yieldTerminator(block: *ir.Block) ?*ir.Operation {
+    const last = block.operations.tail orelse return null;
+    const op: *ir.Operation = @ptrCast(@alignCast(last));
+    if (!op.isOp(scf.YieldOp)) return null;
+    return op;
 }
 
 fn rewriteFoldInterface(op: *ir.Operation, rewriter: *rewrite.PatternRewriter) rewrite.PatternResult {
@@ -1017,7 +1115,7 @@ fn rewriteArithNot(op: *ir.Operation, rewriter: *rewrite.PatternRewriter) rewrit
 
     const def_any = input.getDefiningOp() orelse return .failure;
     const def_op: *ir.Operation = @ptrCast(@alignCast(def_any));
-    if (!std.mem.eql(u8, def_op.name.name, arith.NotOp.operation_name)) return .failure;
+    if (!def_op.isOp(arith.NotOp)) return .failure;
     const inner_not = arith.NotOp{ .op = def_op };
     const result = rewriteSameTypeForwarding(op, inner_not.getInput(), rewriter);
     if (result != .success) return result;
@@ -1144,67 +1242,15 @@ fn cmpSelfResult(predicate_value: CmpPredicate, ty: ir.Type) ?bool {
     };
 }
 
-fn rewriteEffectlessConstantIf(
-    if_op: scf.IfOp,
-    condition: bool,
-    rewriter: *rewrite.PatternRewriter,
-) rewrite.PatternResult {
-    const selected = selectedIfBlock(if_op, condition) orelse {
-        rewriter.eraseOp(if_op.op) catch return .failure;
-        return .success;
-    };
-    if (!blockIsEmptyOrZeroYield(selected)) return .failure;
-    rewriter.eraseOp(if_op.op) catch return .failure;
-    return .success;
-}
-
-fn rewriteYieldOnlyConstantIf(
-    if_op: scf.IfOp,
-    condition: bool,
-    rewriter: *rewrite.PatternRewriter,
-) rewrite.PatternResult {
-    const selected = selectedIfBlock(if_op, condition) orelse return .failure;
-    const yield = singleYieldOp(selected) orelse return .failure;
-    if (yield.operands.items.len != if_op.op.getNumResults()) return .failure;
-
-    const values = rewriter.allocator.alloc(*ir.Value, yield.operands.items.len) catch return .failure;
-    defer rewriter.allocator.free(values);
-
-    for (yield.operands.items, 0..) |operand, index| {
-        const value = operand.value;
-        if (valueDefinedWithinOp(value, if_op.op)) return .failure;
-        values[index] = value;
-    }
-
-    rewriter.replaceOp(if_op.op, values) catch return .failure;
-    return .success;
-}
-
 fn selectedIfBlock(if_op: scf.IfOp, condition: bool) ?*ir.Block {
     if (condition) return if_op.getThenBlock();
     return if_op.getElseBlock();
 }
 
-fn blockIsEmptyOrZeroYield(block: *ir.Block) bool {
-    const first = block.operations.head orelse return true;
-    const op: *ir.Operation = @ptrCast(@alignCast(first));
-    if (op.next_op != null) return false;
-    if (!std.mem.eql(u8, op.name.name, scf.YieldOp.operation_name)) return false;
-    return op.operands.items.len == 0;
-}
-
-fn singleYieldOp(block: *ir.Block) ?*ir.Operation {
-    const first = block.operations.head orelse return null;
-    const op: *ir.Operation = @ptrCast(@alignCast(first));
-    if (op.next_op != null) return null;
-    if (!std.mem.eql(u8, op.name.name, scf.YieldOp.operation_name)) return null;
-    return op;
-}
-
 fn constantBoolFromValue(value: *ir.Value) ?bool {
     const def_any = value.getDefiningOp() orelse return null;
     const def_op: *ir.Operation = @ptrCast(@alignCast(def_any));
-    if (!std.mem.eql(u8, def_op.name.name, arith.ConstantOp.operation_name)) return null;
+    if (!def_op.isOp(arith.ConstantOp)) return null;
     if (def_op.getAttrAs(ir.Attribute.BoolAttr, "value")) |bool_attr| return bool_attr.getValue();
     if (def_op.getAttrAs(ir.Attribute.IntegerAttr, "value")) |int_attr| {
         const int_value = int_attr.getValue();
@@ -1218,13 +1264,15 @@ fn constantIntFromValue(value: *ir.Value) ?i64 {
     if (!isIntegerLikeType(value.type)) return null;
     const def_any = value.getDefiningOp() orelse return null;
     const def_op: *ir.Operation = @ptrCast(@alignCast(def_any));
-    if (!std.mem.eql(u8, def_op.name.name, arith.ConstantOp.operation_name)) return null;
+    if (!def_op.isOp(arith.ConstantOp)) return null;
     const int_attr = def_op.getAttrAs(ir.Attribute.IntegerAttr, "value") orelse return null;
     return int_attr.getValue();
 }
 
 fn constantIntEquals(value: *ir.Value, expected: i64) bool {
-    return (constantIntFromValue(value) orelse return false) == expected;
+    const found = constantIntFromValue(value) orelse return false;
+    const bits = dialects.arith.scalarBitWidth(dialects.arith.scalarKindFromType(value.type).?);
+    return dialects.arith.scalar.maskToBits(found, bits) == dialects.arith.scalar.maskToBits(expected, bits);
 }
 
 fn constantBoolEquals(value: *ir.Value, expected: bool) bool {
@@ -1237,7 +1285,7 @@ fn isBoolType(ty: ir.Type) bool {
 
 fn isIntegerLikeType(ty: ir.Type) bool {
     const kind = dialects.arith.scalarKindFromType(ty) orelse return false;
-    return dialects.arith.scalarKindIsSignedInteger(kind);
+    return dialects.arith.scalarKindIsInteger(kind);
 }
 
 fn isFloatLikeType(ty: ir.Type) bool {
@@ -1342,6 +1390,244 @@ fn appendUser(ctx: *ir.Context, block: *ir.Block, loc: ir.Location, value: *ir.V
     return user;
 }
 
+fn expectIntegerIdentities(kind: dialects.arith.ScalarKind) !void {
+    const testing = std.testing;
+    const test_dialect = @import("dialects_fixture");
+    const allocator = testing.allocator;
+
+    var ctx = try ir.Context.init(allocator, ir.Context.Limits.testing);
+    defer ctx.deinit(allocator);
+
+    const loc = ir.Location.getUnknown();
+    const integer_type = try arith.getScalarType(&ctx, kind);
+    const bits = dialects.arith.scalarBitWidth(kind);
+    const all_ones_bits: i64 = if (dialects.arith.scalarKindIsSignedInteger(kind) or bits == 64) -1 else (@as(i64, 1) << @intCast(bits)) - 1;
+
+    const module = try test_dialect.TestDialect.ModuleOp.create(&ctx, loc);
+    const block = module.getBodyBlock();
+    const value = try block.addArgument(integer_type, loc);
+
+    const zero = try arith.ConstantOp.createInt(&ctx, loc, integer_type, 0);
+    try block.addOperation(zero.op);
+    const one = try arith.ConstantOp.createInt(&ctx, loc, integer_type, 1);
+    try block.addOperation(one.op);
+    const all_ones = try arith.ConstantOp.createInt(&ctx, loc, integer_type, all_ones_bits);
+    try block.addOperation(all_ones.op);
+
+    const add_rhs = try arith.AddOp.create(&ctx, loc, value, zero.getResult());
+    try block.addOperation(add_rhs.op);
+    const add_rhs_user = try appendUser(&ctx, block, loc, add_rhs.getResult());
+
+    const add_lhs = try arith.AddOp.create(&ctx, loc, zero.getResult(), value);
+    try block.addOperation(add_lhs.op);
+    const add_lhs_user = try appendUser(&ctx, block, loc, add_lhs.getResult());
+
+    const sub_rhs = try arith.SubOp.create(&ctx, loc, value, zero.getResult());
+    try block.addOperation(sub_rhs.op);
+    const sub_rhs_user = try appendUser(&ctx, block, loc, sub_rhs.getResult());
+
+    const sub_same = try arith.SubOp.create(&ctx, loc, value, value);
+    try block.addOperation(sub_same.op);
+    const sub_same_user = try appendUser(&ctx, block, loc, sub_same.getResult());
+
+    const mul_rhs = try arith.MulOp.create(&ctx, loc, value, one.getResult());
+    try block.addOperation(mul_rhs.op);
+    const mul_rhs_user = try appendUser(&ctx, block, loc, mul_rhs.getResult());
+
+    const mul_lhs = try arith.MulOp.create(&ctx, loc, one.getResult(), value);
+    try block.addOperation(mul_lhs.op);
+    const mul_lhs_user = try appendUser(&ctx, block, loc, mul_lhs.getResult());
+
+    const mul_zero_rhs = try arith.MulOp.create(&ctx, loc, value, zero.getResult());
+    try block.addOperation(mul_zero_rhs.op);
+    const mul_zero_rhs_user = try appendUser(&ctx, block, loc, mul_zero_rhs.getResult());
+
+    const mul_zero_lhs = try arith.MulOp.create(&ctx, loc, zero.getResult(), value);
+    try block.addOperation(mul_zero_lhs.op);
+    const mul_zero_lhs_user = try appendUser(&ctx, block, loc, mul_zero_lhs.getResult());
+
+    const div_rhs = try arith.DivOp.create(&ctx, loc, value, one.getResult());
+    try block.addOperation(div_rhs.op);
+    const div_rhs_user = try appendUser(&ctx, block, loc, div_rhs.getResult());
+
+    const and_rhs = try arith.AndOp.create(&ctx, loc, value, all_ones.getResult());
+    try block.addOperation(and_rhs.op);
+    const and_rhs_user = try appendUser(&ctx, block, loc, and_rhs.getResult());
+
+    const and_same = try arith.AndOp.create(&ctx, loc, value, value);
+    try block.addOperation(and_same.op);
+    const and_same_user = try appendUser(&ctx, block, loc, and_same.getResult());
+
+    const and_zero = try arith.AndOp.create(&ctx, loc, value, zero.getResult());
+    try block.addOperation(and_zero.op);
+    const and_zero_user = try appendUser(&ctx, block, loc, and_zero.getResult());
+
+    const or_rhs = try arith.OrOp.create(&ctx, loc, value, zero.getResult());
+    try block.addOperation(or_rhs.op);
+    const or_rhs_user = try appendUser(&ctx, block, loc, or_rhs.getResult());
+
+    const or_same = try arith.OrOp.create(&ctx, loc, value, value);
+    try block.addOperation(or_same.op);
+    const or_same_user = try appendUser(&ctx, block, loc, or_same.getResult());
+
+    const or_all_ones = try arith.OrOp.create(&ctx, loc, all_ones.getResult(), value);
+    try block.addOperation(or_all_ones.op);
+    const or_all_ones_user = try appendUser(&ctx, block, loc, or_all_ones.getResult());
+
+    const xor_lhs = try arith.XorOp.create(&ctx, loc, zero.getResult(), value);
+    try block.addOperation(xor_lhs.op);
+    const xor_lhs_user = try appendUser(&ctx, block, loc, xor_lhs.getResult());
+
+    const xor_same = try arith.XorOp.create(&ctx, loc, value, value);
+    try block.addOperation(xor_same.op);
+    const xor_same_user = try appendUser(&ctx, block, loc, xor_same.getResult());
+
+    const shl_rhs = try arith.ShlOp.create(&ctx, loc, value, zero.getResult());
+    try block.addOperation(shl_rhs.op);
+    const shl_rhs_user = try appendUser(&ctx, block, loc, shl_rhs.getResult());
+
+    const shr_rhs_user = if (dialects.arith.scalarKindIsSignedInteger(kind)) user: {
+        const shr_rhs = try arith.ShrOp.create(&ctx, loc, value, zero.getResult());
+        try block.addOperation(shr_rhs.op);
+        break :user try appendUser(&ctx, block, loc, shr_rhs.getResult());
+    } else null;
+
+    const ushr_rhs = try arith.UshrOp.create(&ctx, loc, value, zero.getResult());
+    try block.addOperation(ushr_rhs.op);
+    const ushr_rhs_user = try appendUser(&ctx, block, loc, ushr_rhs.getResult());
+
+    var manager = pass.PassManager.init(allocator);
+    defer manager.deinit();
+    try manager.addPass(createCanonicalizationPass());
+
+    try testing.expect(manager.run(module.op, &ctx) == .success);
+    try testing.expect(add_rhs_user.getOperand(0).? == value);
+    try testing.expect(add_lhs_user.getOperand(0).? == value);
+    try testing.expect(sub_rhs_user.getOperand(0).? == value);
+    try testing.expectEqual(@as(i64, 0), constantIntFromValue(sub_same_user.getOperand(0).?).?);
+    try testing.expect(mul_rhs_user.getOperand(0).? == value);
+    try testing.expect(mul_lhs_user.getOperand(0).? == value);
+    try testing.expect(mul_zero_rhs_user.getOperand(0).? == zero.getResult());
+    try testing.expect(mul_zero_lhs_user.getOperand(0).? == zero.getResult());
+    try testing.expect(div_rhs_user.getOperand(0).? == value);
+    try testing.expect(and_rhs_user.getOperand(0).? == value);
+    try testing.expect(and_same_user.getOperand(0).? == value);
+    try testing.expect(and_zero_user.getOperand(0).? == zero.getResult());
+    try testing.expect(or_rhs_user.getOperand(0).? == value);
+    try testing.expect(or_same_user.getOperand(0).? == value);
+    try testing.expect(or_all_ones_user.getOperand(0).? == all_ones.getResult());
+    try testing.expect(xor_lhs_user.getOperand(0).? == value);
+    try testing.expectEqual(@as(i64, 0), constantIntFromValue(xor_same_user.getOperand(0).?).?);
+    try testing.expect(shl_rhs_user.getOperand(0).? == value);
+    if (shr_rhs_user) |user| try testing.expect(user.getOperand(0).? == value);
+    try testing.expect(ushr_rhs_user.getOperand(0).? == value);
+    try testing.expectEqual(
+        @as(usize, 0),
+        ir.inspection.countOperationsNamed(module.op, arith.AddOp.operation_name),
+    );
+    try testing.expectEqual(
+        @as(usize, 0),
+        ir.inspection.countOperationsNamed(module.op, arith.SubOp.operation_name),
+    );
+    try testing.expectEqual(
+        @as(usize, 0),
+        ir.inspection.countOperationsNamed(module.op, arith.MulOp.operation_name),
+    );
+    try testing.expectEqual(
+        @as(usize, 0),
+        ir.inspection.countOperationsNamed(module.op, arith.DivOp.operation_name),
+    );
+    try testing.expectEqual(
+        @as(usize, 0),
+        ir.inspection.countOperationsNamed(module.op, arith.AndOp.operation_name),
+    );
+    try testing.expectEqual(
+        @as(usize, 0),
+        ir.inspection.countOperationsNamed(module.op, arith.OrOp.operation_name),
+    );
+    try testing.expectEqual(
+        @as(usize, 0),
+        ir.inspection.countOperationsNamed(module.op, arith.XorOp.operation_name),
+    );
+    try testing.expectEqual(
+        @as(usize, 0),
+        ir.inspection.countOperationsNamed(module.op, arith.ShlOp.operation_name),
+    );
+    try testing.expectEqual(
+        @as(usize, 0),
+        ir.inspection.countOperationsNamed(module.op, arith.ShrOp.operation_name),
+    );
+    try testing.expectEqual(
+        @as(usize, 0),
+        ir.inspection.countOperationsNamed(module.op, arith.UshrOp.operation_name),
+    );
+}
+
+fn checkConstantFor(lower: i64, upper: i64, step: i64, folds: bool, trips: usize) !void {
+    const testing = std.testing;
+    const test_dialect = @import("dialects_fixture");
+    const allocator = testing.allocator;
+
+    var ctx = try ir.Context.init(allocator, ir.Context.Limits.testing);
+    defer ctx.deinit(allocator);
+    try dialects.registerAllDialects(&ctx);
+
+    const loc = ir.Location.getUnknown();
+    const index_type = try arith.getIndexType(&ctx);
+    const word = try arith.getScalarType(&ctx, .i64);
+
+    const module = try test_dialect.TestDialect.ModuleOp.create(&ctx, loc);
+    const block = module.getBodyBlock();
+    const start = try block.addArgument(word, loc);
+    const addend = try block.addArgument(word, loc);
+    const bounds = [_]i64{ lower, upper, step };
+    var values: [3]*ir.Value = undefined;
+    for (bounds, &values) |bound, *value| {
+        const constant = try arith.ConstantOp.createInt(&ctx, loc, index_type, bound);
+        try block.addOperation(constant.op);
+        value.* = constant.getResult();
+    }
+
+    const loop = try scf.ForOp.create(&ctx, loc, values[0], values[1], values[2], &.{start}, &.{word});
+    try block.addOperation(loop.op);
+    const body = loop.getBodyBlock();
+    const widened = try arith.CastOp.create(&ctx, loc, loop.getInductionVar(), word);
+    try body.addOperation(widened.op);
+    const sum = try arith.AddOp.create(&ctx, loc, loop.getIterArgs()[0], addend);
+    try body.addOperation(sum.op);
+    const total = try arith.AddOp.create(&ctx, loc, sum.getResult(), widened.getResult());
+    try body.addOperation(total.op);
+    try body.addOperation((try scf.YieldOp.create(&ctx, loc, &.{total.getResult()})).op);
+
+    var builder = ir.OperationBuilder.init(&ctx);
+    var user_state = ir.Operation.State.init("test.user", loc);
+    user_state.addOperands(&.{loop.getResult(0).?});
+    const user = try builder.create(user_state);
+    try block.addOperation(user);
+
+    var manager = pass.PassManager.init(allocator);
+    defer manager.deinit();
+    try manager.addPass(createCanonicalizationPass());
+    try testing.expect(manager.run(module.op, &ctx) == .success);
+
+    const loops = ir.inspection.countOperationsNamed(module.op, scf.ForOp.operation_name);
+    try testing.expectEqual(@as(usize, if (folds) 0 else 1), loops);
+    if (!folds) return;
+    const result = user.getOperand(0).?;
+    if (trips == 0) {
+        try testing.expect(result == start);
+        return;
+    }
+    const last: *ir.Operation = @ptrCast(@alignCast(result.getDefiningOp().?));
+    try testing.expect(last.isOp(arith.AddOp));
+    try testing.expect(last.getBlock().? == block);
+    const first: *ir.Operation = @ptrCast(@alignCast(last.getOperand(0).?.getDefiningOp().?));
+    try testing.expect(first.getOperand(0).? == start);
+    try testing.expect(first.getOperand(1).? == addend);
+    const index: *ir.Operation = @ptrCast(@alignCast(last.getOperand(1).?.getDefiningOp().?));
+    try testing.expect(index.getOperand(0).? == values[0]);
+}
+
 fn noExtraCanonicalizationPatterns(_: *rewrite.RewritePatternSet) !void {}
 
 fn checkCanonicalizationTermination(
@@ -1351,8 +1637,7 @@ fn checkCanonicalizationTermination(
     exhausted: bool,
     invalid: bool,
 ) !void {
-    const revision = @import("../product/revision/root.zig");
-    const fixture = @import("../dialects/fixture/root.zig");
+    const fixture = @import("dialects_fixture");
     const allocator = std.testing.allocator;
     var context = try ir.Context.init(allocator, ir.Context.Limits.testing);
     defer context.deinit(allocator);
@@ -1367,7 +1652,7 @@ fn checkCanonicalizationTermination(
     const foreign_op = try foreign.createOperation(foreign_state);
     if (invalid) try block.addOperation(foreign_op);
     defer if (invalid) block.detachOperation(foreign_op);
-    const ledger = try revision.AccountingV1.create(allocator, .{
+    const ledger = try vocabulary.AccountingV1.create(allocator, .{
         .allowance = .uniform(std.math.maxInt(u64)),
         .workspace = 1 << 20,
         .events = 16,
@@ -1383,10 +1668,7 @@ fn checkCanonicalizationTermination(
         .cleanup_dead_ops = false,
     }).init());
     const result = manager.runWithAnalysisCache(module.op, &context, &cache, .{ .max_threads = 1 });
-    try std.testing.expectEqual(
-        if (exhausted or invalid) pass.PassResult.failure else .success,
-        result,
-    );
+    try std.testing.expect((result == .failure) == (exhausted or invalid));
     try checkTerminationReceipt(&manager, ledger, add_rewrite, exhausted, invalid);
     try std.testing.expect(user.getOperand(0).? == block.arguments.items[0]);
     try std.testing.expectEqual(
@@ -1397,15 +1679,14 @@ fn checkCanonicalizationTermination(
 
 fn checkTerminationReceipt(
     manager: *const pass.PassManager,
-    ledger: *@import("../product/revision/root.zig").AccountingV1,
+    ledger: *vocabulary.AccountingV1,
     add_rewrite: bool,
     exhausted: bool,
     invalid: bool,
 ) !void {
-    const revision = @import("../product/revision/root.zig");
     const receipt = ledger.view();
-    const ordinary: revision.receipt.Outcome = if (invalid) .rejected else .running;
-    const outcome: revision.receipt.Outcome = if (exhausted) .exhausted else ordinary;
+    const ordinary: vocabulary.Outcome = if (invalid) .rejected else .running;
+    const outcome: vocabulary.Outcome = if (exhausted) .exhausted else ordinary;
     try std.testing.expectEqual(outcome, receipt.outcome);
     try std.testing.expectEqual(
         @intFromBool(add_rewrite),

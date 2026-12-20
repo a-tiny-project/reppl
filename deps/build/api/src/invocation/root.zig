@@ -1,5 +1,3 @@
-//! The validated build invocation supplied by the shared compiler launcher.
-
 pub const record = @import("record.zig");
 pub const arguments = @import("arguments.zig");
 pub const environment = @import("environment.zig");

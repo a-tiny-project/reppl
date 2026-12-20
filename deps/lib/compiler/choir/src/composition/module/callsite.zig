@@ -12,8 +12,8 @@ pub const CallSiteSpec = struct {
     runtime_import: []const u8,
     callee: source.FragmentId,
     callee_export: []const u8,
-    inputs: []const source.BoundaryId,
-    outputs: []const source.BoundaryId,
+    inputs: []const source.Port,
+    outputs: []const source.Port,
     abi_version: u32,
     provenance: source.ProvenanceSpec,
 };
@@ -26,8 +26,8 @@ pub const CallSite = struct {
     runtime_import: []const u8,
     callee: source.FragmentId,
     callee_export: []const u8,
-    inputs: []const source.BoundaryId,
-    outputs: []const source.BoundaryId,
+    inputs: []const source.Port,
+    outputs: []const source.Port,
     abi_version: u32,
     provenance: source.Provenance,
 
@@ -40,10 +40,10 @@ pub const CallSite = struct {
         errdefer allocator.free(runtime_import);
         const callee_export = try allocator.dupe(u8, spec.callee_export);
         errdefer allocator.free(callee_export);
-        const inputs = try source.slice.dupeOrEmpty(source.BoundaryId, allocator, spec.inputs);
-        errdefer source.slice.freeOrEmpty(source.BoundaryId, allocator, inputs);
-        const outputs = try source.slice.dupeOrEmpty(source.BoundaryId, allocator, spec.outputs);
-        errdefer source.slice.freeOrEmpty(source.BoundaryId, allocator, outputs);
+        const inputs = try source.slice.dupeOrEmpty(source.Port, allocator, spec.inputs);
+        errdefer source.slice.freeOrEmpty(source.Port, allocator, inputs);
+        const outputs = try source.slice.dupeOrEmpty(source.Port, allocator, spec.outputs);
+        errdefer source.slice.freeOrEmpty(source.Port, allocator, outputs);
         return .{
             .id = spec.id,
             .name = name,
@@ -61,8 +61,8 @@ pub const CallSite = struct {
 
     pub fn deinit(self: *CallSite, allocator: Allocator) void {
         self.provenance.deinit(allocator);
-        source.slice.freeOrEmpty(source.BoundaryId, allocator, self.outputs);
-        source.slice.freeOrEmpty(source.BoundaryId, allocator, self.inputs);
+        source.slice.freeOrEmpty(source.Port, allocator, self.outputs);
+        source.slice.freeOrEmpty(source.Port, allocator, self.inputs);
         allocator.free(self.callee_export);
         allocator.free(self.runtime_import);
         allocator.free(self.caller_export);

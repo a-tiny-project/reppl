@@ -1,5 +1,3 @@
-const std = @import("std");
-
 pub fn bitCast(comptime D: type, value: anytype) D.Vector {
     if (@bitSizeOf(@TypeOf(value)) / 8 != D.byte_count) {
         @compileError("bitCast requires equal source and destination byte sizes");

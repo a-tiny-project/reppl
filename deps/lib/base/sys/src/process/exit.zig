@@ -1,15 +1,8 @@
-//! Waits for an unreaped child to exit or for a wake descriptor to turn
-//! readable, without a polling sleep. Linux watches the child through a pidfd
-//! (5.3 or later) and darwin through a kqueue's EVFILT_PROC/NOTE_EXIT. Where
-//! neither opens, and where the caller has no wake descriptor, every wait is
-//! bounded instead: it returns within `bound_ms`, so a caller that checks its
-//! child after each wait behaves as a 10 ms poll did.
-
 const std = @import("std");
 const builtin = @import("builtin");
 const inspect = @import("inspect/root.zig");
-const time = @import("../time.zig");
-const fd = @import("../fd.zig");
+const time = @import("../time/time.zig");
+const fd = @import("../fs/fd.zig");
 
 const posix = std.posix;
 const native_os = builtin.os.tag;
@@ -18,23 +11,17 @@ const darwin = native_os.isDarwin();
 pub const bound_ms: i32 = 10;
 
 pub const Wake = enum {
-    /// The child exited. It stays unreaped for its owner.
     exited,
-    /// The wake descriptor turned readable.
     woken,
-    /// The bound passed with neither.
     bounded,
 };
 
 pub const ExitWait = struct {
-    /// A pidfd on Linux, a kqueue on darwin, or null when neither opened.
     descriptor: ?posix.fd_t,
     state: State,
 
     const State = enum { watching, exit_pending, exit_reported };
 
-    /// Watches `pid`, an unreaped child of the caller, which keeps its pid
-    /// from reuse while it is watched. Any failure leaves the wait bounded.
     pub fn open(pid: inspect.ProcessId) ExitWait {
         std.debug.assert(pid > 1);
         if (comptime native_os == .linux) {
@@ -50,11 +37,6 @@ pub const ExitWait = struct {
         self.* = undefined;
     }
 
-    /// Blocks until the child exits or `wake` turns readable. The child's
-    /// exit is reported once; later waits are bounded, so a caller that has
-    /// not yet seen the exit through its own wait checks again soon. Without
-    /// a wake descriptor the wait is bounded, because a signal that only sets
-    /// a flag could otherwise go unseen until the child exits.
     pub fn wait(self: *ExitWait, wake: ?posix.fd_t) Wake {
         switch (self.state) {
             .exit_pending => {
@@ -94,7 +76,6 @@ pub const ExitWait = struct {
         }
         const exited = std.c.errno(@as(c_int, -1)) == .SRCH;
         fd.close(queue);
-        // A child that exited before the watch reports its exit at once.
         return .{ .descriptor = null, .state = if (exited) .exit_pending else .watching };
     }
 };
@@ -104,7 +85,6 @@ fn waitLinux(pidfd: posix.fd_t, wake: posix.fd_t) Wake {
         .{ .fd = pidfd, .events = posix.POLL.IN, .revents = 0 },
         .{ .fd = wake, .events = posix.POLL.IN, .revents = 0 },
     };
-    // poll restarts after a handled signal, whose handler wrote `wake`.
     _ = posix.poll(&descriptors, -1) catch return bounded(wake);
     if (descriptors[0].revents != 0) return .exited;
     std.debug.assert(descriptors[1].revents != 0);

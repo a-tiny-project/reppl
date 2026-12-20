@@ -2,8 +2,6 @@ const std = @import("std");
 const render = @import("render.zig");
 const types = @import("types.zig");
 
-/// Adapts incremental text production to the Pretty renderer without allocating.
-/// Flushes propagate to the wrapped writer so process-boundary ordering is preserved.
 pub const TextWriter = struct {
     writer: std.Io.Writer,
     output: *std.Io.Writer,

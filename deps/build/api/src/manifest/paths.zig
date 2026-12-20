@@ -5,7 +5,6 @@ pub const Inputs = struct {
     build: *std.Build,
     walks: *manifest.source.Walks,
     files: std.ArrayList(manifest.File) = .empty,
-    /// One run per call that appends files, for `source.merge`.
     runs: manifest.source.Runs,
     references: usize = 0,
 

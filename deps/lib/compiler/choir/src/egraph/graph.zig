@@ -1,5 +1,5 @@
 const std = @import("std");
-const ir = @import("../core/root.zig");
+const ir = @import("core");
 const node_mod = @import("node.zig");
 
 pub const ClassId = node_mod.ClassId;
@@ -11,8 +11,6 @@ const Class = struct {
     rank: u8 = 0,
     nodes: std.ArrayListUnmanaged(Node) = .empty,
     values: std.ArrayListUnmanaged(ValueEntry) = .empty,
-    /// The first `settled` values are distinct, in the order they joined the class. The
-    /// values after them came from merges and may repeat a value. `settle` folds them.
     settled: u32 = 0,
 
     fn init(id: ClassId) Class {
@@ -27,13 +25,6 @@ const Class = struct {
         self.values.deinit(allocator);
     }
 
-    /// Folds the values merges appended, so that no value is in the class twice.
-    ///
-    /// The result is the list a fold at each merge would have left: every value at the
-    /// place it first joined, with the least cost and then the least order any of its
-    /// entries carried. The order is kept because a reader breaks a tie between two values
-    /// by taking the first. A class nothing was merged into is read at no cost, and the
-    /// fold works in the list's own storage.
     fn settle(self: *Class) void {
         const items = self.values.items;
         if (self.settled == items.len) return;
@@ -59,13 +50,6 @@ pub const Graph = struct {
     memo: std.AutoHashMapUnmanaged(u64, std.ArrayListUnmanaged(ClassId)) = .empty,
     stats: GraphStats = .{},
 
-    /// Cumulative allocation traffic for a graph whose rules only merge existing
-    /// classes. Counts cover all blocks together; each class and collision bucket
-    /// may grow to the entire population. Rebuild passes include terminal scans.
-    ///
-    /// A merge moves value entries and never makes one, so a class holds at most as
-    /// many as were attached to the whole graph, folded or not. Under these rules
-    /// that is one for each node.
     pub fn mergeStorageBound(
         node_count: u64,
         atoms: u64,
@@ -199,8 +183,18 @@ pub const Graph = struct {
         return self.classes.items[@intCast(root.index)].nodes.items;
     }
 
-    /// The class's values, each once, in the order they first joined it, with the least
-    /// cost and then the least order any of its entries carried.
+    pub fn retireValue(self: *Graph, id: ClassId, value: *ir.Value) void {
+        const root = self.find(id);
+        const class = &self.classes.items[@intCast(root.index)];
+        class.settle();
+        for (class.values.items, 0..) |entry, at| {
+            if (entry.value != value) continue;
+            _ = class.values.orderedRemove(at);
+            class.settled -= 1;
+            return;
+        }
+    }
+
     pub fn classValues(self: *Graph, id: ClassId) []const ValueEntry {
         const root = self.find(id);
         const class = &self.classes.items[@intCast(root.index)];
@@ -225,15 +219,11 @@ pub const Graph = struct {
             rhs_class = tmp_class;
         }
 
-        // Both lists reserve before either moves, so a refused merge changes nothing.
         try lhs_class.nodes.ensureUnusedCapacity(self.allocator, rhs_class.nodes.items.len);
         try lhs_class.values.ensureUnusedCapacity(self.allocator, rhs_class.values.items.len);
         lhs_class.nodes.appendSliceAssumeCapacity(rhs_class.nodes.items);
         rhs_class.nodes.clearRetainingCapacity();
 
-        // The moved values are appended and not compared with the class they join: that
-        // comparison cost the product of the two sizes. `settle` folds them when the class
-        // is next read. Values that join an empty class keep their settled prefix.
         if (lhs_class.values.items.len == 0) lhs_class.settled = rhs_class.settled;
         lhs_class.values.appendSliceAssumeCapacity(rhs_class.values.items);
         rhs_class.values.clearRetainingCapacity();
@@ -352,7 +342,6 @@ fn findValue(items: []ValueEntry, value: *ir.Value) ?*ValueEntry {
     return null;
 }
 
-/// Gives `existing` the lesser cost, then the lesser order, of itself and `entry`.
 fn keepCheaper(existing: *ValueEntry, entry: ValueEntry) void {
     if (entry.cost < existing.cost or
         (entry.cost == existing.cost and entry.order < existing.order))
@@ -362,14 +351,10 @@ fn keepCheaper(existing: *ValueEntry, entry: ValueEntry) void {
     }
 }
 
-/// The most unsettled entries worth comparing one by one against the settled ones. A scan
-/// compares each of them with up to `len` others. A sort orders all `len` twice, at about
-/// `log2(len)` comparisons an entry. The two cost the same at twice the logarithm.
 fn scanLimit(len: usize) usize {
     return 2 * @as(usize, std.math.log2_int_ceil(usize, @max(len, 2)));
 }
 
-/// Folds `items[settled..]` into the settled entries, one at a time. Returns the new length.
 fn foldByScan(items: []ValueEntry, settled: usize) usize {
     var kept = settled;
     for (items[settled..]) |entry| {
@@ -383,8 +368,6 @@ fn foldByScan(items: []ValueEntry, settled: usize) usize {
     return kept;
 }
 
-/// Folds every entry by sorting: equal values become neighbours, each run keeps its first
-/// entry, and the survivors return to the order they joined in. Returns the new length.
 fn foldBySort(items: []ValueEntry) usize {
     std.debug.assert(items.len <= std.math.maxInt(u32));
     for (items, 0..) |*entry, index| entry.sequence = @intCast(index);
@@ -448,7 +431,6 @@ fn checkMergeStorage(count: u32) !void {
     var retained = fixed.Monotonic.init(backing.allocator(), @intCast(bound));
     var graph = Graph.init(retained.allocator());
     defer graph.deinit();
-    // The graph compares a value's address and never reads it.
     const values = try allocator.alloc(ir.Value, count);
     defer allocator.free(values);
     for (0..count) |index| {
@@ -475,8 +457,6 @@ fn checkMergeStorage(count: u32) !void {
     try std.testing.expect(used <= bound);
 }
 
-/// The fold this graph replaced: every merge folds each moved value into the class at
-/// once. `Graph` must leave the same values, in the same order, at the same cost.
 const EagerValues = struct {
     lists: []std.ArrayListUnmanaged(ValueEntry),
 

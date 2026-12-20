@@ -2,20 +2,91 @@ const std = @import("std");
 const ir = @import("../root.zig");
 const interfaces = @import("root.zig");
 
-/// Shared premise for value-level floating operations, independent of any dialect.
 pub const ArithmeticPolicy = struct {
     exceptions_masked: bool = true,
     default_rounding: bool = true,
     environment_observable: bool = false,
+    subnormals: Subnormals = .preserve,
+    division: Rounding = .correctly_rounded,
+    square_root: Rounding = .correctly_rounded,
+    f32_basic: Basic = .strict,
+    f32_transcendental: Transcendental = .hardware,
+    shader: Shader = .strict,
+    library: Library = .hardware,
+
+    pub const Library = enum(u8) { hardware = 0, correctly_rounded = 1 };
+
+    pub const Shader = enum(u8) { strict = 0, target_native_stage = 1 };
+
+    pub const Basic = enum(u8) { strict = 0, target_native = 1 };
+
+    pub const Transcendental = enum(u8) { hardware = 0, faithful = 1 };
+
+    pub const Subnormals = enum(u8) { preserve = 0, flush_permitted = 1 };
+
+    pub const Rounding = enum(u8) { correctly_rounded = 0, approximate = 1 };
+
+    pub const layout: u8 = 4;
+    pub const law_version: u8 = 1;
+    pub const canonical_len = 2 + @typeInfo(ArithmeticPolicy).@"struct".field_names.len;
 
     pub fn permitsFloatingValues(self: ArithmeticPolicy) bool {
         return self.exceptions_masked and self.default_rounding and !self.environment_observable;
+    }
+
+    pub fn canonicalBytes(self: ArithmeticPolicy) [canonical_len]u8 {
+        var bytes: [canonical_len]u8 = undefined;
+        bytes[0] = layout;
+        bytes[1] = law_version;
+        const info = @typeInfo(ArithmeticPolicy).@"struct";
+        inline for (info.field_names, info.field_types, 2..) |name, Field, index| {
+            const value = @field(self, name);
+            bytes[index] = switch (@typeInfo(Field)) {
+                .bool => @intFromBool(value),
+                .@"enum" => @backingInt(value),
+                else => comptime unreachable,
+            };
+        }
+        return bytes;
+    }
+
+    pub fn fromCanonicalBytes(
+        bytes: *const [canonical_len]u8,
+    ) error{InvalidArithmeticPolicy}!ArithmeticPolicy {
+        if (bytes[0] != layout) return error.InvalidArithmeticPolicy;
+        if (bytes[1] != law_version) return error.InvalidArithmeticPolicy;
+        var policy: ArithmeticPolicy = undefined;
+        const info = @typeInfo(ArithmeticPolicy).@"struct";
+        inline for (info.field_names, info.field_types, 2..) |name, Field, index| {
+            @field(policy, name) = switch (@typeInfo(Field)) {
+                .bool => switch (bytes[index]) {
+                    0 => false,
+                    1 => true,
+                    else => return error.InvalidArithmeticPolicy,
+                },
+                .@"enum" => std.enums.fromInt(Field, bytes[index]) orelse
+                    return error.InvalidArithmeticPolicy,
+                else => comptime unreachable,
+            };
+        }
+        return policy;
+    }
+
+    comptime {
+        for (@typeInfo(ArithmeticPolicy).@"struct".field_types) |Field| switch (@typeInfo(Field)) {
+            .bool => {},
+            .@"enum" => |info| {
+                if (info.tag_type != u8 or info.mode != .exhaustive) {
+                    @compileError("an arithmetic choice is an exhaustive enum(u8)");
+                }
+            },
+            else => @compileError("an arithmetic choice is a bool or an enum(u8)"),
+        };
     }
 };
 
 pub const ContextPremise = enum { floating_environment };
 
-/// Subjects are local to the declaring operation. Different SSA values may alias.
 pub const Subject = union(enum) {
     operation,
     operand: usize,
@@ -72,7 +143,6 @@ pub const EventKind = enum {
 pub const Event = struct {
     kind: EventKind,
     resource: Resource = .{},
-    /// Atomic and volatile accesses are ordered even if their value is unused.
     ordered: bool = false,
     failure_name: ?[]const u8 = null,
 };
@@ -88,7 +158,6 @@ pub const RequirementKind = enum {
     callee_contract,
 };
 
-/// A requirement is a premise to prove at the use, never a producer-supplied proof.
 pub const Requirement = struct {
     kind: RequirementKind,
     subject: Subject,
@@ -110,7 +179,6 @@ pub const Execution = enum { immediate, conditional, repeated, latent, unknown }
 pub const RegionFact = struct {
     index: usize,
     execution: Execution = .unknown,
-    /// Repetition is not a termination proof, even when every child is total.
     may_diverge: bool = true,
     captures: bool = true,
 };
@@ -121,7 +189,6 @@ pub const Binding = struct {
     source: Subject,
 };
 
-/// Order in this sequence is event order within the operation, not set membership.
 pub const Fact = union(enum) {
     event: Event,
     requirement: Requirement,
@@ -136,7 +203,6 @@ pub const Facts = struct {
     complete: bool = false,
 };
 
-/// Contract entries and arity determine storage before enumeration. No growth occurs.
 pub const Capacity = struct {
     entries: usize = 0,
     per_operand: usize = 0,
@@ -161,6 +227,17 @@ pub const Collector = struct {
     complete: bool = false,
     exhausted: bool = false,
     observer: ?Observer = null,
+    work: ?*ir.revision.Work = null,
+    work_exhausted: bool = false,
+
+    pub fn charge(self: *Collector, units: usize) bool {
+        if (self.work_exhausted) return false;
+        if (self.work) |work| work.charge(units) catch {
+            self.work_exhausted = true;
+            return false;
+        };
+        return true;
+    }
 
     const Observer = struct {
         context: *anyopaque,
@@ -168,16 +245,8 @@ pub const Collector = struct {
         visit: *const fn (*anyopaque, Fact) void,
     };
 
-    /// Records `fact` by copying the record, not the bytes its slices name.
-    ///
-    /// EVERY SLICE IN A FACT IS BORROWED. A global's name, a state key and a failure name must
-    /// stay unchanged and alive for as long as any summary holds the fact, as a string literal
-    /// and an interned attribute's payload do. This binds the static facts of a `Spec` too.
-    /// A label formatted into a local buffer dangles once the enumerator returns. A label in
-    /// scratch the enumerator writes again makes every fact that borrowed it read the last
-    /// one written, and a later comparison against a fresh declaration cannot see that, since
-    /// both name the same address and length.
     pub fn append(self: *Collector, fact: Fact) void {
+        if (self.work_exhausted) return;
         if (self.observer) |observer| {
             if (self.used == observer.limit) {
                 self.exhausted = true;
@@ -201,11 +270,10 @@ pub const Collector = struct {
         if (self.observer != null) return .{};
         return .{
             .records = self.storage[0..self.used],
-            .complete = self.complete and !self.exhausted,
+            .complete = self.complete and !self.exhausted and !self.work_exhausted,
         };
     }
 
-    /// Scalar value results carry no identity or ownership. This does not assert completeness.
     pub fn valueResults(self: *Collector, subject: EffectSubject) void {
         for (0..subject.resultCount()) |index| {
             self.append(.{ .result = .{ .index = index, .ownership = .none } });
@@ -213,53 +281,40 @@ pub const Collector = struct {
     }
 };
 
-/// The one place a declaration may read an operand's literal from: the named attribute of the
-/// operation that defines the operand, when that operation has the named name.
 pub const LiteralSource = struct {
     operation: []const u8,
     attribute: []const u8,
-    /// The dialect attribute kind `operandLiteralBytes` requires of the attribute.
     payload_kind: ?[]const u8 = null,
 };
 
-/// The attribute `source` names for operand `index` of `op`, or null when the operand is not
-/// defined by the named operation or that operation lacks the attribute.
-///
-/// The subject's literal accessors and the revision of a cached summary both resolve through
-/// this, so they cannot disagree about which attribute a literal is.
 pub fn literalAttribute(
     op: *const ir.Operation,
     index: usize,
     source: LiteralSource,
-) ?ir.Attribute {
+    work: ?*ir.revision.Work,
+) !?ir.Attribute {
+    if (work) |budget| try budget.charge(1);
     if (index >= op.operands.items.len) return null;
     const raw = op.operands.items[index].value.getDefiningOp() orelse return null;
     const definition: *const ir.Operation = @ptrCast(@alignCast(raw));
+    if (work) |budget| {
+        try budget.charge(source.operation.len + definition.name.name.len + 1);
+        var attrs = definition.getAttrs();
+        while (attrs.next()) |attr| try budget.charge(attr.name.len + source.attribute.len + 1);
+    }
     if (!std.mem.eql(u8, definition.name.name, source.operation)) return null;
     return definition.getAttr(source.attribute);
 }
 
-/// What an enumerator receives in place of its operation: the operation's own declared fields,
-/// and the literal its declaration named a source for.
-///
-/// THE CONTRACT IS PURITY, AND THIS TYPE DOES NOT ENFORCE IT. An enumerator is a pure,
-/// deterministic function of the data this subject admits. It looks nothing up outside the
-/// subject, does not re-enter the IR, mutates nothing, reads no mutable global or thread-local,
-/// and takes no authority through an attribute's or a type's interface. The subject removes the
-/// ordinary path from an operation to its parent, its children and its operands' definitions,
-/// since no method takes or returns an operation, block, region or value. It does not sandbox
-/// the function: `attr`, `attrAs`, `operandType` and `resultType` return handles that reach
-/// interface dispatch and the context's registries, and a global reaches anything. A cached
-/// summary therefore still replays every declaration before it trusts itself, and a one-shot
-/// answer still rests on this contract for the time it takes to build.
 pub const EffectSubject = struct {
     handle: *const Handle,
     literal: ?LiteralSource,
+    collector: *Collector,
 
     const Handle = opaque {};
 
-    fn of(op: *const ir.Operation, literal: ?LiteralSource) EffectSubject {
-        return .{ .handle = @ptrCast(op), .literal = literal };
+    fn of(op: *const ir.Operation, literal: ?LiteralSource, collector: *Collector) EffectSubject {
+        return .{ .handle = @ptrCast(op), .literal = literal, .collector = collector };
     }
 
     fn operation(self: EffectSubject) *const ir.Operation {
@@ -302,62 +357,71 @@ pub const EffectSubject = struct {
         return self.operation().getContext().arithmetic_policy;
     }
 
-    /// The integer the declared literal source gives operand `index`, or null.
     pub fn operandLiteralInt(self: EffectSubject, index: usize) ?i64 {
         const attribute = self.literalOf(index) orelse return null;
+        if (!self.collector.charge(@sizeOf(i64))) return null;
         return (attribute.cast(ir.Attribute.IntegerAttr) orelse return null).getValue();
     }
 
-    /// The float the declared literal source gives operand `index`, or null.
     pub fn operandLiteralFloat(self: EffectSubject, index: usize) ?f64 {
         const attribute = self.literalOf(index) orelse return null;
+        if (!self.collector.charge(@sizeOf(f64))) return null;
         return (attribute.cast(ir.Attribute.FloatAttr) orelse return null).getValue();
     }
 
-    /// The interned bytes the declared literal source gives operand `index`, or null. The
-    /// attribute must have the dialect attribute kind the source names.
     pub fn operandLiteralBytes(self: EffectSubject, index: usize) ?[]const u8 {
         const source = self.literal orelse return null;
         const kind = source.payload_kind orelse return null;
         const attribute = self.literalOf(index) orelse return null;
         if (!std.mem.eql(u8, attribute.abstract.name, kind)) return null;
-        return (attribute.cast(ir.Attribute.DialectAttr) orelse return null).payload;
+        const payload = (attribute.cast(ir.Attribute.DialectAttr) orelse return null).payload;
+        if (!self.collector.charge(payload.len)) return null;
+        return payload;
     }
 
     fn literalOf(self: EffectSubject, index: usize) ?ir.Attribute {
-        return literalAttribute(self.operation(), index, self.literal orelse return null);
+        if (self.collector.work_exhausted) return null;
+        return literalAttribute(self.operation(), index, self.literal orelse return null, self.collector.work) catch {
+            self.collector.work_exhausted = true;
+            return null;
+        };
     }
 };
 
-/// What a registration declares. `facts` and every slice an enumerator appends are borrowed
-/// under the lifetime rule on `Collector.append`.
 pub const Spec = struct {
+    callee_only_incomplete: bool = false,
     facts: []const Fact = &.{},
     complete: bool = false,
     capacity: Capacity = .{},
     literal: ?LiteralSource = null,
     enumerate: ?*const fn (EffectSubject, *Collector) void = null,
+    callback_work: Capacity = .{ .entries = 64, .per_operand = 64, .per_result = 64, .per_region = 64 },
 };
 
 pub const EffectOpInterface = struct {
     pub const interface_name = "ir.interface.effects";
     pub const id = interfaces.interfaceId(interface_name);
 
-    /// A declaration as data. Nothing in it receives an operation: `collect` builds the
-    /// subject and hands that to `enumerate`. Its facts are borrowed under the lifetime rule
-    /// on `Collector.append`.
     pub const VTable = struct {
         capacity: Capacity,
+        callee_only_incomplete: bool = false,
         facts: []const Fact = &.{},
         complete: bool = false,
         literal: ?LiteralSource = null,
         enumerate: ?*const fn (EffectSubject, *Collector) void = null,
+        callback_work: Capacity = .{ .entries = 64, .per_operand = 64, .per_result = 64, .per_region = 64 },
 
         pub fn collect(self: *const VTable, op: *const ir.Operation, collector: *Collector) void {
             collector.complete = self.complete;
             for (self.facts) |fact| collector.append(fact);
             const enumerate = self.enumerate orelse return;
-            enumerate(EffectSubject.of(op, self.literal), collector);
+            const cost = self.callback_work.count(op.getNumOperands(), op.getNumResults(), op.getNumRegions()) orelse {
+                collector.work_exhausted = true;
+                if (collector.work) |work| work.rejected = std.math.maxInt(usize);
+                return;
+            };
+            if (!collector.charge(cost)) return;
+            enumerate(EffectSubject.of(op, self.literal, collector), collector);
         }
     };
 
@@ -374,10 +438,12 @@ pub const EffectOpInterface = struct {
                     .per_result = spec.capacity.per_result,
                     .per_region = spec.capacity.per_region,
                 },
+                .callee_only_incomplete = spec.callee_only_incomplete,
                 .facts = spec.facts,
                 .complete = spec.complete,
                 .literal = spec.literal,
                 .enumerate = spec.enumerate,
+                .callback_work = spec.callback_work,
             };
         };
         return entry(&Implementation.vtable);
@@ -385,6 +451,7 @@ pub const EffectOpInterface = struct {
 };
 
 pub const Declaration = struct {
+    callee_only_incomplete: bool = false,
     storage: []Fact = &.{},
     facts: Facts = .{},
     exhausted: bool = false,
@@ -407,10 +474,41 @@ pub fn inspect(allocator: std.mem.Allocator, op: *ir.Operation) !Declaration {
     var collector = Collector{ .storage = storage };
     vtable.collect(op, &collector);
     try validate(op, collector.view());
-    return .{ .storage = storage, .facts = collector.view(), .exhausted = collector.exhausted };
+    return .{
+        .storage = storage,
+        .facts = collector.view(),
+        .exhausted = collector.exhausted,
+        .callee_only_incomplete = vtable.callee_only_incomplete and vtable.enumerate == null,
+    };
 }
 
-/// Collect into caller-admitted storage. Recollect after every semantic edit.
+pub fn composeCallee(allocator: std.mem.Allocator, local: Declaration, callee: Declaration) !Declaration {
+    const count = std.math.add(usize, local.facts.records.len, callee.facts.records.len) catch
+        return error.OutOfMemory;
+    const storage = try allocator.alloc(Fact, count);
+    var used: usize = 0;
+    var complete = (local.facts.complete or local.callee_only_incomplete) and
+        !local.exhausted and callee.facts.complete and !callee.exhausted;
+    for (local.facts.records) |fact| {
+        if (fact == .requirement and fact.requirement.kind == .callee_contract and
+            fact.requirement.subject == .operation and fact.requirement.related == null) continue;
+        storage[used] = fact;
+        used += 1;
+    }
+    for (callee.facts.records) |fact| {
+        var overlaps_result = false;
+        if (fact == .result) for (storage[0..used]) |prior| {
+            if (prior != .result or prior.result.index != fact.result.index) continue;
+            if (!std.meta.eql(prior, fact)) complete = false;
+            overlaps_result = true;
+        };
+        if (overlaps_result) continue;
+        storage[used] = fact;
+        used += 1;
+    }
+    return .{ .storage = storage, .facts = .{ .records = storage[0..used], .complete = complete } };
+}
+
 pub fn collectInto(op: *ir.Operation, storage: []Fact) !Facts {
     const vtable = op.getInterface(EffectOpInterface) orelse return .{};
     var collector = Collector{ .storage = storage };
@@ -601,8 +699,8 @@ const PriorFacts = struct {
     }
 };
 
-/// Shape checking replays bounded, read-only enumeration without allocating.
-/// Each record is checked against its preceding records; no shared IR scratch is touched.
+const held_facts = 16;
+
 pub fn verify(op: *ir.Operation) ShapeError!void {
     const vtable = op.getInterface(EffectOpInterface) orelse return;
     const limit = vtable.capacity.count(
@@ -610,6 +708,12 @@ pub fn verify(op: *ir.Operation) ShapeError!void {
         op.getNumResults(),
         op.getNumRegions(),
     ) orelse return;
+    if (limit <= held_facts) {
+        var storage: [held_facts]Fact = undefined;
+        var collector = Collector{ .storage = storage[0..limit] };
+        vtable.collect(op, &collector);
+        return validate(op, collector.view());
+    }
     var verification = Verification{ .op = op, .vtable = vtable, .limit = limit };
     var collector = Collector{
         .storage = &.{},
@@ -622,23 +726,8 @@ pub fn verify(op: *ir.Operation) ShapeError!void {
     if (verification.regions != op.getNumRegions()) return error.MissingEffectRegion;
 }
 
-/// A question one operation answers from its own declared facts.
-pub const Question = enum { discard, repeatable };
+pub const Question = enum { discard, repeatable, keeps_memory };
 
-/// Whether `op`'s own declared facts answer `question`, read without storage.
-///
-/// NO ALLOCATOR REACHES THE ANSWER. `inspect` stores the records, so asking
-/// through it can fail for want of bytes, and a caller that folds that failure
-/// into "no" builds a different program under a smaller budget and reports
-/// nothing. This replays the enumeration through an observer, as `verify`
-/// does, and judges each record as it is visited. The answer is a function of
-/// the operation alone, with no bound to outgrow.
-///
-/// THE FOLD IS EXACT. Under `complete`, `discard` and `repeatableExpression`
-/// are conjunctions of one condition per record, so judging each record alone
-/// and joining the verdicts gives the answer the stored records give. A count
-/// that overflows, a shape `verify` refuses, and an enumeration that is
-/// incomplete or outruns its capacity answer false, as `inspect` does.
 pub fn answers(op: *ir.Operation, comptime question: Question) bool {
     const vtable = op.getInterface(EffectOpInterface) orelse return false;
     const limit = vtable.capacity.count(
@@ -646,9 +735,18 @@ pub fn answers(op: *ir.Operation, comptime question: Question) bool {
         op.getNumResults(),
         op.getNumRegions(),
     ) orelse return false;
-    verify(op) catch return false;
     const Judgment = Judge(question);
     var judgment = Judgment{};
+    if (limit <= held_facts) {
+        var storage: [held_facts]Fact = undefined;
+        var held = Collector{ .storage = storage[0..limit] };
+        vtable.collect(op, &held);
+        const facts = held.view();
+        validate(op, facts) catch return false;
+        for (facts.records) |fact| Judgment.visit(&judgment, fact);
+        return facts.complete and judgment.holds;
+    }
+    verify(op) catch return false;
     var collector = Collector{
         .storage = &.{},
         .observer = .{ .context = &judgment, .limit = limit, .visit = Judgment.visit },
@@ -668,13 +766,13 @@ fn Judge(comptime question: Question) type {
             const holds = switch (question) {
                 .discard => discard(one),
                 .repeatable => repeatableExpression(one),
+                .keeps_memory => keepsMemory(one),
             };
             self.holds = self.holds and holds;
         }
     };
 }
 
-/// T: complete, total, terminating, with only ordinary memory events.
 pub fn total(facts: Facts) bool {
     if (!facts.complete) return false;
     for (facts.records) |fact| switch (fact) {
@@ -694,7 +792,6 @@ pub fn total(facts: Facts) bool {
     return true;
 }
 
-/// R: no writes or other observable events. Completeness and totality are separate.
 pub fn readOnly(facts: Facts) bool {
     if (!facts.complete) return false;
     for (facts.records) |fact| switch (fact) {
@@ -717,7 +814,6 @@ pub const Stability = struct {
     execution_context: bool = false,
 };
 
-/// S: memory-free total expressions need no read proof; reads require both premises.
 pub fn stable(facts: Facts, proof: Stability) bool {
     if (!total(facts)) return false;
     return memoryFree(facts) or (proof.read_values and proof.execution_context);
@@ -725,6 +821,19 @@ pub fn stable(facts: Facts, proof: Stability) bool {
 
 pub fn discard(facts: Facts) bool {
     return total(facts) and readOnly(facts);
+}
+
+pub fn keepsMemory(facts: Facts) bool {
+    if (!facts.complete) return false;
+    for (facts.records) |fact| switch (fact) {
+        .event => |event| switch (event.kind) {
+            .read => if (event.ordered) return false,
+            .failure, .trap, .diverge, .allocate => {},
+            else => return false,
+        },
+        else => {},
+    };
+    return true;
 }
 
 pub fn duplicate(facts: Facts, proof: Stability) bool {
@@ -744,7 +853,6 @@ pub const Crossing = struct {
     concurrency_exclusive: bool = false,
 };
 
-/// Caller proves disjointness. Resource labels and different SSA names prove nothing.
 pub fn accessConflict(a: Event, b: Event, proven_disjoint: bool) bool {
     if (a.ordered or b.ordered) return true;
     const a_access = a.kind == .read or a.kind == .write;
@@ -810,7 +918,6 @@ fn testVerifyWithoutScratch(ctx: *ir.Context) !void {
     try std.testing.expectEqual(@as(usize, 0), failing.allocations);
 }
 
-/// Whether `T` is `Target` or an optional, pointer, slice or array of it.
 fn reaches(comptime T: type, comptime Target: type) bool {
     if (T == Target) return true;
     return switch (@typeInfo(T)) {

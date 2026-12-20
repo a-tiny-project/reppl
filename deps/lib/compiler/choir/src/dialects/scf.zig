@@ -1,6 +1,5 @@
 const std = @import("std");
-const alloc_arena = @import("alloc_arena");
-const ir = @import("../core/root.zig");
+const ir = @import("core");
 const effects = ir.interfaces.effects;
 
 pub const ScfDialect = struct {
@@ -50,7 +49,7 @@ pub const ScfDialect = struct {
         fn canEval(op_ptr: *const anyopaque) bool {
             const op: *const ir.Operation = @ptrCast(@alignCast(op_ptr));
             if (std.mem.eql(u8, op.name.name, ForOp.operation_name)) {
-                return forInductionBits(op) != null;
+                return forInductionKind(op) != null;
             }
             return std.mem.eql(u8, op.name.name, IfOp.operation_name) or
                 std.mem.eql(u8, op.name.name, WhileOp.operation_name) or
@@ -58,15 +57,14 @@ pub const ScfDialect = struct {
                 std.mem.eql(u8, op.name.name, YieldOp.operation_name);
         }
 
-        /// The x64 guard and increment explicitly distinguish native 32/64-bit homes.
-        fn forInductionBits(op: *const ir.Operation) ?u8 {
+        fn forInductionKind(op: *const ir.Operation) ?arith.ScalarKind {
             if (op.operands.items.len < 3) return null;
             const typ = op.operands.items[0].value.type;
             if (!typ.eql(op.operands.items[1].value.type) or
                 !typ.eql(op.operands.items[2].value.type)) return null;
-            return switch (arith.scalarKindFromType(typ) orelse return null) {
-                .index, .i64, .u64 => 64,
-                .i32, .u32 => 32,
+            const kind = arith.scalarKindFromType(typ) orelse return null;
+            return switch (kind) {
+                .index, .i64, .u64, .i32, .u32 => kind,
                 else => null,
             };
         }
@@ -116,22 +114,24 @@ pub const ScfDialect = struct {
             return makeResults(op.getContext(), &.{branch_attr}, op.results.items.len);
         }
 
-        /// Each signed guard, including the exit guard, consumes both fuel budgets.
-        /// Yield replaces the carried tuple before the wrapping induction increment.
         fn evaluateFor(
             op: *const ir.Operation,
             operands: []const ir.Attribute,
             eval_ctx: *const ir.interfaces.EvalContext,
         ) ir.interfaces.EvalError!ir.Attribute {
-            const bits = forInductionBits(op) orelse return error.UnsupportedOperation;
+            const kind = forInductionKind(op) orelse return error.UnsupportedOperation;
+            const word = arith.types.physicalKind(kind, eval_ctx.index_layout);
+            const bits = arith.scalarBitWidth(word);
+            const order = if (kind == .index) eval_ctx.index_layout.for_order else .signed;
+            const predicate: arith.CmpPredicate = if (order == .unsigned) .ult else .slt;
             verifyForOpInternal(@constCast(op)) catch return error.InvalidOperand;
             std.debug.assert(operands.len == op.operands.items.len);
             const body = @constCast(op).getRegion(0) orelse return error.InvalidOperand;
             const lower = operands[0].cast(ir.Attribute.IntegerAttr) orelse return error.InvalidOperand;
             const upper = operands[1].cast(ir.Attribute.IntegerAttr) orelse return error.InvalidOperand;
             const step = operands[2].cast(ir.Attribute.IntegerAttr) orelse return error.InvalidOperand;
-            var induction = arith.scalar.truncate(lower.getValue(), bits);
-            const bound = arith.scalar.truncate(upper.getValue(), bits);
+            var induction = lower.getValue();
+            const bound = upper.getValue();
             const stride = step.getValue();
             const current = eval_ctx.allocator.alloc(ir.Attribute, operands.len - 2) catch return error.OutOfMemory;
             defer eval_ctx.allocator.free(current);
@@ -142,8 +142,9 @@ pub const ScfDialect = struct {
             while (true) {
                 try eval_ctx.consumeIterationFuel(eval_ctx.state);
                 try eval_ctx.consumeBranchFuel(eval_ctx.state);
-                if (induction >= bound) return makeResults(op.getContext(), carried, carried.len);
-                current[0] = op.getContext().getI64Attr(induction) catch return error.OutOfMemory;
+                if (!arith.predicate.holdsInteger(predicate, word, induction, bound)) return makeResults(op.getContext(), carried, carried.len);
+                const value = arith.scalar.canonicalWord(induction, bits, order);
+                current[0] = op.getContext().getI64Attr(value) catch return error.OutOfMemory;
                 const result = try eval_ctx.evaluateRegionWithArgs(eval_ctx.state, body, current);
                 const yielded = arrayValues(result) orelse return error.InvalidOperand;
                 if (yielded.len != carried.len) return error.InvalidOperand;

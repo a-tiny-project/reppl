@@ -1,10 +1,3 @@
-//! Runs a command with named environment variables set or removed.
-//!
-//! `launch [NAME=value]... [--unset=NAME]... -- command [argument]...`
-//!
-//! A Run step that stores an environment map replays the whole configure-time environment
-//! on a configuration cache hit. A step that puts this program first stores only the named
-//! pairs, as arguments, and inherits everything else from the build that runs it.
 const std = @import("std");
 
 pub const separator = "--";
@@ -25,7 +18,6 @@ pub fn main(init: std.process.Init) u8 {
     return fail(init.io, not_executed_status, @errorName(err), command[0]);
 }
 
-/// Applies the leading assignments to `environment` and returns the command after `--`.
 pub fn apply(
     environment: *std.process.Environ.Map,
     arguments: []const []const u8,
@@ -49,7 +41,7 @@ pub fn apply(
 
 fn fail(io: std.Io, status: u8, message: []const u8, subject: []const u8) u8 {
     var buffer: [512]u8 = undefined;
-    var writer = std.Io.File.stderr().writer(io, &buffer);
+    var writer = std.Io.File.stderr().writerStreaming(io, &buffer);
     writer.interface.print("build environment launcher: {s} {s}\n", .{ message, subject }) catch {};
     writer.interface.flush() catch {};
     return status;

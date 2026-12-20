@@ -1,9 +1,17 @@
 const std = @import("std");
+const f64_exp = @import("exp.zig");
+const f64_log = @import("log.zig");
+const control = @import("../control.zig");
+const copies = @import("../copies.zig");
 const abi = @import("gpu_abi");
-const choir_pkg = @import("../../../root.zig");
+const choir_pkg = struct {
+    pub const dialects = @import("dialects");
+    pub const ir = @import("core");
+};
 
 const nvptx = @import("root.zig");
-const gpu = @import("../../../dialects/gpu/root.zig");
+const gpu = @import("dialects").gpu;
+const subgroup = @import("../subgroup.zig");
 
 const ir = choir_pkg.ir;
 const dialects = choir_pkg.dialects;
@@ -21,6 +29,7 @@ const ScfDialect = dialects.ScfDialect;
 const EmitError = abi.Error || std.Io.Writer.Error;
 
 const ScalarKind = dialects.arith.ScalarKind;
+const gpu_layout = @import("../layout.zig");
 const scalar_kinds = dialects.arith.ScalarSet.init(&.{
     .i8,
     .i16,
@@ -38,6 +47,11 @@ const scalar_kinds = dialects.arith.ScalarSet.init(&.{
     .bool,
 });
 
+const LocalReg = struct {
+    reg: u32,
+    element: ScalarKind,
+};
+
 const Value = union(enum) {
     pred: u32,
     u32: u32,
@@ -48,6 +62,7 @@ const Value = union(enum) {
     f64: u32,
     ptr: u32,
     shared: u32,
+    local_reg: LocalReg,
 };
 
 const AddressBaseKey = struct {
@@ -77,6 +92,10 @@ fn constantIndexValue(value: *ir.Value) ?i64 {
 }
 
 fn peelIndexOffset(index: *ir.Value) PeeledIndex {
+    switch (computeKind(index.type) catch return .{ .base = index, .offset = 0 }) {
+        .i64, .u64 => {},
+        else => return .{ .base = index, .offset = 0 },
+    }
     var current: *ir.Value = index;
     var offset: i64 = 0;
     var depth: u32 = 0;
@@ -106,7 +125,7 @@ fn peelIndexOffset(index: *ir.Value) PeeledIndex {
         }
         if (std.mem.eql(u8, op.name.name, ArithDialect.SubOp.operation_name)) {
             if (constantIndexValue(op.operands.items[1].value)) |value| {
-                offset -= value;
+                offset = std.math.sub(i64, offset, value) catch return .{ .base = index, .offset = 0 };
                 current = op.operands.items[0].value;
                 continue;
             }
@@ -126,40 +145,29 @@ fn intValueForKind(kind: ScalarKind, reg: u32) Value {
     };
 }
 
-fn scalarKindIsSignedInteger(kind: ScalarKind) bool {
-    return switch (kind) {
-        .i8, .i16, .i32, .i64 => true,
-        else => false,
-    };
-}
-
 const LoopInteger = enum {
-    u32,
     s32,
-    u64,
     s64,
 
     fn fromType(typ: ir.Type) abi.Error!LoopInteger {
         return switch (try computeKind(typ)) {
-            .index, .u32 => .u32,
-            .i32 => .s32,
-            .u64 => .u64,
-            .i64 => .s64,
+            .i32, .u32 => .s32,
+            .i64, .u64 => .s64,
             else => error.UnsupportedOperation,
         };
     }
 
     fn registerFile(self: LoopInteger) []const u8 {
         return switch (self) {
-            .u32, .s32 => "r",
-            .u64, .s64 => "rd",
+            .s32 => "r",
+            .s64 => "rd",
         };
     }
 
     fn register(self: LoopInteger, emitter: *Emitter, value: Value) abi.Error!u32 {
         return switch (self) {
-            .u32, .s32 => emitter.asU32(value),
-            .u64, .s64 => emitter.asU64(value),
+            .s32 => emitter.asU32(value),
+            .s64 => emitter.asU64(value),
         };
     }
 };
@@ -183,17 +191,49 @@ fn atomicKindSupportsRed(kind: dialects.AtomicRmwKind) bool {
     };
 }
 
+pub fn narrowConversionRefusal(source: ScalarKind, result: ScalarKind) ?[]const u8 {
+    if ((result == .f16 or result == .bf16) and source == .f64) {
+        return "unqualified.f64_narrow_conversion";
+    }
+    if (result == .bf16 and (source == .i32 or source == .u32 or
+        source == .i64 or source == .u64 or source == .index))
+    {
+        return "unqualified.integer_bfloat_conversion";
+    }
+    return null;
+}
+
 pub fn emitPtx(
     result_allocator: Allocator,
     entry_name: []const u8,
     module: *ir.Operation,
+    refusal: ?*abi.Refusal,
 ) abi.Error![]u8 {
-    var emitter = Emitter.init(result_allocator, entry_name, module);
+    return emitPtxRecording(result_allocator, result_allocator, entry_name, module, refusal, null, null);
+}
+
+pub fn emitPtxRecording(
+    result_allocator: Allocator,
+    working_allocator: Allocator,
+    entry_name: []const u8,
+    module: *ir.Operation,
+    refusal: ?*abi.Refusal,
+    cause: ?*?@import("passes").PassCause,
+    facts: ?*?abi.body.EmissionResources,
+) abi.Error![]u8 {
+    if (cause) |slot| slot.* = null;
+    if (facts) |slot| slot.* = null;
+    try @import("../root.zig").numerics.requireModule(working_allocator, .ptx, module, .{}, refusal, null);
+    try @import("../root.zig").requirements.enterRecording(module, .ptx, cause);
+    try control.validateTargetModule(working_allocator, module, .{}, refusal);
+    var emitter = Emitter.init(working_allocator, entry_name, module);
     defer emitter.deinit();
-    return emitter.emit() catch |err| switch (err) {
+    const text = emitter.emit(result_allocator) catch |err| return switch (err) {
         error.WriteFailed => error.OutOfMemory,
         else => |other| other,
     };
+    if (facts) |slot| slot.* = emitter.statistics();
+    return text;
 }
 
 const Emitter = struct {
@@ -204,7 +244,7 @@ const Emitter = struct {
     memory_decls: std.Io.Writer.Allocating,
     values: std.AutoHashMapUnmanaged(*const ir.Value, Value) = .{},
     shared_bases: std.AutoHashMapUnmanaged(AddressBaseKey, u32) = .{},
-    shared_byte_offsets: std.AutoHashMapUnmanaged(u32, u32) = .{},
+    shared_allocations: std.AutoHashMapUnmanaged(u32, SharedAllocation) = .{},
     pointer_bases: std.AutoHashMapUnmanaged(AddressBaseKey, u32) = .{},
     next_r: u32 = 1,
     next_f: u32 = 1,
@@ -216,8 +256,13 @@ const Emitter = struct {
     next_label: u32 = 0,
     dynamic_shared_alignment: u32 = 0,
     requires_sm80: bool = false,
+    requires_sm89_fp8: bool = false,
+    uses_f64_exp: bool = false,
+    uses_f64_log: bool = false,
+    emission_facts: abi.body.EmissionResources = .{ .target = .ptx },
 
     const OperationHandler = *const fn (*Emitter, *ir.Operation) EmitError!void;
+    const SharedAllocation = struct { extent: u32, byte_offset: ?u32 };
 
     fn init(allocator: Allocator, entry_name: []const u8, module: *ir.Operation) Emitter {
         return .{
@@ -231,11 +276,18 @@ const Emitter = struct {
 
     fn deinit(self: *Emitter) void {
         self.pointer_bases.deinit(self.allocator);
-        self.shared_byte_offsets.deinit(self.allocator);
+        self.shared_allocations.deinit(self.allocator);
         self.shared_bases.deinit(self.allocator);
         self.values.deinit(self.allocator);
         self.memory_decls.deinit();
         self.body.deinit();
+    }
+
+    fn statistics(self: *const Emitter) abi.body.EmissionResources {
+        var result = self.emission_facts;
+        result.virtual_words = @as(u64, self.next_r) + self.next_f + self.next_h + 2 * @as(u64, self.next_fd) + 2 * @as(u64, self.next_rd);
+        result.virtual_predicates = self.next_p;
+        return result;
     }
 
     fn resetAddressBases(self: *Emitter) void {
@@ -243,18 +295,20 @@ const Emitter = struct {
         self.pointer_bases.clearRetainingCapacity();
     }
 
-    fn emit(self: *Emitter) EmitError![]u8 {
+    fn emit(self: *Emitter, result_allocator: Allocator) EmitError![]u8 {
         const func = try self.findKernelFunction();
         try self.emitParameterLoads(func);
         try self.emitBlock(func.getEntryBlock());
 
-        var out = std.Io.Writer.Allocating.init(self.allocator);
+        var out = std.Io.Writer.Allocating.init(result_allocator);
         errdefer out.deinit();
-        try writeHeader(&out.writer, self.requires_sm80);
+        try writeHeader(&out.writer, self.requires_sm80, self.requires_sm89_fp8);
         if (self.dynamic_shared_alignment != 0) {
             try out.writer.print("    .extern .shared .align {d} .b8 __choir_dynamic_shared[];\n", .{self.dynamic_shared_alignment});
             try out.writer.writeByte('\n');
         }
+        if (self.uses_f64_exp) try f64_exp.writeConstants(&out.writer, self.expSymbol());
+        if (self.uses_f64_log) try f64_log.writeConstants(&out.writer, self.logSymbol());
         try self.emitEntryHeader(&out.writer, func);
         try self.emitRegisterDecls(&out.writer);
         try out.writer.writeAll(self.memory_decls.written());
@@ -265,19 +319,7 @@ const Emitter = struct {
     }
 
     fn findKernelFunction(self: *Emitter) abi.Error!FuncDialect.FuncOp {
-        if (!std.mem.eql(u8, self.module.name.name, BuiltinDialect.ModuleOp.operation_name)) {
-            return error.InvalidArtifact;
-        }
-        const block = self.module.getRegion(0).?.getEntryBlock() orelse return error.InvalidArtifact;
-        var ops = block.getOperations();
-        while (ops.next()) |op| {
-            if (!std.mem.eql(u8, op.name.name, FuncDialect.FuncOp.operation_name)) continue;
-            const func = FuncDialect.FuncOp{ .op = op };
-            if (!func.isKernel()) continue;
-            const name = func.getName() orelse return error.InvalidArtifact;
-            if (std.mem.eql(u8, name, self.entry_name)) return func;
-        }
-        return error.InvalidArtifact;
+        return control.findKernelFunction(self.module, self.entry_name);
     }
 
     fn emitParameterLoads(self: *Emitter, func: FuncDialect.FuncOp) EmitError!void {
@@ -324,10 +366,27 @@ const Emitter = struct {
         if (args.len != 0) try self.body.writer.writeByte('\n');
     }
 
+    fn parameterByteSize(typ: ir.Type) abi.Error!u32 {
+        if (memrefInfo(typ)) |memref| {
+            if (!isKernelParameterAddressSpace(memref.addr_space)) return error.UnsupportedOperation;
+            return 8;
+        }
+        return switch (try scalarKind(typ)) {
+            .i64, .u64, .f64 => 8,
+            .index, .i8, .i16, .i32, .u8, .u16, .u32, .f32 => 4,
+            .bool, .f16, .bf16 => error.UnsupportedOperation,
+        };
+    }
+
     fn emitEntryHeader(self: *Emitter, writer: *std.Io.Writer, func: FuncDialect.FuncOp) EmitError!void {
         try writer.print(".visible .entry {s}(\n", .{self.entry_name});
         const args = func.getArguments();
         for (args, 0..) |arg, index| {
+            const size = try parameterByteSize(arg.type);
+            const last = std.math.add(u64, self.emission_facts.parameter_bytes, size - 1) catch return error.InvalidArtifact;
+            const at = last & ~(@as(u64, size) - 1);
+            self.emission_facts.parameter_bytes = std.math.add(u64, at, size) catch return error.InvalidArtifact;
+            self.emission_facts.parameter_alignment = @max(self.emission_facts.parameter_alignment, size);
             const suffix = if (index + 1 == args.len) "" else ",";
             if (memrefInfo(arg.type)) |memref| {
                 if (!isKernelParameterAddressSpace(memref.addr_space)) return error.UnsupportedOperation;
@@ -366,27 +425,59 @@ const Emitter = struct {
     fn emitOperation(self: *Emitter, op: *ir.Operation) EmitError!void {
         const handler = operation_emitters.get(op.name.name) orelse return error.UnsupportedOperation;
         try handler(self, op);
-        for (op.results.items) |*result| try self.narrowResult(result);
+        for (op.results.items) |*result| try self.narrowResult(op, result);
     }
 
-    fn narrowResult(self: *Emitter, result: *ir.Value) EmitError!void {
+    fn narrowResult(self: *Emitter, op: *ir.Operation, result: *ir.Value) EmitError!void {
         const kind = scalar_kinds.kindFromType(result.type) orelse return;
-        const bits: u5 = switch (kind) {
-            .i8, .u8 => 8,
-            .i16, .u16 => 16,
-            else => return,
-        };
+        if (kind == .f16 or kind == .bf16) {
+            inline for (.{
+                NvptxDialect.LoadGlobalOp.operation_name,
+                NvptxDialect.LoadLocalOp.operation_name,
+                NvptxDialect.LoadSharedOp.operation_name,
+                ArithDialect.SelectOp.operation_name,
+                ArithDialect.NegOp.operation_name,
+                ArithDialect.AbsOp.operation_name,
+                ScfDialect.IfOp.operation_name,
+                ScfDialect.ForOp.operation_name,
+                ScfDialect.WhileOp.operation_name,
+            }) |name| if (std.mem.eql(u8, op.name.name, name)) return;
+            if (std.mem.eql(u8, op.name.name, ArithDialect.CastOp.operation_name) and
+                op.operands.items[0].value.type.eql(result.type)) return;
+            const input = try self.require(result);
+            const rounded = if (kind == .bf16)
+                try self.emitBf16BitsToF32(try self.emitF32ToBf16Bits(input))
+            else rounded: {
+                const half = self.allocB16();
+                const out = self.allocF32();
+                try self.line("    cvt.rn.f16.f32     %h{d}, %f{d};", .{ half, try self.asF32(input) });
+                try self.line("    cvt.f32.f16        %f{d}, %h{d};", .{ out, half });
+                break :rounded out;
+            };
+            try self.bind(result, .{ .f32 = rounded });
+            return;
+        }
+        const bits = gpu_layout.narrowIntegerBits(kind) orelse return;
         const input = try self.asU32(try self.require(result));
+        const out = try self.narrowRegister(input, bits, kind == .i8 or kind == .i16);
+        try self.bind(result, intValueForKind(kind, out));
+    }
+
+    fn narrowRegister(self: *Emitter, input: u32, bits: u5, signed: bool) EmitError!u32 {
+        switch (bits) {
+            8, 16 => {},
+            else => unreachable,
+        }
         const out = self.allocU32();
-        if (kind == .u8 or kind == .u16) {
-            const mask = (@as(u32, 1) << bits) - 1;
-            try self.line("    and.b32            %r{d}, %r{d}, {d};", .{ out, input, mask });
-        } else {
+        if (signed) {
             const shift: u6 = 32 - @as(u6, bits);
             try self.line("    shl.b32            %r{d}, %r{d}, {d};", .{ out, input, shift });
             try self.line("    shr.s32            %r{d}, %r{d}, {d};", .{ out, out, shift });
+        } else {
+            const mask = (@as(u32, 1) << bits) - 1;
+            try self.line("    and.b32            %r{d}, %r{d}, {d};", .{ out, input, mask });
         }
-        try self.bind(result, intValueForKind(kind, out));
+        return out;
     }
 
     const operation_emitters = std.StaticStringMap(OperationHandler).initComptime(.{
@@ -397,76 +488,161 @@ const Emitter = struct {
         .{ NvptxDialect.GridDimOp.operation_name, dimHandler(NvptxDialect.GridDimOp, "nctaid") },
         .{ NvptxDialect.Barrier0Op.operation_name, lineHandler("    bar.sync           0;") },
         .{ NvptxDialect.WarpBarrierAllOp.operation_name, lineHandler("    bar.warp.sync      0xffffffff;") },
-        .{ NvptxDialect.LoadGlobalOp.operation_name, wrappedHandler(NvptxDialect.LoadGlobalOp, "emitNvptxGlobalLoad") },
-        .{ NvptxDialect.LoadLocalOp.operation_name, wrappedHandler(NvptxDialect.LoadLocalOp, "emitNvptxLocalLoad") },
-        .{ NvptxDialect.LoadSharedOp.operation_name, wrappedHandler(NvptxDialect.LoadSharedOp, "emitNvptxSharedLoad") },
-        .{ NvptxDialect.StoreGlobalOp.operation_name, wrappedHandler(NvptxDialect.StoreGlobalOp, "emitNvptxGlobalStore") },
-        .{ NvptxDialect.StoreLocalOp.operation_name, wrappedHandler(NvptxDialect.StoreLocalOp, "emitNvptxLocalStore") },
-        .{ NvptxDialect.StoreSharedOp.operation_name, wrappedHandler(NvptxDialect.StoreSharedOp, "emitNvptxSharedStore") },
-        .{ NvptxDialect.AtomicGlobalOp.operation_name, wrappedHandler(NvptxDialect.AtomicGlobalOp, "emitNvptxGlobalAtomic") },
-        .{ NvptxDialect.AtomicSharedOp.operation_name, wrappedHandler(NvptxDialect.AtomicSharedOp, "emitNvptxSharedAtomic") },
-        .{ NvptxDialect.AtomicCasGlobalOp.operation_name, wrappedHandler(NvptxDialect.AtomicCasGlobalOp, "emitNvptxGlobalAtomicCas") },
-        .{ NvptxDialect.AtomicCasSharedOp.operation_name, wrappedHandler(NvptxDialect.AtomicCasSharedOp, "emitNvptxSharedAtomicCas") },
+        .{
+            NvptxDialect.LoadGlobalOp.operation_name,
+            wrappedHandler(NvptxDialect.LoadGlobalOp, emitNvptxGlobalLoad),
+        },
+        .{
+            NvptxDialect.LoadLocalOp.operation_name,
+            wrappedHandler(NvptxDialect.LoadLocalOp, emitNvptxLocalLoad),
+        },
+        .{
+            NvptxDialect.LoadSharedOp.operation_name,
+            wrappedHandler(NvptxDialect.LoadSharedOp, emitNvptxSharedLoad),
+        },
+        .{
+            NvptxDialect.StoreGlobalOp.operation_name,
+            wrappedHandler(NvptxDialect.StoreGlobalOp, emitNvptxGlobalStore),
+        },
+        .{
+            NvptxDialect.StoreLocalOp.operation_name,
+            wrappedHandler(NvptxDialect.StoreLocalOp, emitNvptxLocalStore),
+        },
+        .{
+            NvptxDialect.StoreSharedOp.operation_name,
+            wrappedHandler(NvptxDialect.StoreSharedOp, emitNvptxSharedStore),
+        },
+        .{
+            NvptxDialect.AtomicGlobalOp.operation_name,
+            wrappedHandler(NvptxDialect.AtomicGlobalOp, emitNvptxGlobalAtomic),
+        },
+        .{
+            NvptxDialect.AtomicSharedOp.operation_name,
+            wrappedHandler(NvptxDialect.AtomicSharedOp, emitNvptxSharedAtomic),
+        },
+        .{
+            NvptxDialect.AtomicCasGlobalOp.operation_name,
+            wrappedHandler(NvptxDialect.AtomicCasGlobalOp, emitNvptxGlobalAtomicCas),
+        },
+        .{
+            NvptxDialect.AtomicCasSharedOp.operation_name,
+            wrappedHandler(NvptxDialect.AtomicCasSharedOp, emitNvptxSharedAtomicCas),
+        },
         .{ NvptxDialect.LaneIdOp.operation_name, specialHandler("laneid") },
-        .{ NvptxDialect.WarpIdOp.operation_name, rawHandler("emitWarpIndex") },
-        .{ NvptxDialect.SyncWarpOp.operation_name, wrappedHandler(NvptxDialect.SyncWarpOp, "emitSyncWarp") },
-        .{ NvptxDialect.ActiveMaskOp.operation_name, wrappedHandler(NvptxDialect.ActiveMaskOp, "emitActiveMask") },
+        .{ NvptxDialect.WarpIdOp.operation_name, rawHandler(emitWarpIndex) },
+        .{
+            NvptxDialect.SyncWarpOp.operation_name,
+            wrappedHandler(NvptxDialect.SyncWarpOp, emitSyncWarp),
+        },
+        .{
+            NvptxDialect.ActiveMaskOp.operation_name,
+            wrappedHandler(NvptxDialect.ActiveMaskOp, emitActiveMask),
+        },
         .{ NvptxDialect.AllSyncOp.operation_name, voteHandler(NvptxDialect.AllSyncOp, "all") },
         .{ NvptxDialect.AnySyncOp.operation_name, voteHandler(NvptxDialect.AnySyncOp, "any") },
-        .{ NvptxDialect.BallotSyncOp.operation_name, wrappedHandler(NvptxDialect.BallotSyncOp, "emitBallotSync") },
-        .{ NvptxDialect.ShflSyncOp.operation_name, wrappedHandler(NvptxDialect.ShflSyncOp, "emitShflSync") },
-        .{ NvptxDialect.WarpReduceOp.operation_name, wrappedHandler(NvptxDialect.WarpReduceOp, "emitWarpReduce") },
-        .{ NvptxDialect.WarpScanOp.operation_name, wrappedHandler(NvptxDialect.WarpScanOp, "emitWarpScan") },
-        .{ NvptxDialect.MmaSyncOp.operation_name, wrappedHandler(NvptxDialect.MmaSyncOp, "emitMmaSync") },
-        .{ NvptxDialect.FenceDeviceOp.operation_name, lineHandler("    membar.gl;") },
-        .{ NvptxDialect.CpAsyncSharedOp.operation_name, wrappedHandler(NvptxDialect.CpAsyncSharedOp, "emitCpAsyncShared") },
-        .{ NvptxDialect.CpAsyncCommitOp.operation_name, wrappedHandler(NvptxDialect.CpAsyncCommitOp, "emitCpAsyncCommit") },
-        .{ NvptxDialect.CpAsyncWaitOp.operation_name, wrappedHandler(NvptxDialect.CpAsyncWaitOp, "emitCpAsyncWait") },
-        .{ MemrefDialect.AllocOp.operation_name, wrappedHandler(MemrefDialect.AllocOp, "emitAlloc") },
-        .{ MemrefDialect.AllocaOp.operation_name, wrappedHandler(MemrefDialect.AllocaOp, "emitAlloca") },
-        .{ ArithDialect.ConstantOp.operation_name, wrappedHandler(ArithDialect.ConstantOp, "emitConstant") },
+        .{
+            NvptxDialect.BallotSyncOp.operation_name,
+            wrappedHandler(NvptxDialect.BallotSyncOp, emitBallotSync),
+        },
+        .{
+            NvptxDialect.ShflSyncOp.operation_name,
+            wrappedHandler(NvptxDialect.ShflSyncOp, emitShflSync),
+        },
+        .{
+            NvptxDialect.WarpReduceOp.operation_name,
+            wrappedHandler(NvptxDialect.WarpReduceOp, emitWarpReduce),
+        },
+        .{
+            NvptxDialect.WarpScanOp.operation_name,
+            wrappedHandler(NvptxDialect.WarpScanOp, emitWarpScan),
+        },
+        .{
+            NvptxDialect.MmaSyncOp.operation_name,
+            wrappedHandler(NvptxDialect.MmaSyncOp, emitMmaSync),
+        },
+        .{
+            NvptxDialect.ClockOp.operation_name,
+            rawHandler(emitClock),
+        },
+        .{
+            NvptxDialect.GlobalTimerOp.operation_name,
+            rawHandler(emitGlobalTimer),
+        },
+        .{
+            NvptxDialect.FenceDeviceOp.operation_name,
+            wrappedHandler(NvptxDialect.FenceDeviceOp, emitFence),
+        },
+        .{
+            NvptxDialect.CpAsyncSharedOp.operation_name,
+            wrappedHandler(NvptxDialect.CpAsyncSharedOp, emitCpAsyncShared),
+        },
+        .{
+            NvptxDialect.CpAsyncCommitOp.operation_name,
+            wrappedHandler(NvptxDialect.CpAsyncCommitOp, emitCpAsyncCommit),
+        },
+        .{
+            NvptxDialect.CpAsyncWaitOp.operation_name,
+            wrappedHandler(NvptxDialect.CpAsyncWaitOp, emitCpAsyncWait),
+        },
+        .{
+            MemrefDialect.AllocOp.operation_name,
+            wrappedHandler(MemrefDialect.AllocOp, emitAlloc),
+        },
+        .{
+            MemrefDialect.AllocaOp.operation_name,
+            wrappedHandler(MemrefDialect.AllocaOp, emitAlloca),
+        },
+        .{
+            ArithDialect.ConstantOp.operation_name,
+            wrappedHandler(ArithDialect.ConstantOp, emitConstant),
+        },
         .{ ArithDialect.AddOp.operation_name, binaryHandler("add") },
         .{ ArithDialect.SubOp.operation_name, binaryHandler("sub") },
         .{ ArithDialect.MulOp.operation_name, binaryHandler("mul") },
-        .{ ArithDialect.UmulhiOp.operation_name, rawHandler("emitUmulhi") },
-        .{ ArithDialect.DivOp.operation_name, rawHandler("emitDiv") },
-        .{ ArithDialect.NegOp.operation_name, rawHandler("emitNeg") },
-        .{ ArithDialect.AbsOp.operation_name, rawHandler("emitAbs") },
-        .{ ArithDialect.SqrtOp.operation_name, floatUnaryHandler("sqrt.approx") },
+        .{ ArithDialect.UmulhiOp.operation_name, rawHandler(emitUmulhi) },
+        .{ ArithDialect.DivOp.operation_name, rawHandler(emitDiv) },
+        .{ ArithDialect.RemOp.operation_name, rawHandler(emitRem) },
+        .{ ArithDialect.NegOp.operation_name, rawHandler(emitNeg) },
+        .{ ArithDialect.AbsOp.operation_name, rawHandler(emitAbs) },
+        .{ ArithDialect.SqrtOp.operation_name, rawHandler(emitSqrt) },
         .{ ArithDialect.MaxOp.operation_name, binaryHandler("max") },
         .{ ArithDialect.MinOp.operation_name, binaryHandler("min") },
         .{ ArithDialect.AndOp.operation_name, bitwiseHandler("and") },
         .{ ArithDialect.OrOp.operation_name, bitwiseHandler("or") },
         .{ ArithDialect.XorOp.operation_name, bitwiseHandler("xor") },
-        .{ ArithDialect.NotOp.operation_name, rawHandler("emitNot") },
-        .{ ArithDialect.PopCountOp.operation_name, rawHandler("emitPopCount") },
+        .{ ArithDialect.NotOp.operation_name, rawHandler(emitNot) },
+        .{ ArithDialect.PopCountOp.operation_name, rawHandler(emitPopCount) },
         .{ ArithDialect.ShlOp.operation_name, shiftHandler("shl.b32") },
         .{ ArithDialect.ShrOp.operation_name, shiftHandler("shr.s32") },
         .{ ArithDialect.UshrOp.operation_name, shiftHandler("shr.u32") },
-        .{ ArithDialect.CmpOp.operation_name, wrappedHandler(ArithDialect.CmpOp, "emitCompare") },
-        .{ ArithDialect.SelectOp.operation_name, rawHandler("emitSelect") },
-        .{ ArithDialect.CastOp.operation_name, wrappedHandler(ArithDialect.CastOp, "emitCast") },
-        .{ ArithDialect.BitcastOp.operation_name, rawHandler("emitBitcast") },
-        .{ ArithDialect.ExpOp.operation_name, rawHandler("emitExp") },
-        .{ ArithDialect.LogOp.operation_name, rawHandler("emitLog") },
-        .{ ArithDialect.TanhOp.operation_name, rawHandler("emitTanh") },
+        .{
+            ArithDialect.CmpOp.operation_name,
+            wrappedHandler(ArithDialect.CmpOp, emitCompare),
+        },
+        .{ ArithDialect.SelectOp.operation_name, rawHandler(emitSelect) },
+        .{
+            ArithDialect.CastOp.operation_name,
+            wrappedHandler(ArithDialect.CastOp, emitCast),
+        },
+        .{ ArithDialect.BitcastOp.operation_name, rawHandler(emitBitcast) },
+        .{ ArithDialect.ExpOp.operation_name, rawHandler(emitExp) },
+        .{ ArithDialect.TanhOp.operation_name, rawHandler(emitTanh) },
+        .{ ArithDialect.LogOp.operation_name, rawHandler(emitLog) },
+        .{ ArithDialect.Exp2Op.operation_name, floatUnaryHandler("ex2.approx") },
+        .{ ArithDialect.Log2Op.operation_name, floatUnaryHandler("lg2.approx") },
         .{ ArithDialect.SinOp.operation_name, floatUnaryHandler("sin.approx") },
         .{ ArithDialect.CosOp.operation_name, floatUnaryHandler("cos.approx") },
-        .{ ArithDialect.TanOp.operation_name, rawHandler("emitTan") },
         .{ ArithDialect.FloorOp.operation_name, floatIntegralUnaryHandler("cvt.rmi") },
-        .{ ArithDialect.RoundOp.operation_name, rawHandler("emitRound") },
+        .{ ArithDialect.RoundOp.operation_name, rawHandler(emitRound) },
         .{ ArithDialect.TruncOp.operation_name, floatIntegralUnaryHandler("cvt.rzi") },
-        .{ ArithDialect.Tf32RoundOp.operation_name, rawHandler("emitTf32Round") },
-        .{ ArithDialect.PowOp.operation_name, rawHandler("emitPow") },
-        .{ ArithDialect.Atan2Op.operation_name, rawHandler("emitAtan2") },
-        .{ ArithDialect.FmaOp.operation_name, rawHandler("emitFma") },
-        .{ ArithDialect.ExtractOp.operation_name, rawHandler("emitVecExtract") },
-        .{ ArithDialect.SplatOp.operation_name, rawHandler("emitVecSplat") },
-        .{ ArithDialect.InsertOp.operation_name, rawHandler("emitVecInsert") },
-        .{ ScfDialect.IfOp.operation_name, wrappedHandler(ScfDialect.IfOp, "emitIf") },
-        .{ ScfDialect.ForOp.operation_name, wrappedHandler(ScfDialect.ForOp, "emitFor") },
-        .{ ScfDialect.WhileOp.operation_name, wrappedHandler(ScfDialect.WhileOp, "emitWhile") },
-        .{ ScfDialect.YieldOp.operation_name, nopHandler() },
+        .{ ArithDialect.Tf32RoundOp.operation_name, rawHandler(emitTf32Round) },
+        .{ ArithDialect.FmaOp.operation_name, rawHandler(emitFma) },
+        .{ ArithDialect.ExtractOp.operation_name, rawHandler(emitVecExtract) },
+        .{ ArithDialect.SplatOp.operation_name, rawHandler(emitVecSplat) },
+        .{ ArithDialect.InsertOp.operation_name, rawHandler(emitVecInsert) },
+        .{ ScfDialect.IfOp.operation_name, wrappedHandler(ScfDialect.IfOp, emitIf) },
+        .{ ScfDialect.ForOp.operation_name, wrappedHandler(ScfDialect.ForOp, emitFor) },
+        .{ ScfDialect.WhileOp.operation_name, wrappedHandler(ScfDialect.WhileOp, emitWhile) },
     });
 
     fn lineHandler(comptime text: []const u8) OperationHandler {
@@ -474,15 +650,6 @@ const Emitter = struct {
             fn emit(self: *Emitter, op: *ir.Operation) EmitError!void {
                 _ = op;
                 try self.line(text, .{});
-            }
-        }.emit;
-    }
-
-    fn nopHandler() OperationHandler {
-        return struct {
-            fn emit(self: *Emitter, op: *ir.Operation) EmitError!void {
-                _ = self;
-                _ = op;
             }
         }.emit;
     }
@@ -513,18 +680,21 @@ const Emitter = struct {
         }.emit;
     }
 
-    fn wrappedHandler(comptime OpType: type, comptime method: []const u8) OperationHandler {
+    fn wrappedHandler(
+        comptime OpType: type,
+        comptime method: fn (*Emitter, OpType) EmitError!void,
+    ) OperationHandler {
         return struct {
             fn emit(self: *Emitter, op: *ir.Operation) EmitError!void {
-                try @field(Emitter, method)(self, OpType{ .op = op });
+                try method(self, OpType{ .op = op });
             }
         }.emit;
     }
 
-    fn rawHandler(comptime method: []const u8) OperationHandler {
+    fn rawHandler(comptime method: fn (*Emitter, *ir.Operation) EmitError!void) OperationHandler {
         return struct {
             fn emit(self: *Emitter, op: *ir.Operation) EmitError!void {
-                try @field(Emitter, method)(self, op);
+                try method(self, op);
             }
         }.emit;
     }
@@ -568,16 +738,24 @@ const Emitter = struct {
             }
         }.emit;
     }
+    fn bindBuiltin(self: *Emitter, result: *ir.Value, reg: u32) EmitError!void {
+        if ((try scalarKind(result.type)) == .u64) {
+            const wide = self.allocU64();
+            try self.line("    cvt.u64.u32 %rd{d}, %r{d};", .{ wide, reg });
+            try self.bind(result, .{ .u64 = wide });
+        } else try self.bind(result, .{ .u32 = reg });
+    }
+
     fn emitDimRegister(self: *Emitter, op: *ir.Operation, dim: gpu.Dimension, comptime ptx_name: []const u8) EmitError!void {
         const out = self.allocU32();
         try self.line("    mov.u32            %r{d}, %{s}.{s};", .{ out, ptx_name, dimName(dim) });
-        try self.bind(op.getResult(0) orelse return error.InvalidArtifact, .{ .u32 = out });
+        try self.bindBuiltin(op.getResult(0) orelse return error.InvalidArtifact, out);
     }
 
     fn emitSpecialRegister(self: *Emitter, op: *ir.Operation, comptime ptx_name: []const u8) EmitError!void {
         const out = self.allocU32();
         try self.line("    mov.u32            %r{d}, %{s};", .{ out, ptx_name });
-        try self.bind(op.getResult(0) orelse return error.InvalidArtifact, .{ .u32 = out });
+        try self.bindBuiltin(op.getResult(0) orelse return error.InvalidArtifact, out);
     }
 
     fn emitWarpIndex(self: *Emitter, op: *ir.Operation) EmitError!void {
@@ -601,7 +779,25 @@ const Emitter = struct {
         try self.line("    add.u32            %r{d}, %r{d}, %r{d};", .{ linear, scaled, tid_x });
         const out = self.allocU32();
         try self.line("    shr.u32            %r{d}, %r{d}, 5;", .{ out, linear });
-        try self.bind(op.getResult(0) orelse return error.InvalidArtifact, .{ .u32 = out });
+        try self.bindBuiltin(op.getResult(0) orelse return error.InvalidArtifact, out);
+    }
+
+    fn emitFence(self: *Emitter, op: NvptxDialect.FenceDeviceOp) EmitError!void {
+        const ordering = op.getOrdering() orelse {
+            try self.line("    membar.gl;", .{});
+            return;
+        };
+        self.requires_sm80 = true;
+        const scope_str: []const u8 = if (op.getScope()) |scope| switch (scope) {
+            .block => "cta",
+            .system => "sys",
+            else => "gpu",
+        } else "gpu";
+        const ord_str: []const u8 = switch (ordering) {
+            .seq_cst => "sc",
+            else => "acq_rel",
+        };
+        try self.line("    fence.{s}.{s};", .{ ord_str, scope_str });
     }
 
     fn emitSyncWarp(self: *Emitter, op: NvptxDialect.SyncWarpOp) EmitError!void {
@@ -642,13 +838,19 @@ const Emitter = struct {
         const result = op.getResult();
         const mask = try self.asU32(try self.require(op.getMask()));
         const lane_or_delta = try self.asU32(try self.require(op.getLaneOrDelta()));
-        const mode = ptxShuffleMode(op.getMode() orelse return error.InvalidArtifact);
+        const shuffle_mode = op.getMode() orelse return error.InvalidArtifact;
+        const mode = ptxShuffleMode(shuffle_mode);
+        const clamp: u32 = if (shuffle_mode == .up) 0 else 31;
         const src = try self.require(op.getSrc());
         switch (try scalarKind(result.type)) {
-            .i64, .u64 => return error.UnsupportedOperation,
+            .u64 => {
+                const out = try self.wideShuffle(mode, try self.asU64(src), lane_or_delta, mask, clamp, null);
+                try self.bind(result, .{ .u64 = out });
+            },
+            .i64 => return error.UnsupportedOperation,
             .index, .i8, .i16, .i32, .u8, .u16, .u32 => {
                 const out = self.allocU32();
-                try self.line("    shfl.sync.{s}.b32  %r{d}, %r{d}, %r{d}, 0x1f, %r{d};", .{ mode, out, try self.asU32(src), lane_or_delta, mask });
+                try self.line("    shfl.sync.{s}.b32  %r{d}, %r{d}, %r{d}, {d}, %r{d};", .{ mode, out, try self.asU32(src), lane_or_delta, clamp, mask });
                 try self.bind(result, intValueForKind(try scalarKind(result.type), out));
             },
             .f32 => {
@@ -656,7 +858,7 @@ const Emitter = struct {
                 const out_bits = self.allocU32();
                 const out = self.allocF32();
                 try self.line("    mov.b32            %r{d}, %f{d};", .{ src_bits, try self.asF32(src) });
-                try self.line("    shfl.sync.{s}.b32  %r{d}, %r{d}, %r{d}, 0x1f, %r{d};", .{ mode, out_bits, src_bits, lane_or_delta, mask });
+                try self.line("    shfl.sync.{s}.b32  %r{d}, %r{d}, %r{d}, {d}, %r{d};", .{ mode, out_bits, src_bits, lane_or_delta, clamp, mask });
                 try self.line("    mov.b32            %f{d}, %r{d};", .{ out, out_bits });
                 try self.bind(result, .{ .f32 = out });
             },
@@ -667,8 +869,8 @@ const Emitter = struct {
                 const out_hi = self.allocU32();
                 const out = self.allocF64();
                 try self.emitF64Unpack(src_lo, src_hi, try self.asF64(src));
-                try self.line("    shfl.sync.{s}.b32  %r{d}, %r{d}, %r{d}, 0x1f, %r{d};", .{ mode, out_lo, src_lo, lane_or_delta, mask });
-                try self.line("    shfl.sync.{s}.b32  %r{d}, %r{d}, %r{d}, 0x1f, %r{d};", .{ mode, out_hi, src_hi, lane_or_delta, mask });
+                try self.line("    shfl.sync.{s}.b32  %r{d}, %r{d}, %r{d}, {d}, %r{d};", .{ mode, out_lo, src_lo, lane_or_delta, clamp, mask });
+                try self.line("    shfl.sync.{s}.b32  %r{d}, %r{d}, %r{d}, {d}, %r{d};", .{ mode, out_hi, src_hi, lane_or_delta, clamp, mask });
                 try self.emitF64Pack(out, out_lo, out_hi);
                 try self.bind(result, .{ .f64 = out });
             },
@@ -684,12 +886,12 @@ const Emitter = struct {
         const value = try self.require(op.getValue());
         const op_kind = op.getOpKind() orelse return error.InvalidArtifact;
         switch (try scalarKind(result.type)) {
-            .i64, .u64 => return error.UnsupportedOperation,
+            .u64, .i64 => try self.emitWideWarp(result, mask, value, op_kind, null),
             .index, .i8, .i16, .i32, .u8, .u16, .u32 => {
                 const accumulator = self.allocU32();
                 try self.emitMove(.{ .u32 = accumulator }, value);
-                const unsigned = !scalarKindIsSignedInteger(try scalarKind(result.type));
-                inline for (warp_reduce_deltas) |delta| {
+                const unsigned = !dialects.arith.scalarKindIsSignedInteger(try scalarKind(result.type));
+                inline for (subgroup.warp_reduce_deltas) |delta| {
                     const other = self.allocU32();
                     try self.line("    shfl.sync.bfly.b32 %r{d}, %r{d}, {d}, 0x1f, %r{d};", .{ other, accumulator, delta, mask });
                     try self.emitWarpIntegerCombine(null, accumulator, other, op_kind, unsigned);
@@ -699,7 +901,7 @@ const Emitter = struct {
             .f32 => {
                 const accumulator = self.allocF32();
                 try self.emitMove(.{ .f32 = accumulator }, value);
-                inline for (warp_reduce_deltas) |delta| {
+                inline for (subgroup.warp_reduce_deltas) |delta| {
                     const bits = self.allocU32();
                     const other_bits = self.allocU32();
                     const other = self.allocF32();
@@ -713,7 +915,7 @@ const Emitter = struct {
             .f64 => {
                 const accumulator = self.allocF64();
                 try self.emitMove(.{ .f64 = accumulator }, value);
-                inline for (warp_reduce_deltas) |delta| {
+                inline for (subgroup.warp_reduce_deltas) |delta| {
                     const bits_lo = self.allocU32();
                     const bits_hi = self.allocU32();
                     const other_lo = self.allocU32();
@@ -725,6 +927,7 @@ const Emitter = struct {
                     try self.emitF64Pack(other, other_lo, other_hi);
                     try self.emitWarpF64Combine(null, accumulator, other, op_kind);
                 }
+                if (op_kind == .min or op_kind == .max) try self.emitF64CanonicalNan(accumulator);
                 try self.bind(result, .{ .f64 = accumulator });
             },
             .f16, .bf16 => return error.UnsupportedOperation,
@@ -739,13 +942,65 @@ const Emitter = struct {
         const value = try self.require(op.getValue());
         const op_kind = op.getOpKind() orelse return error.InvalidArtifact;
         switch (try scalarKind(result.type)) {
-            .i64, .u64 => return error.UnsupportedOperation,
+            .u64, .i64 => try self.emitWideWarp(result, mask, value, op_kind, op.isInclusive()),
             .index, .i8, .i16, .i32, .u8, .u16, .u32 => try self.emitWarpIntegerScan(result, mask, value, op_kind, op.isInclusive()),
             .f32 => try self.emitWarpFloatScan(result, mask, value, op_kind, op.isInclusive()),
             .f16, .bf16 => return error.UnsupportedOperation,
-            .f64 => return error.UnsupportedOperation,
+            .f64 => try self.emitWarpF64Scan(result, mask, value, op_kind, op.isInclusive()),
             .bool => return error.UnsupportedOperation,
         }
+    }
+
+    fn wideShuffle(self: *Emitter, mode: []const u8, value: u32, lane: u32, mask: u32, clamp: u32, valid: ?u32) EmitError!u32 {
+        const lo = self.allocU32();
+        const hi = self.allocU32();
+        const out_lo = self.allocU32();
+        const out_hi = self.allocU32();
+        const out = self.allocU64();
+        try self.line("    mov.b64 {{%r{d}, %r{d}}}, %rd{d};", .{ lo, hi, value });
+        if (valid) |pred| {
+            try self.line("    shfl.sync.{s}.b32 %r{d}|%p{d}, %r{d}, %r{d}, {d}, %r{d};", .{ mode, out_lo, pred, lo, lane, clamp, mask });
+        } else try self.line("    shfl.sync.{s}.b32 %r{d}, %r{d}, %r{d}, {d}, %r{d};", .{ mode, out_lo, lo, lane, clamp, mask });
+        try self.line("    shfl.sync.{s}.b32 %r{d}, %r{d}, %r{d}, {d}, %r{d};", .{ mode, out_hi, hi, lane, clamp, mask });
+        try self.line("    mov.b64 %rd{d}, {{%r{d}, %r{d}}};", .{ out, out_lo, out_hi });
+        return out;
+    }
+
+    fn emitWideWarp(self: *Emitter, result: *ir.Value, mask: u32, value: Value, kind: gpu.WarpOpKind, scan: ?bool) EmitError!void {
+        const accumulator = self.allocU64();
+        try self.emitMove(.{ .u64 = accumulator }, value);
+        const signed = (try scalarKind(result.type)) == .i64;
+        const mnemonic: []const u8 = switch (kind) {
+            .add => "add.u64",
+            .min => if (signed) "min.s64" else "min.u64",
+            .max => if (signed) "max.s64" else "max.u64",
+            .and_ => "and.b64",
+            .or_ => "or.b64",
+            .xor => "xor.b64",
+        };
+        const offsets = if (scan != null) subgroup.warp_scan_offsets else subgroup.warp_reduce_deltas;
+        for (offsets) |offset| {
+            const lane = self.allocU32();
+            try self.line("    mov.u32 %r{d}, {d};", .{ lane, offset });
+            const valid = self.allocPred();
+            const other = try self.wideShuffle(if (scan != null) "up" else "bfly", accumulator, lane, mask, if (scan != null) 0 else 31, valid);
+            try self.line("    @%p{d} {s} %rd{d}, %rd{d}, %rd{d};", .{ valid, mnemonic, accumulator, accumulator, other });
+        }
+        if (scan != null and !scan.?) {
+            const one = self.allocU32();
+            try self.line("    mov.u32 %r{d}, 1;", .{one});
+            const valid = self.allocPred();
+            const previous = try self.wideShuffle("up", accumulator, one, mask, 0, valid);
+            const identity: u64 = switch (kind) {
+                .min => if (signed) std.math.maxInt(i64) else std.math.maxInt(u64),
+                .max => if (signed) @as(u64, 1) << 63 else 0,
+                .and_ => std.math.maxInt(u64),
+                .add, .or_, .xor => 0,
+            };
+            try self.line("    mov.u64 %rd{d}, {d};", .{ accumulator, identity });
+            try self.line("    @%p{d} mov.u64 %rd{d}, %rd{d};", .{ valid, accumulator, previous });
+        }
+        try self.bind(result, .{ .u64 = accumulator });
     }
 
     fn emitWarpIntegerScan(
@@ -758,8 +1013,8 @@ const Emitter = struct {
     ) EmitError!void {
         const accumulator = self.allocU32();
         try self.emitMove(.{ .u32 = accumulator }, value);
-        const unsigned = !scalarKindIsSignedInteger(try scalarKind(result.type));
-        inline for (warp_scan_offsets) |offset| {
+        const unsigned = !dialects.arith.scalarKindIsSignedInteger(try scalarKind(result.type));
+        inline for (subgroup.warp_scan_offsets) |offset| {
             const other = self.allocU32();
             const valid = self.allocPred();
             try self.line("    shfl.sync.up.b32   %r{d}|%p{d}, %r{d}, {d}, 0x0, %r{d};", .{ other, valid, accumulator, offset, mask });
@@ -789,7 +1044,7 @@ const Emitter = struct {
     ) EmitError!void {
         const accumulator = self.allocF32();
         try self.emitMove(.{ .f32 = accumulator }, value);
-        inline for (warp_scan_offsets) |offset| {
+        inline for (subgroup.warp_scan_offsets) |offset| {
             const bits = self.allocU32();
             const other_bits = self.allocU32();
             const other = self.allocF32();
@@ -817,6 +1072,46 @@ const Emitter = struct {
         try self.bind(result, .{ .f32 = out });
     }
 
+    fn emitWarpF64Scan(
+        self: *Emitter,
+        result: *ir.Value,
+        mask: u32,
+        value: Value,
+        op_kind: gpu.WarpOpKind,
+        inclusive: bool,
+    ) EmitError!void {
+        const accumulator = self.allocF64();
+        try self.emitMove(.{ .f64 = accumulator }, value);
+        inline for (subgroup.warp_scan_offsets) |offset| {
+            const valid = self.allocPred();
+            const other = try self.emitF64WarpUp(accumulator, offset, valid, mask);
+            try self.emitWarpF64Combine(valid, accumulator, other, op_kind);
+        }
+        if (inclusive) {
+            try self.bind(result, .{ .f64 = accumulator });
+            return;
+        }
+        const previous_valid = self.allocPred();
+        const previous = try self.emitF64WarpUp(accumulator, 1, previous_valid, mask);
+        const out = self.allocF64();
+        try self.emitWarpF64Identity(out, op_kind);
+        try self.line("    @%p{d} mov.f64     %fd{d}, %fd{d};", .{ previous_valid, out, previous });
+        try self.bind(result, .{ .f64 = out });
+    }
+
+    fn emitF64WarpUp(self: *Emitter, value: u32, offset: u32, valid: u32, mask: u32) EmitError!u32 {
+        const bits_lo = self.allocU32();
+        const bits_hi = self.allocU32();
+        const other_lo = self.allocU32();
+        const other_hi = self.allocU32();
+        const other = self.allocF64();
+        try self.emitF64Unpack(bits_lo, bits_hi, value);
+        try self.line("    shfl.sync.up.b32   %r{d}|%p{d}, %r{d}, {d}, 0x0, %r{d};", .{ other_lo, valid, bits_lo, offset, mask });
+        try self.line("    shfl.sync.up.b32   %r{d}, %r{d}, {d}, 0x0, %r{d};", .{ other_hi, bits_hi, offset, mask });
+        try self.emitF64Pack(other, other_lo, other_hi);
+        return other;
+    }
+
     fn emitWarpIntegerCombine(self: *Emitter, predicate: ?u32, accumulator: u32, other: u32, op_kind: gpu.WarpOpKind, unsigned: bool) EmitError!void {
         if (predicate) |pred| {
             switch (op_kind) {
@@ -842,7 +1137,7 @@ const Emitter = struct {
     fn emitWarpFloatCombine(self: *Emitter, predicate: ?u32, accumulator: u32, other: u32, op_kind: gpu.WarpOpKind) EmitError!void {
         if (predicate) |pred| {
             switch (op_kind) {
-                .add => try self.line("    @%p{d} add.f32     %f{d}, %f{d}, %f{d};", .{ pred, accumulator, accumulator, other }),
+                .add => try self.line("    @%p{d} add.rn.f32  %f{d}, %f{d}, %f{d};", .{ pred, accumulator, accumulator, other }),
                 .max => try self.line("    @%p{d} max.f32     %f{d}, %f{d}, %f{d};", .{ pred, accumulator, accumulator, other }),
                 .min => try self.line("    @%p{d} min.f32     %f{d}, %f{d}, %f{d};", .{ pred, accumulator, accumulator, other }),
                 .and_, .or_, .xor => return error.UnsupportedOperation,
@@ -850,7 +1145,7 @@ const Emitter = struct {
             return;
         }
         switch (op_kind) {
-            .add => try self.line("    add.f32            %f{d}, %f{d}, %f{d};", .{ accumulator, accumulator, other }),
+            .add => try self.line("    add.rn.f32         %f{d}, %f{d}, %f{d};", .{ accumulator, accumulator, other }),
             .max => try self.line("    max.f32            %f{d}, %f{d}, %f{d};", .{ accumulator, accumulator, other }),
             .min => try self.line("    min.f32            %f{d}, %f{d}, %f{d};", .{ accumulator, accumulator, other }),
             .and_, .or_, .xor => return error.UnsupportedOperation,
@@ -860,7 +1155,7 @@ const Emitter = struct {
     fn emitWarpF64Combine(self: *Emitter, predicate: ?u32, accumulator: u32, other: u32, op_kind: gpu.WarpOpKind) EmitError!void {
         if (predicate) |pred| {
             switch (op_kind) {
-                .add => try self.line("    @%p{d} add.f64     %fd{d}, %fd{d}, %fd{d};", .{ pred, accumulator, accumulator, other }),
+                .add => try self.line("    @%p{d} add.rn.f64  %fd{d}, %fd{d}, %fd{d};", .{ pred, accumulator, accumulator, other }),
                 .max => try self.line("    @%p{d} max.f64     %fd{d}, %fd{d}, %fd{d};", .{ pred, accumulator, accumulator, other }),
                 .min => try self.line("    @%p{d} min.f64     %fd{d}, %fd{d}, %fd{d};", .{ pred, accumulator, accumulator, other }),
                 .and_, .or_, .xor => return error.UnsupportedOperation,
@@ -868,11 +1163,17 @@ const Emitter = struct {
             return;
         }
         switch (op_kind) {
-            .add => try self.line("    add.f64            %fd{d}, %fd{d}, %fd{d};", .{ accumulator, accumulator, other }),
+            .add => try self.line("    add.rn.f64         %fd{d}, %fd{d}, %fd{d};", .{ accumulator, accumulator, other }),
             .max => try self.line("    max.f64            %fd{d}, %fd{d}, %fd{d};", .{ accumulator, accumulator, other }),
             .min => try self.line("    min.f64            %fd{d}, %fd{d}, %fd{d};", .{ accumulator, accumulator, other }),
             .and_, .or_, .xor => return error.UnsupportedOperation,
         }
+    }
+
+    fn emitF64CanonicalNan(self: *Emitter, value: u32) EmitError!void {
+        const nan = self.allocPred();
+        try self.line("    testp.notanumber.f64 %p{d}, %fd{d};", .{ nan, value });
+        try self.line("    @%p{d} mov.f64     %fd{d}, 0d{X:0>16};", .{ nan, value, dialects.arith.canonicalNanBits(.f64) });
     }
 
     fn emitF64Unpack(self: *Emitter, lo: u32, hi: u32, src: u32) EmitError!void {
@@ -893,12 +1194,13 @@ const Emitter = struct {
     }
 
     fn emitWarpFloatIdentity(self: *Emitter, destination: u32, op_kind: gpu.WarpOpKind) EmitError!void {
-        switch (op_kind) {
-            .add => try self.line("    mov.f32            %f{d}, 0f00000000;", .{destination}),
-            .max => try self.line("    mov.f32            %f{d}, 0fFF800000;", .{destination}),
-            .min => try self.line("    mov.f32            %f{d}, 0f7F800000;", .{destination}),
-            .and_, .or_, .xor => return error.UnsupportedOperation,
-        }
+        const bits = subgroup.floatIdentityBits(op_kind, .f32) orelse return error.UnsupportedOperation;
+        try self.line("    mov.f32            %f{d}, 0f{X:0>8};", .{ destination, bits });
+    }
+
+    fn emitWarpF64Identity(self: *Emitter, destination: u32, op_kind: gpu.WarpOpKind) EmitError!void {
+        const bits = subgroup.floatIdentityBits(op_kind, .f64) orelse return error.UnsupportedOperation;
+        try self.line("    mov.f64            %fd{d}, 0d{X:0>16};", .{ destination, bits });
     }
 
     fn requireFullWarpMask(_: *Emitter, mask: *ir.Value) abi.Error!void {
@@ -923,16 +1225,43 @@ const Emitter = struct {
         if (alignment == 0 or !std.math.isPowerOfTwo(alignment)) return error.InvalidArtifact;
         if (memref.element == .f32) alignment = @max(alignment, 16);
         const shared = self.allocShared();
-        if (op.getDynamicSize() != null) {
-            const byte_offset = try dynamicSharedByteOffset(op.op);
-            if (byte_offset % alignment != 0) return error.InvalidArtifact;
-            try self.shared_byte_offsets.put(self.allocator, shared, byte_offset);
+        const byte_offset: ?u32 = if (op.getDynamicSize() != null)
+            try dynamicSharedByteOffset(op.op)
+        else
+            null;
+        if (byte_offset) |offset| {
+            if (offset % alignment != 0) return error.InvalidArtifact;
+        }
+        try self.shared_allocations.put(self.allocator, shared, .{
+            .extent = std.math.cast(u32, size) orelse return error.InvalidArtifact,
+            .byte_offset = byte_offset,
+        });
+        if (byte_offset) |offset| {
+            const extent = std.math.add(u64, offset, bytes) catch return error.InvalidArtifact;
+            self.emission_facts.dynamic_shared_bytes_minimum = @max(self.emission_facts.dynamic_shared_bytes_minimum, extent);
             self.dynamic_shared_alignment = @max(self.dynamic_shared_alignment, alignment);
             try self.bind(result, .{ .shared = shared });
             return;
         }
+        const padded = std.math.add(u64, bytes, alignment - 1) catch return error.InvalidArtifact;
+        self.emission_facts.static_shared_bytes_bound = std.math.add(u64, self.emission_facts.static_shared_bytes_bound, padded) catch return error.InvalidArtifact;
         try self.memory_decls.writer.print("    .shared .align {d} .b8 __choir_shared{d}[{d}];\n", .{ alignment, shared, bytes });
         try self.bind(result, .{ .shared = shared });
+    }
+
+    fn canPromoteLocalAllocaToReg(result: *ir.Value) bool {
+        var uses = result.useIterator();
+        while (uses.next()) |use| {
+            const owner: *ir.Operation = @ptrCast(@alignCast(use.owner));
+            if (std.mem.eql(u8, owner.name.name, NvptxDialect.LoadLocalOp.operation_name)) {
+                if (use.operand_number != 0) return false;
+            } else if (std.mem.eql(u8, owner.name.name, NvptxDialect.StoreLocalOp.operation_name)) {
+                if (use.operand_number != 1) return false;
+            } else {
+                return false;
+            }
+        }
+        return true;
     }
 
     fn emitAlloca(self: *Emitter, op: MemrefDialect.AllocaOp) EmitError!void {
@@ -946,6 +1275,32 @@ const Emitter = struct {
         if (bytes > std.math.maxInt(u32)) return error.UnsupportedOperation;
         const alignment = info.alignment orelse elementByteSize(info.element);
         if (alignment == 0 or !std.math.isPowerOfTwo(alignment)) return error.InvalidArtifact;
+        if (size == 1 and canPromoteLocalAllocaToReg(result)) {
+            const reg = switch (info.element) {
+                .bool, .i8, .u8, .i16, .u16, .i32, .u32, .index, .f16, .bf16 => blk: {
+                    const r = self.allocU32();
+                    try self.line("    mov.u32            %r{d}, 0;", .{r});
+                    break :blk r;
+                },
+                .i64, .u64 => blk: {
+                    const r = self.allocU64();
+                    try self.line("    mov.u64            %rd{d}, 0;", .{r});
+                    break :blk r;
+                },
+                .f32 => blk: {
+                    const r = self.allocF32();
+                    try self.line("    mov.f32            %f{d}, 0f00000000;", .{r});
+                    break :blk r;
+                },
+                .f64 => blk: {
+                    const r = self.allocF64();
+                    try self.line("    mov.f64            %fd{d}, 0d0000000000000000;", .{r});
+                    break :blk r;
+                },
+            };
+            try self.bind(result, .{ .local_reg = .{ .reg = reg, .element = info.element } });
+            return;
+        }
         const ptr = self.allocPtr();
         try self.memory_decls.writer.print("    .local .align {d} .b8 __choir_local{d}[{d}];\n", .{
             alignment, ptr, @max(bytes, 1),
@@ -957,25 +1312,150 @@ const Emitter = struct {
     fn emitNvptxLocalLoad(self: *Emitter, op: NvptxDialect.LoadLocalOp) EmitError!void {
         const value = try self.require(op.getMemref());
         const info = memrefInfo(op.getMemref().type) orelse return error.InvalidArtifact;
-        if (info.addr_space != .local or value != .ptr) return error.InvalidArtifact;
-        try self.emitPointerLoad("local", op.getResult(), value.ptr, op.getIndex(), info.element);
+        if (info.addr_space != .local) return error.InvalidArtifact;
+        switch (value) {
+            .local_reg => |slot| {
+                if (slot.element != info.element) return error.InvalidArtifact;
+                switch (info.element) {
+                    .i8, .u8, .i16, .u16, .i32, .u32, .index => {
+                        const out = self.allocU32();
+                        try self.line("    mov.u32            %r{d}, %r{d};", .{ out, slot.reg });
+                        try self.bind(op.getResult(), intValueForKind(info.element, out));
+                    },
+                    .i64, .u64 => {
+                        const out = self.allocU64();
+                        try self.line("    mov.u64            %rd{d}, %rd{d};", .{ out, slot.reg });
+                        try self.bind(op.getResult(), .{ .u64 = out });
+                    },
+                    .f32 => {
+                        const out = self.allocF32();
+                        try self.line("    mov.f32            %f{d}, %f{d};", .{ out, slot.reg });
+                        try self.bind(op.getResult(), .{ .f32 = out });
+                    },
+                    .f64 => {
+                        const out = self.allocF64();
+                        try self.line("    mov.f64            %fd{d}, %fd{d};", .{ out, slot.reg });
+                        try self.bind(op.getResult(), .{ .f64 = out });
+                    },
+                    .f16 => {
+                        const bits = self.allocU32();
+                        try self.line("    mov.u32            %r{d}, %r{d};", .{ bits, slot.reg });
+                        try self.bind(op.getResult(), .{ .f32 = try self.emitF16BitsToF32(bits) });
+                    },
+                    .bf16 => {
+                        const bits = self.allocU32();
+                        try self.line("    mov.u32            %r{d}, %r{d};", .{ bits, slot.reg });
+                        try self.bind(op.getResult(), .{ .f32 = try self.emitBf16BitsToF32(bits) });
+                    },
+                    .bool => {
+                        const out = self.allocPred();
+                        try self.line("    setp.ne.u32        %p{d}, %r{d}, 0;", .{ out, slot.reg });
+                        try self.bind(op.getResult(), .{ .pred = out });
+                    },
+                }
+            },
+            .ptr => |ptr| {
+                try self.emitPointerLoad("local", null, op.getResult(), ptr, op.getIndex(), info.element);
+            },
+            else => return error.InvalidArtifact,
+        }
     }
 
     fn emitNvptxLocalStore(self: *Emitter, op: NvptxDialect.StoreLocalOp) EmitError!void {
         const value = try self.require(op.getMemref());
         const info = memrefInfo(op.getMemref().type) orelse return error.InvalidArtifact;
-        if (info.addr_space != .local or value != .ptr) return error.InvalidArtifact;
-        try self.emitPointerStore("local", op.getValue(), value.ptr, op.getIndex(), info.element);
+        if (info.addr_space != .local) return error.InvalidArtifact;
+        switch (value) {
+            .local_reg => |slot| {
+                if (slot.element != info.element) return error.InvalidArtifact;
+                const src = op.getValue();
+                switch (info.element) {
+                    .i8 => {
+                        const r = try self.asU32(try self.require(src));
+                        try self.line("    cvt.s32.s8         %r{d}, %r{d};", .{ slot.reg, r });
+                    },
+                    .u8 => {
+                        const r = try self.asU32(try self.require(src));
+                        try self.line("    and.b32            %r{d}, %r{d}, 255;", .{ slot.reg, r });
+                    },
+                    .i16 => {
+                        const r = try self.asU32(try self.require(src));
+                        try self.line("    cvt.s32.s16        %r{d}, %r{d};", .{ slot.reg, r });
+                    },
+                    .u16 => {
+                        const r = try self.asU32(try self.require(src));
+                        try self.line("    and.b32            %r{d}, %r{d}, 65535;", .{ slot.reg, r });
+                    },
+                    .i32, .u32, .index => {
+                        const r = try self.asU32(try self.require(src));
+                        try self.line("    mov.u32            %r{d}, %r{d};", .{ slot.reg, r });
+                    },
+                    .i64, .u64 => {
+                        const r = try self.asU64(try self.require(src));
+                        try self.line("    mov.u64            %rd{d}, %rd{d};", .{ slot.reg, r });
+                    },
+                    .f32 => {
+                        const r = try self.asF32(try self.require(src));
+                        try self.line("    mov.f32            %f{d}, %f{d};", .{ slot.reg, r });
+                    },
+                    .f64 => {
+                        const r = try self.asF64(try self.require(src));
+                        try self.line("    mov.f64            %fd{d}, %fd{d};", .{ slot.reg, r });
+                    },
+                    .f16 => {
+                        const bits = try self.emitF16StorageBits(src);
+                        try self.line("    mov.u32            %r{d}, %r{d};", .{ slot.reg, bits });
+                    },
+                    .bf16 => {
+                        const bits = try self.emitBf16StorageBits(src);
+                        try self.line("    mov.u32            %r{d}, %r{d};", .{ slot.reg, bits });
+                    },
+                    .bool => {
+                        const b = try self.emitBoolByte(try self.require(src));
+                        try self.line("    mov.u32            %r{d}, %r{d};", .{ slot.reg, b });
+                    },
+                }
+            },
+            .ptr => |ptr| {
+                try self.emitPointerStore("local", null, op.getValue(), ptr, op.getIndex(), info.element);
+            },
+            else => return error.InvalidArtifact,
+        }
+    }
+
+    fn loadCacheQualifier(cache: ?dialects.memref.CacheOperation) abi.Error![]const u8 {
+        const c = cache orelse return "";
+        return switch (c) {
+            .always => ".ca",
+            .global => ".cg",
+            .streaming => ".cs",
+            .last_use => ".lu",
+            .volatile_ => ".cv",
+            else => error.UnsupportedOperation,
+        };
+    }
+
+    fn storeCacheQualifier(cache: ?dialects.memref.CacheOperation) abi.Error![]const u8 {
+        const c = cache orelse return "";
+        return switch (c) {
+            .write_back => ".wb",
+            .global => ".cg",
+            .streaming => ".cs",
+            .write_through => ".wt",
+            else => error.UnsupportedOperation,
+        };
     }
 
     fn emitPointerLoad(
         self: *Emitter,
         comptime space: []const u8,
+        cache: ?dialects.memref.CacheOperation,
         result: *ir.Value,
         ptr_reg: u32,
         index: *ir.Value,
         element: ScalarKind,
     ) EmitError!void {
+        const qual = try loadCacheQualifier(cache);
         const addr = try self.emitPointerAddress(ptr_reg, index, element);
         switch (element) {
             .i8, .u8, .i16, .u16, .i32, .u32, .index => {
@@ -986,42 +1466,40 @@ const Emitter = struct {
                     .i32, .index => "u32",
                     else => @tagName(element),
                 };
-                try self.line("    ld." ++ space ++ ".{s} %r{d}, [%rd{d}+{d}];", .{
-                    suffix, out, addr.reg, addr.imm,
+                try self.line("    ld." ++ space ++ "{s}.{s} %r{d}, [%rd{d}+{d}];", .{
+                    qual, suffix, out, addr.reg, addr.imm,
                 });
                 try self.bind(result, intValueForKind(element, out));
             },
             .i64, .u64 => {
                 const out = self.allocU64();
-                try self.line("    ld." ++ space ++ ".u64      %rd{d}, [%rd{d}+{d}];", .{ out, addr.reg, addr.imm });
+                try self.line("    ld." ++ space ++ "{s}.u64      %rd{d}, [%rd{d}+{d}];", .{ qual, out, addr.reg, addr.imm });
                 try self.bind(result, .{ .u64 = out });
             },
             .f32 => {
                 const out = self.allocF32();
-                try self.line("    ld." ++ space ++ ".f32      %f{d}, [%rd{d}+{d}];", .{ out, addr.reg, addr.imm });
+                try self.line("    ld." ++ space ++ "{s}.f32      %f{d}, [%rd{d}+{d}];", .{ qual, out, addr.reg, addr.imm });
                 try self.bind(result, .{ .f32 = out });
             },
             .f64 => {
                 const out = self.allocF64();
-                try self.line("    ld." ++ space ++ ".f64      %fd{d}, [%rd{d}+{d}];", .{ out, addr.reg, addr.imm });
+                try self.line("    ld." ++ space ++ "{s}.f64      %fd{d}, [%rd{d}+{d}];", .{ qual, out, addr.reg, addr.imm });
                 try self.bind(result, .{ .f64 = out });
             },
             .f16 => {
-                const half = self.allocB16();
-                const out = self.allocF32();
-                try self.line("    ld." ++ space ++ ".b16      %h{d}, [%rd{d}+{d}];", .{ half, addr.reg, addr.imm });
-                try self.line("    cvt.f32.f16        %f{d}, %h{d};", .{ out, half });
-                try self.bind(result, .{ .f32 = out });
+                const bits = self.allocU32();
+                try self.line("    ld." ++ space ++ "{s}.b16      %r{d}, [%rd{d}+{d}];", .{ qual, bits, addr.reg, addr.imm });
+                try self.bind(result, .{ .f32 = try self.emitF16BitsToF32(bits) });
             },
             .bf16 => {
                 const bits = self.allocU32();
-                try self.line("    ld." ++ space ++ ".b16      %r{d}, [%rd{d}+{d}];", .{ bits, addr.reg, addr.imm });
+                try self.line("    ld." ++ space ++ "{s}.b16      %r{d}, [%rd{d}+{d}];", .{ qual, bits, addr.reg, addr.imm });
                 try self.bind(result, .{ .f32 = try self.emitBf16BitsToF32(bits) });
             },
             .bool => {
                 const byte = self.allocU32();
                 const out = self.allocPred();
-                try self.line("    ld." ++ space ++ ".u8       %r{d}, [%rd{d}+{d}];", .{ byte, addr.reg, addr.imm });
+                try self.line("    ld." ++ space ++ "{s}.u8       %r{d}, [%rd{d}+{d}];", .{ qual, byte, addr.reg, addr.imm });
                 try self.line("    setp.ne.u32        %p{d}, %r{d}, 0;", .{ out, byte });
                 try self.bind(result, .{ .pred = out });
             },
@@ -1029,7 +1507,7 @@ const Emitter = struct {
     }
 
     fn emitSharedLoad(self: *Emitter, result: *ir.Value, shared: u32, index: *ir.Value, element: ScalarKind) EmitError!void {
-        const addr = try self.emitSharedAddress(shared, index, element);
+        const addr = try self.emitSharedAddress(shared, index, element, 1);
         switch (element) {
             .i8 => {
                 const out = self.allocU32();
@@ -1077,11 +1555,9 @@ const Emitter = struct {
                 try self.bind(result, .{ .f64 = out });
             },
             .f16 => {
-                const half = self.allocB16();
-                const out = self.allocF32();
-                try self.line("    ld.shared.b16      %h{d}, [%r{d}+{d}];", .{ half, addr.reg, addr.imm });
-                try self.line("    cvt.f32.f16        %f{d}, %h{d};", .{ out, half });
-                try self.bind(result, .{ .f32 = out });
+                const bits = self.allocU32();
+                try self.line("    ld.shared.b16      %r{d}, [%r{d}+{d}];", .{ bits, addr.reg, addr.imm });
+                try self.bind(result, .{ .f32 = try self.emitF16BitsToF32(bits) });
             },
             .bf16 => {
                 const bits = self.allocU32();
@@ -1101,18 +1577,45 @@ const Emitter = struct {
     fn emitNvptxGlobalLoad(self: *Emitter, op: NvptxDialect.LoadGlobalOp) EmitError!void {
         const memref = try self.require(op.getMemref());
         const info = memrefInfo(op.getMemref().type) orelse return error.InvalidArtifact;
+        const cache = op.getCache();
+        const ordering = op.getOrdering();
         switch (memref) {
             .ptr => |ptr_reg| {
                 if (!isKernelParameterAddressSpace(info.addr_space)) return error.InvalidArtifact;
+                if (ordering) |ord| {
+                    self.requires_sm80 = true;
+                    if (ord == .seq_cst) try self.line("    fence.sc.gpu;", .{});
+                    const sem: []const u8 = switch (ord) {
+                        .relaxed => "relaxed.gpu",
+                        .acquire, .seq_cst => "acquire.gpu",
+                        else => return error.UnsupportedOperation,
+                    };
+                    const addr = try self.emitPointerAddress(ptr_reg, op.getIndex(), info.element);
+                    switch (info.element) {
+                        .i32, .u32, .index => {
+                            const out = self.allocU32();
+                            try self.line("    ld.{s}.global.u32 %r{d}, [%rd{d}+{d}];", .{ sem, out, addr.reg, addr.imm });
+                            try self.bind(op.getResult(), intValueForKind(info.element, out));
+                        },
+                        .i64, .u64 => {
+                            const out = self.allocU64();
+                            try self.line("    ld.{s}.global.u64 %rd{d}, [%rd{d}+{d}];", .{ sem, out, addr.reg, addr.imm });
+                            try self.bind(op.getResult(), .{ .u64 = out });
+                        },
+                        else => return error.UnsupportedOperation,
+                    }
+                    return;
+                }
                 if (isVec4F32Type(op.getResult().type)) {
                     if (info.element != .f32) return error.UnsupportedOperation;
+                    const qual = try loadCacheQualifier(cache);
                     const addr = try self.emitPointerAddress(ptr_reg, op.getIndex(), info.element);
                     const base = self.allocF32x4();
-                    try self.line("    ld.global.v4.f32   {{%f{d}, %f{d}, %f{d}, %f{d}}}, [%rd{d}+{d}];", .{ base, base + 1, base + 2, base + 3, addr.reg, addr.imm });
+                    try self.line("    ld.global{s}.v4.f32   {{%f{d}, %f{d}, %f{d}, %f{d}}}, [%rd{d}+{d}];", .{ qual, base, base + 1, base + 2, base + 3, addr.reg, addr.imm });
                     try self.bind(op.getResult(), .{ .f32x4 = base });
                     return;
                 }
-                try self.emitPointerLoad("global", op.getResult(), ptr_reg, op.getIndex(), info.element);
+                try self.emitPointerLoad("global", cache, op.getResult(), ptr_reg, op.getIndex(), info.element);
             },
             else => return error.InvalidArtifact,
         }
@@ -1126,7 +1629,7 @@ const Emitter = struct {
                 if (info.addr_space != .shared) return error.InvalidArtifact;
                 if (isVec4F32Type(op.getResult().type)) {
                     if (info.element != .f32) return error.UnsupportedOperation;
-                    const addr = try self.emitSharedAddress(shared, op.getIndex(), info.element);
+                    const addr = try self.emitSharedAddress(shared, op.getIndex(), info.element, 4);
                     const base = self.allocF32x4();
                     try self.line("    ld.shared.v4.f32   {{%f{d}, %f{d}, %f{d}, %f{d}}}, [%r{d}+{d}];", .{ base, base + 1, base + 2, base + 3, addr.reg, addr.imm });
                     try self.bind(op.getResult(), .{ .f32x4 = base });
@@ -1141,31 +1644,29 @@ const Emitter = struct {
     fn emitPointerStore(
         self: *Emitter,
         comptime space: []const u8,
+        cache: ?dialects.memref.CacheOperation,
         value: *ir.Value,
         ptr_reg: u32,
         index: *ir.Value,
         element: ScalarKind,
     ) EmitError!void {
+        const qual = try storeCacheQualifier(cache);
         const addr = try self.emitPointerAddress(ptr_reg, index, element);
         switch (element) {
-            .i8, .u8 => try self.line("    st." ++ space ++ ".u8       [%rd{d}+{d}], %r{d};", .{ addr.reg, addr.imm, try self.asU32(try self.require(value)) }),
-            .i16, .u16 => try self.line("    st." ++ space ++ ".u16      [%rd{d}+{d}], %r{d};", .{ addr.reg, addr.imm, try self.asU32(try self.require(value)) }),
-            .i64, .u64 => try self.line("    st." ++ space ++ ".u64      [%rd{d}+{d}], %rd{d};", .{ addr.reg, addr.imm, try self.asU64(try self.require(value)) }),
-            .i32, .u32, .index => try self.line("    st." ++ space ++ ".u32      [%rd{d}+{d}], %r{d};", .{ addr.reg, addr.imm, try self.asU32(try self.require(value)) }),
-            .f32 => try self.line("    st." ++ space ++ ".f32      [%rd{d}+{d}], %f{d};", .{ addr.reg, addr.imm, try self.asF32(try self.require(value)) }),
-            .f64 => try self.line("    st." ++ space ++ ".f64      [%rd{d}+{d}], %fd{d};", .{ addr.reg, addr.imm, try self.asF64(try self.require(value)) }),
-            .f16 => {
-                const half = self.allocB16();
-                try self.line("    cvt.rn.f16.f32     %h{d}, %f{d};", .{ half, try self.asF32(try self.require(value)) });
-                try self.line("    st." ++ space ++ ".b16      [%rd{d}+{d}], %h{d};", .{ addr.reg, addr.imm, half });
-            },
-            .bf16 => try self.line("    st." ++ space ++ ".b16      [%rd{d}+{d}], %r{d};", .{ addr.reg, addr.imm, try self.emitF32ToBf16Bits(try self.require(value)) }),
-            .bool => try self.line("    st." ++ space ++ ".u8       [%rd{d}+{d}], %r{d};", .{ addr.reg, addr.imm, try self.emitBoolByte(try self.require(value)) }),
+            .i8, .u8 => try self.line("    st." ++ space ++ "{s}.u8       [%rd{d}+{d}], %r{d};", .{ qual, addr.reg, addr.imm, try self.asU32(try self.require(value)) }),
+            .i16, .u16 => try self.line("    st." ++ space ++ "{s}.u16      [%rd{d}+{d}], %r{d};", .{ qual, addr.reg, addr.imm, try self.asU32(try self.require(value)) }),
+            .i64, .u64 => try self.line("    st." ++ space ++ "{s}.u64      [%rd{d}+{d}], %rd{d};", .{ qual, addr.reg, addr.imm, try self.asU64(try self.require(value)) }),
+            .i32, .u32, .index => try self.line("    st." ++ space ++ "{s}.u32      [%rd{d}+{d}], %r{d};", .{ qual, addr.reg, addr.imm, try self.asU32(try self.require(value)) }),
+            .f32 => try self.line("    st." ++ space ++ "{s}.f32      [%rd{d}+{d}], %f{d};", .{ qual, addr.reg, addr.imm, try self.asF32(try self.require(value)) }),
+            .f64 => try self.line("    st." ++ space ++ "{s}.f64      [%rd{d}+{d}], %fd{d};", .{ qual, addr.reg, addr.imm, try self.asF64(try self.require(value)) }),
+            .f16 => try self.line("    st." ++ space ++ "{s}.b16      [%rd{d}+{d}], %r{d};", .{ qual, addr.reg, addr.imm, try self.emitF16StorageBits(value) }),
+            .bf16 => try self.line("    st." ++ space ++ "{s}.b16      [%rd{d}+{d}], %r{d};", .{ qual, addr.reg, addr.imm, try self.emitBf16StorageBits(value) }),
+            .bool => try self.line("    st." ++ space ++ "{s}.u8       [%rd{d}+{d}], %r{d};", .{ qual, addr.reg, addr.imm, try self.emitBoolByte(try self.require(value)) }),
         }
     }
 
     fn emitSharedStore(self: *Emitter, value: *ir.Value, shared: u32, index: *ir.Value, element: ScalarKind) EmitError!void {
-        const addr = try self.emitSharedAddress(shared, index, element);
+        const addr = try self.emitSharedAddress(shared, index, element, 1);
         switch (element) {
             .i8, .u8 => try self.line("    st.shared.u8       [%r{d}+{d}], %r{d};", .{ addr.reg, addr.imm, try self.asU32(try self.require(value)) }),
             .i16, .u16 => try self.line("    st.shared.u16      [%r{d}+{d}], %r{d};", .{ addr.reg, addr.imm, try self.asU32(try self.require(value)) }),
@@ -1173,12 +1674,8 @@ const Emitter = struct {
             .i32, .u32, .index => try self.line("    st.shared.u32      [%r{d}+{d}], %r{d};", .{ addr.reg, addr.imm, try self.asU32(try self.require(value)) }),
             .f32 => try self.line("    st.shared.f32      [%r{d}+{d}], %f{d};", .{ addr.reg, addr.imm, try self.asF32(try self.require(value)) }),
             .f64 => try self.line("    st.shared.f64      [%r{d}+{d}], %fd{d};", .{ addr.reg, addr.imm, try self.asF64(try self.require(value)) }),
-            .f16 => {
-                const half = self.allocB16();
-                try self.line("    cvt.rn.f16.f32     %h{d}, %f{d};", .{ half, try self.asF32(try self.require(value)) });
-                try self.line("    st.shared.b16      [%r{d}+{d}], %h{d};", .{ addr.reg, addr.imm, half });
-            },
-            .bf16 => try self.line("    st.shared.b16      [%r{d}+{d}], %r{d};", .{ addr.reg, addr.imm, try self.emitF32ToBf16Bits(try self.require(value)) }),
+            .f16 => try self.line("    st.shared.b16      [%r{d}+{d}], %r{d};", .{ addr.reg, addr.imm, try self.emitF16StorageBits(value) }),
+            .bf16 => try self.line("    st.shared.b16      [%r{d}+{d}], %r{d};", .{ addr.reg, addr.imm, try self.emitBf16StorageBits(value) }),
             .bool => try self.line("    st.shared.u8       [%r{d}+{d}], %r{d};", .{ addr.reg, addr.imm, try self.emitBoolByte(try self.require(value)) }),
         }
     }
@@ -1186,18 +1683,37 @@ const Emitter = struct {
     fn emitNvptxGlobalStore(self: *Emitter, op: NvptxDialect.StoreGlobalOp) EmitError!void {
         const memref = try self.require(op.getMemref());
         const info = memrefInfo(op.getMemref().type) orelse return error.InvalidArtifact;
+        const cache = op.getCache();
+        const ordering = op.getOrdering();
         switch (memref) {
             .ptr => |ptr_reg| {
                 if (!isKernelParameterAddressSpace(info.addr_space)) return error.InvalidArtifact;
+                if (ordering) |ord| {
+                    self.requires_sm80 = true;
+                    if (ord == .seq_cst) try self.line("    fence.sc.gpu;", .{});
+                    const sem: []const u8 = switch (ord) {
+                        .relaxed => "relaxed.gpu",
+                        .release, .seq_cst => "release.gpu",
+                        else => return error.UnsupportedOperation,
+                    };
+                    const addr = try self.emitPointerAddress(ptr_reg, op.getIndex(), info.element);
+                    switch (info.element) {
+                        .i32, .u32, .index => try self.line("    st.{s}.global.u32 [%rd{d}+{d}], %r{d};", .{ sem, addr.reg, addr.imm, try self.asU32(try self.require(op.getValue())) }),
+                        .i64, .u64 => try self.line("    st.{s}.global.u64 [%rd{d}+{d}], %rd{d};", .{ sem, addr.reg, addr.imm, try self.asU64(try self.require(op.getValue())) }),
+                        else => return error.UnsupportedOperation,
+                    }
+                    return;
+                }
                 const stored = try self.require(op.getValue());
                 if (stored == .f32x4) {
                     if (info.element != .f32) return error.UnsupportedOperation;
+                    const qual = try storeCacheQualifier(cache);
                     const base = stored.f32x4;
                     const addr = try self.emitPointerAddress(ptr_reg, op.getIndex(), info.element);
-                    try self.line("    st.global.v4.f32   [%rd{d}+{d}], {{%f{d}, %f{d}, %f{d}, %f{d}}};", .{ addr.reg, addr.imm, base, base + 1, base + 2, base + 3 });
+                    try self.line("    st.global{s}.v4.f32   [%rd{d}+{d}], {{%f{d}, %f{d}, %f{d}, %f{d}}};", .{ qual, addr.reg, addr.imm, base, base + 1, base + 2, base + 3 });
                     return;
                 }
-                try self.emitPointerStore("global", op.getValue(), ptr_reg, op.getIndex(), info.element);
+                try self.emitPointerStore("global", cache, op.getValue(), ptr_reg, op.getIndex(), info.element);
             },
             else => return error.InvalidArtifact,
         }
@@ -1238,7 +1754,22 @@ const Emitter = struct {
                 try self.line("    atom.global.{s} %r{d}, [%rd{d}+{d}], %r{d};", .{ suffix, out, addr.reg, addr.imm, operand });
                 try self.bind(op.getResult(), intValueForKind(info.element, out));
             },
-            .i8, .i16, .u8, .u16, .i64, .u64, .f16, .bf16, .f64, .bool => return error.UnsupportedOperation,
+            .u64 => {
+                const suffix: []const u8 = switch (kind) {
+                    .add => "add.u64",
+                    .min => "min.u64",
+                    .max => "max.u64",
+                    .bit_and => "and.b64",
+                    .bit_or => "or.b64",
+                    .bit_xor => "xor.b64",
+                    .exchange => "exch.b64",
+                };
+                const operand = try self.asU64(try self.require(op.getValue()));
+                const out = self.allocU64();
+                try self.line("    atom.global.{s} %rd{d}, [%rd{d}+{d}], %rd{d};", .{ suffix, out, addr.reg, addr.imm, operand });
+                try self.bind(op.getResult(), .{ .u64 = out });
+            },
+            .i8, .i16, .u8, .u16, .i64, .f16, .bf16, .f64, .bool => return error.UnsupportedOperation,
         }
     }
 
@@ -1252,7 +1783,7 @@ const Emitter = struct {
         };
         if (info.addr_space != .shared) return error.InvalidArtifact;
 
-        const addr = try self.emitSharedAddress(shared, op.getIndex(), info.element);
+        const addr = try self.emitSharedAddress(shared, op.getIndex(), info.element, 1);
 
         switch (info.element) {
             .f32 => {
@@ -1277,7 +1808,22 @@ const Emitter = struct {
                 try self.line("    atom.shared.{s} %r{d}, [%r{d}+{d}], %r{d};", .{ suffix, out, addr.reg, addr.imm, operand });
                 try self.bind(op.getResult(), intValueForKind(info.element, out));
             },
-            .i8, .i16, .u8, .u16, .i64, .u64, .f16, .bf16, .f64, .bool => return error.UnsupportedOperation,
+            .u64 => {
+                const suffix: []const u8 = switch (kind) {
+                    .add => "add.u64",
+                    .min => "min.u64",
+                    .max => "max.u64",
+                    .bit_and => "and.b64",
+                    .bit_or => "or.b64",
+                    .bit_xor => "xor.b64",
+                    .exchange => "exch.b64",
+                };
+                const operand = try self.asU64(try self.require(op.getValue()));
+                const out = self.allocU64();
+                try self.line("    atom.shared.{s} %rd{d}, [%r{d}+{d}], %rd{d};", .{ suffix, out, addr.reg, addr.imm, operand });
+                try self.bind(op.getResult(), .{ .u64 = out });
+            },
+            .i8, .i16, .u8, .u16, .i64, .f16, .bf16, .f64, .bool => return error.UnsupportedOperation,
         }
     }
 
@@ -1291,16 +1837,33 @@ const Emitter = struct {
         if (!isKernelParameterAddressSpace(info.addr_space)) return error.InvalidArtifact;
 
         const addr = try self.emitPointerAddress(ptr_reg, op.getIndex(), info.element);
+        const ord_prefix: []const u8 = if (op.getOrdering()) |ord| blk: {
+            self.requires_sm80 = true;
+            if (ord == .seq_cst) try self.line("    fence.sc.gpu;", .{});
+            break :blk switch (ord) {
+                .relaxed => "relaxed.gpu.",
+                .acquire => "acquire.gpu.",
+                .release => "release.gpu.",
+                .acq_rel, .seq_cst => "acq_rel.gpu.",
+            };
+        } else "";
 
         switch (info.element) {
             .i32, .u32, .index => {
                 const expected = try self.asU32(try self.require(op.getExpected()));
                 const desired = try self.asU32(try self.require(op.getDesired()));
                 const out = self.allocU32();
-                try self.line("    atom.global.cas.b32 %r{d}, [%rd{d}+{d}], %r{d}, %r{d};", .{ out, addr.reg, addr.imm, expected, desired });
+                try self.line("    atom.{s}global.cas.b32 %r{d}, [%rd{d}+{d}], %r{d}, %r{d};", .{ ord_prefix, out, addr.reg, addr.imm, expected, desired });
                 try self.bind(op.getResult(), intValueForKind(info.element, out));
             },
-            .i8, .i16, .u8, .u16, .i64, .u64, .f16, .bf16, .f32, .f64, .bool => return error.UnsupportedOperation,
+            .i64, .u64 => {
+                const expected = try self.asU64(try self.require(op.getExpected()));
+                const desired = try self.asU64(try self.require(op.getDesired()));
+                const out = self.allocU64();
+                try self.line("    atom.{s}global.cas.b64 %rd{d}, [%rd{d}+{d}], %rd{d}, %rd{d};", .{ ord_prefix, out, addr.reg, addr.imm, expected, desired });
+                try self.bind(op.getResult(), .{ .u64 = out });
+            },
+            .i8, .i16, .u8, .u16, .f16, .bf16, .f32, .f64, .bool => return error.UnsupportedOperation,
         }
     }
 
@@ -1313,17 +1876,34 @@ const Emitter = struct {
         };
         if (info.addr_space != .shared) return error.InvalidArtifact;
 
-        const addr = try self.emitSharedAddress(shared, op.getIndex(), info.element);
+        const addr = try self.emitSharedAddress(shared, op.getIndex(), info.element, 1);
+        const ord_prefix: []const u8 = if (op.getOrdering()) |ord| blk: {
+            self.requires_sm80 = true;
+            if (ord == .seq_cst) try self.line("    fence.sc.cta;", .{});
+            break :blk switch (ord) {
+                .relaxed => "relaxed.cta.",
+                .acquire => "acquire.cta.",
+                .release => "release.cta.",
+                .acq_rel, .seq_cst => "acq_rel.cta.",
+            };
+        } else "";
 
         switch (info.element) {
             .i32, .u32, .index => {
                 const expected = try self.asU32(try self.require(op.getExpected()));
                 const desired = try self.asU32(try self.require(op.getDesired()));
                 const out = self.allocU32();
-                try self.line("    atom.shared.cas.b32 %r{d}, [%r{d}+{d}], %r{d}, %r{d};", .{ out, addr.reg, addr.imm, expected, desired });
+                try self.line("    atom.{s}shared.cas.b32 %r{d}, [%r{d}+{d}], %r{d}, %r{d};", .{ ord_prefix, out, addr.reg, addr.imm, expected, desired });
                 try self.bind(op.getResult(), intValueForKind(info.element, out));
             },
-            .i8, .i16, .u8, .u16, .i64, .u64, .f16, .bf16, .f32, .f64, .bool => return error.UnsupportedOperation,
+            .i64, .u64 => {
+                const expected = try self.asU64(try self.require(op.getExpected()));
+                const desired = try self.asU64(try self.require(op.getDesired()));
+                const out = self.allocU64();
+                try self.line("    atom.{s}shared.cas.b64 %rd{d}, [%r{d}+{d}], %rd{d}, %rd{d};", .{ ord_prefix, out, addr.reg, addr.imm, expected, desired });
+                try self.bind(op.getResult(), .{ .u64 = out });
+            },
+            .i8, .i16, .u8, .u16, .f16, .bf16, .f32, .f64, .bool => return error.UnsupportedOperation,
         }
     }
 
@@ -1337,7 +1917,7 @@ const Emitter = struct {
                 if (stored == .f32x4) {
                     if (info.element != .f32) return error.UnsupportedOperation;
                     const base = stored.f32x4;
-                    const addr = try self.emitSharedAddress(shared, op.getIndex(), info.element);
+                    const addr = try self.emitSharedAddress(shared, op.getIndex(), info.element, 4);
                     try self.line("    st.shared.v4.f32   [%r{d}+{d}], {{%f{d}, %f{d}, %f{d}, %f{d}}};", .{ addr.reg, addr.imm, base, base + 1, base + 2, base + 3 });
                     return;
                 }
@@ -1358,12 +1938,49 @@ const Emitter = struct {
         return out;
     }
 
-    fn emitSharedAddress(self: *Emitter, shared: u32, index: *ir.Value, element: ScalarKind) EmitError!AddressParts {
+    fn sharedIndex(self: *Emitter, value: Value) EmitError!u32 {
+        if (value == .u64) {
+            const out = self.allocU32();
+            try self.line("    cvt.u32.u64 %r{d}, %rd{d};", .{ out, value.u64 });
+            return out;
+        }
+        return self.asU32(value);
+    }
+
+    fn sharedWord64(self: *Emitter, value: Value) EmitError!u32 {
+        if (value == .u64) return value.u64;
+        const out = self.allocU64();
+        try self.line("    cvt.u64.u32 %rd{d}, %r{d};", .{ out, try self.asU32(value) });
+        return out;
+    }
+
+    fn checkSharedAccess(self: *Emitter, shared: u32, index: *ir.Value, count: u32) EmitError!void {
+        std.debug.assert(count > 0);
+        const allocation = self.shared_allocations.get(shared) orelse return error.InvalidArtifact;
+        if (allocation.extent < count) {
+            try self.line("    trap;", .{});
+            return;
+        }
+        const subscript = try self.sharedWord64(try self.require(index));
+        const invalid = self.allocPred();
+        try self.line("    setp.gt.u64 %p{d}, %rd{d}, {d};", .{ invalid, subscript, allocation.extent - count });
+        try self.line("    @%p{d} trap;", .{invalid});
+    }
+
+    fn emitSharedAddress(self: *Emitter, shared: u32, index: *ir.Value, element: ScalarKind, count: u32) EmitError!AddressParts {
+        try self.checkSharedAccess(shared, index, count);
         const bytes: u32 = elementByteSize(element);
-        const shared_byte_offset = self.shared_byte_offsets.get(shared) orelse 0;
+        const allocation = self.shared_allocations.get(shared) orelse return error.InvalidArtifact;
+        const shared_byte_offset = allocation.byte_offset orelse 0;
         var peeled = peelIndexOffset(index);
-        var imm = std.math.mul(i64, peeled.offset, @as(i64, bytes)) catch return error.InvalidArtifact;
-        imm = std.math.add(i64, imm, @as(i64, shared_byte_offset)) catch return error.InvalidArtifact;
+        var imm = std.math.mul(i64, peeled.offset, @as(i64, bytes)) catch overflow: {
+            peeled = .{ .base = index, .offset = 0 };
+            break :overflow 0;
+        };
+        imm = std.math.add(i64, imm, @as(i64, shared_byte_offset)) catch overflow: {
+            peeled = .{ .base = index, .offset = 0 };
+            break :overflow shared_byte_offset;
+        };
         if (imm > max_address_immediate or imm < -max_address_immediate) {
             peeled = .{ .base = index, .offset = 0 };
             imm = shared_byte_offset;
@@ -1377,7 +1994,7 @@ const Emitter = struct {
         if (self.shared_bases.get(key)) |reg| return .{ .reg = reg, .imm = imm };
         const addr = self.allocU32();
         if (peeled.base) |base_value| {
-            const base_reg = try self.asU32(try self.require(base_value));
+            const base_reg = try self.sharedIndex(try self.require(base_value));
             const offset_reg = self.allocU32();
             try self.line("    mul.lo.u32         %r{d}, %r{d}, {d};", .{ offset_reg, base_reg, bytes });
             try self.emitSharedBaseMove(addr, shared);
@@ -1390,7 +2007,8 @@ const Emitter = struct {
     }
 
     fn emitSharedBaseMove(self: *Emitter, addr: u32, shared: u32) EmitError!void {
-        if (self.shared_byte_offsets.contains(shared)) {
+        const allocation = self.shared_allocations.get(shared) orelse return error.InvalidArtifact;
+        if (allocation.byte_offset != null) {
             try self.line("    mov.u32            %r{d}, __choir_dynamic_shared;", .{addr});
         } else {
             try self.line("    mov.u32            %r{d}, __choir_shared{d};", .{ addr, shared });
@@ -1457,23 +2075,21 @@ const Emitter = struct {
                 try self.line("    mov.u32            %r{d}, {d};", .{ out, narrowed });
                 try self.bind(result, .{ .u32 = out });
             },
-            .i64 => {
+            .i64, .u64 => {
                 const value = op.getIntValue() orelse return error.InvalidArtifact;
                 const out = self.allocU64();
                 try self.line("    mov.u64            %rd{d}, {d};", .{ out, @as(u64, @bitCast(value)) });
                 try self.bind(result, .{ .u64 = out });
             },
-            .u64 => {
-                const value = op.getIntValue() orelse return error.InvalidArtifact;
-                const out = self.allocU64();
-                const narrowed = std.math.cast(u64, value) orelse return error.InvalidArtifact;
-                try self.line("    mov.u64            %rd{d}, {d};", .{ out, narrowed });
-                try self.bind(result, .{ .u64 = out });
-            },
             .f32 => {
                 const value = op.getFloatValue() orelse return error.InvalidArtifact;
+                const canonical = switch (try scalarKind(result.type)) {
+                    .f16 => @as(f64, @floatCast(@as(f16, @floatCast(value)))),
+                    .bf16 => dialects.arith.scalar.roundBfloat(value),
+                    else => value,
+                };
                 const out = self.allocF32();
-                try self.line("    mov.f32            %f{d}, 0f{X:0>8};", .{ out, f32Bits(value) });
+                try self.line("    mov.f32            %f{d}, 0f{X:0>8};", .{ out, f32Bits(canonical) });
                 try self.bind(result, .{ .f32 = out });
             },
             .f64 => {
@@ -1544,12 +2160,13 @@ const Emitter = struct {
             },
             .f32 => {
                 const out = self.allocF32();
-                try self.line("    {s}.f32            %f{d}, %f{d}, %f{d};", .{ instruction, out, try self.asF32(lhs), try self.asF32(rhs) });
+                try self.line("    " ++ comptime floatBinaryMnemonic(instruction, "f32") ++ "%f{d}, %f{d}, %f{d};", .{ out, try self.asF32(lhs), try self.asF32(rhs) });
                 try self.bind(result, .{ .f32 = out });
             },
             .f64 => {
                 const out = self.allocF64();
-                try self.line("    {s}.f64            %fd{d}, %fd{d}, %fd{d};", .{ instruction, out, try self.asF64(lhs), try self.asF64(rhs) });
+                try self.line("    " ++ comptime floatBinaryMnemonic(instruction, "f64") ++ "%fd{d}, %fd{d}, %fd{d};", .{ out, try self.asF64(lhs), try self.asF64(rhs) });
+                if (comptime isMinMax(instruction)) try self.emitF64CanonicalNan(out);
                 try self.bind(result, .{ .f64 = out });
             },
             .f16, .bf16 => unreachable,
@@ -1561,11 +2178,22 @@ const Emitter = struct {
         const result = op.getResult(0) orelse return error.InvalidArtifact;
         const lhs = try self.require(op.operands.items[0].value);
         const rhs = try self.require(op.operands.items[1].value);
-        switch (try computeKind(result.type)) {
-            .index, .i8, .i16, .i32, .u8, .u16, .u32 => {
+        const kind = try scalarKind(result.type);
+        switch (kind) {
+            .i8, .u8, .i16, .u16 => {
+                const bits = gpu_layout.narrowIntegerBits(kind).?;
+                const a = try self.narrowRegister(try self.asU32(lhs), bits, false);
+                const b = try self.narrowRegister(try self.asU32(rhs), bits, false);
+                const product = self.allocU32();
+                const out = self.allocU32();
+                try self.line("    mul.lo.u32         %r{d}, %r{d}, %r{d};", .{ product, a, b });
+                try self.line("    shr.u32            %r{d}, %r{d}, {d};", .{ out, product, bits });
+                try self.bind(result, intValueForKind(kind, out));
+            },
+            .index, .i32, .u32 => {
                 const out = self.allocU32();
                 try self.line("    mul.hi.u32         %r{d}, %r{d}, %r{d};", .{ out, try self.asU32(lhs), try self.asU32(rhs) });
-                try self.bind(result, intValueForKind(try computeKind(result.type), out));
+                try self.bind(result, intValueForKind(kind, out));
             },
             .i64, .u64 => {
                 const out = self.allocU64();
@@ -1595,52 +2223,60 @@ const Emitter = struct {
                 try self.line("    neg.s32            %r{d}, %r{d};", .{ out, try self.asU32(input) });
                 try self.bind(result, .{ .u32 = out });
             },
-            .f32 => {
-                const out = self.allocF32();
-                try self.line("    neg.f32            %f{d}, %f{d};", .{ out, try self.asF32(input) });
-                try self.bind(result, .{ .f32 = out });
-            },
-            .f64 => {
-                const out = self.allocF64();
-                try self.line("    neg.f64            %fd{d}, %fd{d};", .{ out, try self.asF64(input) });
-                try self.bind(result, .{ .f64 = out });
-            },
+            .f32 => try self.bind(result, .{ .f32 = try self.emitF32SignBits(.neg, try self.asF32(input)) }),
+            .f64 => try self.bind(result, .{ .f64 = try self.emitF64SignBits(.neg, try self.asF64(input)) }),
             .f16, .bf16 => unreachable,
             .bool => return error.UnsupportedOperation,
         }
     }
 
     fn emitDiv(self: *Emitter, op: *ir.Operation) EmitError!void {
+        try self.emitDivision(op, false);
+    }
+
+    pub fn emitRem(self: *Emitter, op: *ir.Operation) EmitError!void {
+        try self.emitDivision(op, true);
+    }
+
+    fn emitDivision(self: *Emitter, op: *ir.Operation, comptime remainder: bool) EmitError!void {
+        const instruction = if (remainder) "rem" else "div";
         const result = op.getResult(0) orelse return error.InvalidArtifact;
         const lhs = try self.require(op.operands.items[0].value);
         const rhs = try self.require(op.operands.items[1].value);
         switch (try computeKind(result.type)) {
             .i64 => {
                 const out = self.allocU64();
-                try self.line("    div.s64            %rd{d}, %rd{d}, %rd{d};", .{ out, try self.asU64(lhs), try self.asU64(rhs) });
+                try self.line("    {s}.s64            %rd{d}, %rd{d}, %rd{d};", .{ instruction, out, try self.asU64(lhs), try self.asU64(rhs) });
                 try self.bind(result, .{ .u64 = out });
             },
             .u64 => {
                 const out = self.allocU64();
-                try self.line("    div.u64            %rd{d}, %rd{d}, %rd{d};", .{ out, try self.asU64(lhs), try self.asU64(rhs) });
+                try self.line("    {s}.u64            %rd{d}, %rd{d}, %rd{d};", .{ instruction, out, try self.asU64(lhs), try self.asU64(rhs) });
                 try self.bind(result, .{ .u64 = out });
             },
             .index, .u8, .u16, .u32 => {
                 const out = self.allocU32();
-                try self.line("    div.u32            %r{d}, %r{d}, %r{d};", .{ out, try self.asU32(lhs), try self.asU32(rhs) });
+                try self.line("    {s}.u32            %r{d}, %r{d}, %r{d};", .{ instruction, out, try self.asU32(lhs), try self.asU32(rhs) });
                 try self.bind(result, .{ .u32 = out });
             },
             .i8, .i16, .i32 => {
                 const out = self.allocU32();
-                try self.line("    div.s32            %r{d}, %r{d}, %r{d};", .{ out, try self.asU32(lhs), try self.asU32(rhs) });
+                try self.line("    {s}.s32            %r{d}, %r{d}, %r{d};", .{ instruction, out, try self.asU32(lhs), try self.asU32(rhs) });
                 try self.bind(result, .{ .s32 = out });
             },
             .f32 => {
+                if (remainder) return error.UnsupportedOperation;
                 const out = self.allocF32();
-                try self.line("    div.approx.f32     %f{d}, %f{d}, %f{d};", .{ out, try self.asF32(lhs), try self.asF32(rhs) });
+                try self.line("    div.{s}.f32        %f{d}, %f{d}, %f{d};", .{
+                    roundingQualifier(op.getContext().arithmetic_policy.division),
+                    out,
+                    try self.asF32(lhs),
+                    try self.asF32(rhs),
+                });
                 try self.bind(result, .{ .f32 = out });
             },
             .f64 => {
+                if (remainder) return error.UnsupportedOperation;
                 const out = self.allocF64();
                 try self.line("    div.rn.f64         %fd{d}, %fd{d}, %fd{d};", .{ out, try self.asF64(lhs), try self.asF64(rhs) });
                 try self.bind(result, .{ .f64 = out });
@@ -1674,19 +2310,53 @@ const Emitter = struct {
                 try self.line("    mov.u32            %r{d}, %r{d};", .{ out, try self.asU32(input) });
                 try self.bind(result, .{ .u32 = out });
             },
-            .f32 => {
-                const out = self.allocF32();
-                try self.line("    abs.f32            %f{d}, %f{d};", .{ out, try self.asF32(input) });
-                try self.bind(result, .{ .f32 = out });
-            },
-            .f64 => {
-                const out = self.allocF64();
-                try self.line("    abs.f64            %fd{d}, %fd{d};", .{ out, try self.asF64(input) });
-                try self.bind(result, .{ .f64 = out });
-            },
+            .f32 => try self.bind(result, .{ .f32 = try self.emitF32SignBits(.abs, try self.asF32(input)) }),
+            .f64 => try self.bind(result, .{ .f64 = try self.emitF64SignBits(.abs, try self.asF64(input)) }),
             .f16, .bf16 => unreachable,
             .bool => return error.UnsupportedOperation,
         }
+    }
+
+    const SignOperation = enum { neg, abs };
+
+    fn emitF32SignBits(self: *Emitter, operation: SignOperation, input: u32) EmitError!u32 {
+        const bits = self.allocU32();
+        const mask = self.allocU32();
+        const answer = self.allocU32();
+        const out = self.allocF32();
+        try self.line("    mov.b32            %r{d}, %f{d};", .{ bits, input });
+        switch (operation) {
+            .neg => {
+                try self.line("    mov.u32            %r{d}, 2147483648;", .{mask});
+                try self.line("    xor.b32            %r{d}, %r{d}, %r{d};", .{ answer, bits, mask });
+            },
+            .abs => {
+                try self.line("    mov.u32            %r{d}, 2147483647;", .{mask});
+                try self.line("    and.b32            %r{d}, %r{d}, %r{d};", .{ answer, bits, mask });
+            },
+        }
+        try self.line("    mov.b32            %f{d}, %r{d};", .{ out, answer });
+        return out;
+    }
+
+    fn emitF64SignBits(self: *Emitter, operation: SignOperation, input: u32) EmitError!u32 {
+        const bits = self.allocU64();
+        const mask = self.allocU64();
+        const answer = self.allocU64();
+        const out = self.allocF64();
+        try self.line("    mov.b64            %rd{d}, %fd{d};", .{ bits, input });
+        switch (operation) {
+            .neg => {
+                try self.line("    mov.u64            %rd{d}, 9223372036854775808;", .{mask});
+                try self.line("    xor.b64            %rd{d}, %rd{d}, %rd{d};", .{ answer, bits, mask });
+            },
+            .abs => {
+                try self.line("    mov.u64            %rd{d}, 9223372036854775807;", .{mask});
+                try self.line("    and.b64            %rd{d}, %rd{d}, %rd{d};", .{ answer, bits, mask });
+            },
+        }
+        try self.line("    mov.b64            %fd{d}, %rd{d};", .{ out, answer });
+        return out;
     }
 
     fn emitFloatUnary(self: *Emitter, op: *ir.Operation, comptime instruction: []const u8) EmitError!void {
@@ -1698,13 +2368,256 @@ const Emitter = struct {
         try self.bind(result, .{ .f32 = out });
     }
 
-    fn emitFloatIntegralUnary(self: *Emitter, op: *ir.Operation, comptime instruction: []const u8) EmitError!void {
+    fn emitPolynomial(self: *Emitter, coefficients: []const f32, at: u32) EmitError!u32 {
+        var accumulator = self.allocF32();
+        try self.line("    mov.f32            %f{d}, 0f{X:0>8};", .{ accumulator, @as(u32, @bitCast(coefficients[0])) });
+        for (coefficients[1..]) |coefficient| {
+            const next = self.allocF32();
+            try self.line("    fma.rn.f32         %f{d}, %f{d}, %f{d}, 0f{X:0>8};", .{
+                next, accumulator, at, @as(u32, @bitCast(coefficient)),
+            });
+            accumulator = next;
+        }
+        return accumulator;
+    }
+
+    fn emitPowerOfTwo(self: *Emitter, exponent: u32) EmitError!u32 {
+        const biased = self.allocU32();
+        const shifted = self.allocU32();
+        const out = self.allocF32();
+        try self.line("    add.s32            %r{d}, %r{d}, 127;", .{ biased, exponent });
+        try self.line("    shl.b32            %r{d}, %r{d}, 23;", .{ shifted, biased });
+        try self.line("    mov.b32            %f{d}, %r{d};", .{ out, shifted });
+        return out;
+    }
+
+    fn expSymbol(self: *const Emitter) []const u8 {
+        const stem = "__choir_f64_exp_cm_ff2f71f6";
+        return if (std.mem.eql(u8, self.entry_name, stem)) stem ++ "_1" else stem;
+    }
+
+    fn emitF64Exp(self: *Emitter, result: *ir.Value, operand: *ir.Value) EmitError!void {
+        const input = try self.asF64(try self.require(operand));
+        try self.bind(result, .{ .f64 = try self.emitF64ExpValue(input) });
+    }
+
+    fn emitF64ExpValue(self: *Emitter, input: u32) EmitError!u32 {
+        const out = self.allocF64();
+        var scratch: f64_exp.Scratch = undefined;
+        for (&scratch.fd) |*reg| reg.* = self.allocF64();
+        for (&scratch.rd) |*reg| reg.* = self.allocU64();
+        for (&scratch.r) |*reg| reg.* = self.allocU32();
+        for (&scratch.p) |*reg| reg.* = self.allocPred();
+        var labels: f64_exp.Labels = undefined;
+        for (&labels) |*label| label.* = self.freshLabel();
+        self.uses_f64_exp = true;
+        try f64_exp.emitExp(&self.body.writer, self.expSymbol(), input, out, scratch, labels);
+        return out;
+    }
+
+    fn logSymbol(self: *const Emitter) []const u8 {
+        const stem = "__choir_f64_log_cm_ff2f71f6";
+        return if (std.mem.eql(u8, self.entry_name, stem)) stem ++ "_1" else stem;
+    }
+
+    fn emitF64Log(self: *Emitter, result: *ir.Value, operand: *ir.Value) EmitError!void {
+        const input = try self.asF64(try self.require(operand));
+        try self.bind(result, .{ .f64 = try self.emitF64LogValue(input) });
+    }
+
+    fn emitF64LogValue(self: *Emitter, input: u32) EmitError!u32 {
+        const out = self.allocF64();
+        var scratch: f64_log.Scratch = undefined;
+        for (&scratch.fd) |*reg| reg.* = self.allocF64();
+        for (&scratch.rd) |*reg| reg.* = self.allocU64();
+        for (&scratch.r) |*reg| reg.* = self.allocU32();
+        for (&scratch.p) |*reg| reg.* = self.allocPred();
+        var labels: f64_log.Labels = undefined;
+        for (&labels) |*label| label.* = self.freshLabel();
+        self.uses_f64_log = true;
+        try f64_log.emitLog(&self.body.writer, self.logSymbol(), input, out, scratch, labels);
+        return out;
+    }
+
+    fn emitTanh(self: *Emitter, op: *ir.Operation) EmitError!void {
         const result = op.getResult(0) orelse return error.InvalidArtifact;
+        if ((try scalarKind(result.type)) != .f32) return error.UnsupportedOperation;
+        const input = try self.asF32(try self.require(op.operands.items[0].value));
+        const absolute = self.allocF32();
+        const out = self.allocF32();
+        const bits = self.allocU32();
+        const sign = self.allocU32();
+        const output_bits = self.allocU32();
+        const special = self.allocPred();
+        const signed_result = self.freshLabel();
+        const done = self.freshLabel();
+        try self.line("    abs.f32            %f{d}, %f{d};", .{ absolute, input });
+        try self.line("    mov.f32            %f{d}, %f{d};", .{ out, absolute });
+        try self.line("    setp.lt.f32        %p{d}, %f{d}, 0f{X:0>8};", .{ special, absolute, f32Bits(0x1p-12) });
+        try self.line("    @%p{d} bra         LTANH_SIGN_{d};", .{ special, signed_result });
+        try self.line("    mov.f32            %f{d}, 0f3F800000;", .{out});
+        try self.line("    setp.ge.f32        %p{d}, %f{d}, 0f{X:0>8};", .{ special, absolute, f32Bits(10.0) });
+        try self.line("    @%p{d} bra         LTANH_SIGN_{d};", .{ special, signed_result });
+        const wide = self.allocF64();
+        const exponent = self.allocF64();
+        const numerator = self.allocF64();
+        const denominator = self.allocF64();
+        const quotient = self.allocF64();
+        try self.line("    cvt.f64.f32        %fd{d}, %f{d};", .{ wide, absolute });
+        try self.line("    mul.rn.f64         %fd{d}, %fd{d}, 0dC000000000000000;", .{ exponent, wide });
+        const exponential = try self.emitF64ExpValue(exponent);
+        try self.line("    sub.rn.f64         %fd{d}, 0d3FF0000000000000, %fd{d};", .{ numerator, exponential });
+        try self.line("    add.rn.f64         %fd{d}, 0d3FF0000000000000, %fd{d};", .{ denominator, exponential });
+        try self.line("    div.rn.f64         %fd{d}, %fd{d}, %fd{d};", .{ quotient, numerator, denominator });
+        try self.line("    cvt.rn.f32.f64     %f{d}, %fd{d};", .{ out, quotient });
+        try self.line("LTANH_SIGN_{d}:", .{signed_result});
+        try self.line("    mov.b32            %r{d}, %f{d};", .{ bits, input });
+        try self.line("    and.b32            %r{d}, %r{d}, 0x80000000;", .{ sign, bits });
+        try self.line("    mov.b32            %r{d}, %f{d};", .{ output_bits, out });
+        try self.line("    or.b32             %r{d}, %r{d}, %r{d};", .{ output_bits, output_bits, sign });
+        try self.line("    mov.b32            %f{d}, %r{d};", .{ out, output_bits });
+        try self.line("    setp.nan.f32       %p{d}, %f{d}, %f{d};", .{ special, input, input });
+        try self.line("    @!%p{d} bra        LTANH_DONE_{d};", .{ special, done });
+        try self.line("    mov.f32            %f{d}, 0f{X:0>8};", .{ out, dialects.arith.canonicalNanBits(.f32) });
+        try self.line("LTANH_DONE_{d}:", .{done});
+        try self.bind(result, .{ .f32 = out });
+    }
+
+    fn emitExp(self: *Emitter, op: *ir.Operation) EmitError!void {
+        const result = op.getResult(0) orelse return error.InvalidArtifact;
+        if ((try scalarKind(result.type)) == .f64) return self.emitF64Exp(result, op.operands.items[0].value);
         if ((try computeKind(result.type)) != .f32) return error.UnsupportedOperation;
         const input = try self.asF32(try self.require(op.operands.items[0].value));
+        const raised = self.allocF32();
+        const clamped = self.allocF32();
+        const shifted = self.allocF32();
+        const multiple = self.allocF32();
+        const coarse = self.allocF32();
+        const reduced = self.allocF32();
+        const integer = self.allocU32();
+        const lower = self.allocU32();
+        const upper = self.allocU32();
+        try self.line("    max.f32            %f{d}, %f{d}, 0f{X:0>8};", .{ raised, input, f32Bits(-105.0) });
+        try self.line("    min.f32            %f{d}, %f{d}, 0f{X:0>8};", .{ clamped, raised, f32Bits(90.0) });
+        try self.line("    fma.rn.f32         %f{d}, %f{d}, 0f{X:0>8}, 0f{X:0>8};", .{ shifted, clamped, f32Bits(exp_inverse_ln2), f32Bits(exp_round_shift) });
+        try self.line("    sub.rn.f32         %f{d}, %f{d}, 0f{X:0>8};", .{ multiple, shifted, f32Bits(exp_round_shift) });
+        try self.line("    fma.rn.f32         %f{d}, %f{d}, 0f{X:0>8}, %f{d};", .{ coarse, multiple, f32Bits(-ln2_high), clamped });
+        try self.line("    fma.rn.f32         %f{d}, %f{d}, 0f{X:0>8}, %f{d};", .{ reduced, multiple, f32Bits(-ln2_low), coarse });
+        const polynomial = try self.emitPolynomial(&exp_coefficients, reduced);
+        try self.line("    cvt.rzi.s32.f32    %r{d}, %f{d};", .{ integer, multiple });
+        try self.line("    shr.s32            %r{d}, %r{d}, 1;", .{ lower, integer });
+        try self.line("    sub.s32            %r{d}, %r{d}, %r{d};", .{ upper, integer, lower });
+        const lower_scale = try self.emitPowerOfTwo(lower);
+        const upper_scale = try self.emitPowerOfTwo(upper);
+        const exact = self.allocF32();
+        const scaled = self.allocF32();
+        const unordered = self.allocPred();
         const out = self.allocF32();
-        try self.line("    {s}.f32.f32        %f{d}, %f{d};", .{ instruction, out, input });
+        try self.line("    mul.rn.f32         %f{d}, %f{d}, %f{d};", .{ exact, polynomial, lower_scale });
+        try self.line("    mul.rn.f32         %f{d}, %f{d}, %f{d};", .{ scaled, exact, upper_scale });
+        try self.line("    setp.nan.f32       %p{d}, %f{d}, %f{d};", .{ unordered, input, input });
+        try self.line("    selp.f32           %f{d}, %f{d}, %f{d}, %p{d};", .{ out, input, scaled, unordered });
         try self.bind(result, .{ .f32 = out });
+    }
+
+    fn emitLog(self: *Emitter, op: *ir.Operation) EmitError!void {
+        const result = op.getResult(0) orelse return error.InvalidArtifact;
+        if ((try scalarKind(result.type)) == .f64) return self.emitF64Log(result, op.operands.items[0].value);
+        if ((try computeKind(result.type)) != .f32) return error.UnsupportedOperation;
+        const input = try self.asF32(try self.require(op.operands.items[0].value));
+        const subnormal = self.allocPred();
+        const raised = self.allocF32();
+        const normal = self.allocF32();
+        const adjustment = self.allocF32();
+        const bits = self.allocU32();
+        const offset = self.allocU32();
+        const exponent_bits = self.allocU32();
+        const significand_bits = self.allocU32();
+        const exponent = self.allocU32();
+        const significand = self.allocF32();
+        const widened = self.allocF32();
+        const multiple = self.allocF32();
+        const fraction = self.allocF32();
+        const square = self.allocF32();
+        try self.line("    setp.lt.f32        %p{d}, %f{d}, 0f00800000;", .{ subnormal, input });
+        try self.line("    mul.rn.f32         %f{d}, %f{d}, 0f{X:0>8};", .{ raised, input, f32Bits(0x1p23) });
+        try self.line("    selp.f32           %f{d}, %f{d}, %f{d}, %p{d};", .{ normal, raised, input, subnormal });
+        try self.line("    selp.f32           %f{d}, 0f{X:0>8}, 0f00000000, %p{d};", .{ adjustment, f32Bits(-23.0), subnormal });
+        try self.line("    mov.b32            %r{d}, %f{d};", .{ bits, normal });
+        try self.line("    sub.s32            %r{d}, %r{d}, 1059760811;", .{ offset, bits });
+        try self.line("    and.b32            %r{d}, %r{d}, 0xff800000;", .{ exponent_bits, offset });
+        try self.line("    sub.s32            %r{d}, %r{d}, %r{d};", .{ significand_bits, bits, exponent_bits });
+        try self.line("    shr.s32            %r{d}, %r{d}, 23;", .{ exponent, exponent_bits });
+        try self.line("    mov.b32            %f{d}, %r{d};", .{ significand, significand_bits });
+        try self.line("    cvt.rn.f32.s32     %f{d}, %r{d};", .{ widened, exponent });
+        try self.line("    add.rn.f32         %f{d}, %f{d}, %f{d};", .{ multiple, widened, adjustment });
+        try self.line("    sub.rn.f32         %f{d}, %f{d}, 0f3F800000;", .{ fraction, significand });
+        try self.line("    mul.rn.f32         %f{d}, %f{d}, %f{d};", .{ square, fraction, fraction });
+        const polynomial = try self.emitPolynomial(&log_coefficients, fraction);
+        const tail = self.allocF32();
+        const finite = self.allocF32();
+        const zero = self.allocPred();
+        const infinite = self.allocPred();
+        const invalid = self.allocPred();
+        const zero_case = self.allocF32();
+        const infinite_case = self.allocF32();
+        const out = self.allocF32();
+        try self.line("    fma.rn.f32         %f{d}, %f{d}, %f{d}, %f{d};", .{ tail, polynomial, square, fraction });
+        try self.line("    fma.rn.f32         %f{d}, %f{d}, 0f{X:0>8}, %f{d};", .{ finite, multiple, f32Bits(ln2_high), tail });
+        try self.line("    setp.eq.f32        %p{d}, %f{d}, 0f00000000;", .{ zero, input });
+        try self.line("    setp.eq.f32        %p{d}, %f{d}, 0f7F800000;", .{ infinite, input });
+        try self.line("    setp.ltu.f32       %p{d}, %f{d}, 0f00000000;", .{ invalid, input });
+        try self.line("    selp.f32           %f{d}, 0fFF800000, %f{d}, %p{d};", .{ zero_case, finite, zero });
+        try self.line("    selp.f32           %f{d}, 0f7F800000, %f{d}, %p{d};", .{ infinite_case, zero_case, infinite });
+        try self.line("    selp.f32           %f{d}, 0f7FFFFFFF, %f{d}, %p{d};", .{ out, infinite_case, invalid });
+        try self.bind(result, .{ .f32 = out });
+    }
+
+    fn roundingQualifier(choice: ir.interfaces.effects.ArithmeticPolicy.Rounding) []const u8 {
+        return switch (choice) {
+            .correctly_rounded => "rn",
+            .approximate => "approx",
+        };
+    }
+
+    pub fn emitSqrt(self: *Emitter, op: *ir.Operation) EmitError!void {
+        const result = op.getResult(0) orelse return error.InvalidArtifact;
+        const input = try self.require(op.operands.items[0].value);
+        switch (try computeKind(result.type)) {
+            .f32 => {
+                const out = self.allocF32();
+                try self.line("    sqrt.{s}.f32       %f{d}, %f{d};", .{
+                    roundingQualifier(op.getContext().arithmetic_policy.square_root),
+                    out,
+                    try self.asF32(input),
+                });
+                try self.bind(result, .{ .f32 = out });
+            },
+            .f64 => {
+                const out = self.allocF64();
+                try self.line("    sqrt.rn.f64        %fd{d}, %fd{d};", .{ out, try self.asF64(input) });
+                try self.bind(result, .{ .f64 = out });
+            },
+            else => return error.UnsupportedOperation,
+        }
+    }
+
+    fn emitFloatIntegralUnary(self: *Emitter, op: *ir.Operation, comptime instruction: []const u8) EmitError!void {
+        const result = op.getResult(0) orelse return error.InvalidArtifact;
+        const input = try self.require(op.operands.items[0].value);
+        switch (try computeKind(result.type)) {
+            .f32 => {
+                const out = self.allocF32();
+                try self.line("    {s}.f32.f32        %f{d}, %f{d};", .{ instruction, out, try self.asF32(input) });
+                try self.bind(result, .{ .f32 = out });
+            },
+            .f64 => {
+                const out = self.allocF64();
+                try self.line("    {s}.f64.f64        %fd{d}, %fd{d};", .{ instruction, out, try self.asF64(input) });
+                try self.bind(result, .{ .f64 = out });
+            },
+            else => return error.UnsupportedOperation,
+        }
     }
 
     fn emitRound(self: *Emitter, op: *ir.Operation) EmitError!void {
@@ -1712,7 +2625,10 @@ const Emitter = struct {
         if ((try computeKind(result.type)) != .f32) return error.UnsupportedOperation;
         const input = try self.asF32(try self.require(op.operands.items[0].value));
         const abs_value = self.allocF32();
-        const shifted = self.allocF32();
+        const truncated = self.allocF32();
+        const fraction = self.allocF32();
+        const carries = self.allocPred();
+        const carry = self.allocF32();
         const rounded_abs = self.allocF32();
         const input_bits = self.allocU32();
         const sign_mask = self.allocU32();
@@ -1723,8 +2639,11 @@ const Emitter = struct {
         const result_bits = self.allocU32();
         const out = self.allocF32();
         try self.line("    abs.f32            %f{d}, %f{d};", .{ abs_value, input });
-        try self.line("    add.f32            %f{d}, %f{d}, 0f3F000000;", .{ shifted, abs_value });
-        try self.line("    cvt.rmi.f32.f32    %f{d}, %f{d};", .{ rounded_abs, shifted });
+        try self.line("    cvt.rzi.f32.f32    %f{d}, %f{d};", .{ truncated, abs_value });
+        try self.line("    sub.rn.f32         %f{d}, %f{d}, %f{d};", .{ fraction, abs_value, truncated });
+        try self.line("    setp.ge.f32        %p{d}, %f{d}, 0f3F000000;", .{ carries, fraction });
+        try self.line("    selp.f32           %f{d}, 0f3F800000, 0f00000000, %p{d};", .{ carry, carries });
+        try self.line("    add.rn.f32         %f{d}, %f{d}, %f{d};", .{ rounded_abs, truncated, carry });
         try self.line("    mov.b32            %r{d}, %f{d};", .{ input_bits, input });
         try self.line("    mov.u32            %r{d}, 2147483648;", .{sign_mask});
         try self.line("    and.b32            %r{d}, %r{d}, %r{d};", .{ sign_bits, input_bits, sign_mask });
@@ -1738,17 +2657,50 @@ const Emitter = struct {
 
     fn emitCompare(self: *Emitter, op: ArithDialect.CmpOp) EmitError!void {
         const result = op.getResult();
-        const lhs = try self.require(op.op.operands.items[0].value);
-        const rhs = try self.require(op.op.operands.items[1].value);
+        var lhs = try self.require(op.op.operands.items[0].value);
+        var rhs = try self.require(op.op.operands.items[1].value);
         const pred = op.getPredicate() orelse return error.InvalidArtifact;
         const out = self.allocPred();
-        switch (try computeKind(op.op.operands.items[0].value.type)) {
-            .index, .u8, .u16, .u32 => try self.line("    setp.{s}.u32        %p{d}, %r{d}, %r{d};", .{ ptxPredicate(pred), out, try self.asU32(lhs), try self.asU32(rhs) }),
-            .i8, .i16, .i32 => try self.line("    setp.{s}.s32        %p{d}, %r{d}, %r{d};", .{ ptxPredicate(pred), out, try self.asU32(lhs), try self.asU32(rhs) }),
-            .i64 => try self.line("    setp.{s}.s64        %p{d}, %rd{d}, %rd{d};", .{ ptxPredicate(pred), out, try self.asU64(lhs), try self.asU64(rhs) }),
-            .u64 => try self.line("    setp.{s}.u64        %p{d}, %rd{d}, %rd{d};", .{ ptxPredicate(pred), out, try self.asU64(lhs), try self.asU64(rhs) }),
-            .f32 => try self.line("    setp.{s}.f32        %p{d}, %f{d}, %f{d};", .{ ptxFloatPredicate(pred), out, try self.asF32(lhs), try self.asF32(rhs) }),
-            .f64 => try self.line("    setp.{s}.f64        %p{d}, %fd{d}, %fd{d};", .{ ptxFloatPredicate(pred), out, try self.asF64(lhs), try self.asF64(rhs) }),
+        const operand_kind = try scalarKind(op.op.operands.items[0].value.type);
+        if (gpu_layout.narrowIntegerBits(operand_kind)) |width| {
+            const unsigned = dialects.arith.predicate.unsignedOrder(pred, operand_kind) orelse
+                (operand_kind == .u8 or operand_kind == .u16);
+            lhs = .{ .u32 = try self.narrowRegister(try self.asU32(lhs), width, !unsigned) };
+            rhs = .{ .u32 = try self.narrowRegister(try self.asU32(rhs), width, !unsigned) };
+        }
+        var comparison_kind = try computeKind(op.op.operands.items[0].value.type);
+        if (dialects.arith.predicate.unsignedOrder(pred, comparison_kind)) |unsigned| {
+            comparison_kind = switch (comparison_kind) {
+                .index, .i8, .i16, .i32, .u8, .u16, .u32 => if (unsigned) .u32 else .i32,
+                .i64, .u64 => if (unsigned) .u64 else .i64,
+                else => return error.UnsupportedOperation,
+            };
+        }
+        switch (comparison_kind) {
+            .index, .u8, .u16, .u32 => try self.line(
+                "    setp.{s}.u32        %p{d}, %r{d}, %r{d};",
+                .{ ptxPredicate(pred), out, try self.asU32(lhs), try self.asU32(rhs) },
+            ),
+            .i8, .i16, .i32 => try self.line(
+                "    setp.{s}.s32        %p{d}, %r{d}, %r{d};",
+                .{ ptxPredicate(pred), out, try self.asU32(lhs), try self.asU32(rhs) },
+            ),
+            .i64 => try self.line(
+                "    setp.{s}.s64        %p{d}, %rd{d}, %rd{d};",
+                .{ ptxPredicate(pred), out, try self.asU64(lhs), try self.asU64(rhs) },
+            ),
+            .u64 => try self.line(
+                "    setp.{s}.u64        %p{d}, %rd{d}, %rd{d};",
+                .{ ptxPredicate(pred), out, try self.asU64(lhs), try self.asU64(rhs) },
+            ),
+            .f32 => try self.line(
+                "    setp.{s}.f32        %p{d}, %f{d}, %f{d};",
+                .{ ptxFloatPredicate(pred), out, try self.asF32(lhs), try self.asF32(rhs) },
+            ),
+            .f64 => try self.line(
+                "    setp.{s}.f64        %p{d}, %fd{d}, %fd{d};",
+                .{ ptxFloatPredicate(pred), out, try self.asF64(lhs), try self.asF64(rhs) },
+            ),
             .f16, .bf16 => unreachable,
             .bool => return error.UnsupportedOperation,
         }
@@ -1803,7 +2755,11 @@ const Emitter = struct {
 
     fn emitCast(self: *Emitter, op: ArithDialect.CastOp) EmitError!void {
         const input = try self.require(op.getInput());
+        const source_kind = try scalarKind(op.getInput().type);
         const result = op.getResult();
+        if (narrowConversionRefusal(source_kind, try scalarKind(result.type)) != null) {
+            return error.UnsupportedOperation;
+        }
         switch (try computeKind(result.type)) {
             .index, .u8, .u16, .u32 => {
                 const out = self.allocU32();
@@ -1847,6 +2803,8 @@ const Emitter = struct {
                     .s32 => try self.line("    cvt.s64.s32        %rd{d}, %r{d};", .{ out, try self.asU32(input) }),
                     .u32 => try self.line("    cvt.u64.u32        %rd{d}, %r{d};", .{ out, try self.asU32(input) }),
                     .u64 => try self.line("    mov.u64            %rd{d}, %rd{d};", .{ out, try self.asU64(input) }),
+                    .f32 => try self.line("    cvt.rzi.s64.f32    %rd{d}, %f{d};", .{ out, try self.asF32(input) }),
+                    .f64 => try self.line("    cvt.rzi.s64.f64    %rd{d}, %fd{d};", .{ out, try self.asF64(input) }),
                     else => return error.UnsupportedOperation,
                 }
                 try self.bind(result, .{ .u64 = out });
@@ -1875,8 +2833,8 @@ const Emitter = struct {
                 switch (input) {
                     .u32 => try self.line("    cvt.rn.f32.u32     %f{d}, %r{d};", .{ out, try self.asU32(input) }),
                     .s32 => try self.line("    cvt.rn.f32.s32     %f{d}, %r{d};", .{ out, try self.asU32(input) }),
-                    .u64 => try self.line("    cvt.rn.f32.u64     %f{d}, %rd{d};", .{ out, try self.asU64(input) }),
-                    .f32 => try self.line("    mov.f32            %f{d}, %f{d};", .{ out, try self.asF32(input) }),
+                    .u64 => try self.line("    cvt.rn.f32.{s}     %f{d}, %rd{d};", .{ if (source_kind == .i64) "s64" else "u64", out, try self.asU64(input) }),
+                    .f32 => try self.line("    mov.f32            %f{d}, %f{d};", .{ out, if (source_kind == .f16 or source_kind == .bf16) try self.emitQuietCarrier(try self.asF32(input)) else try self.asF32(input) }),
                     .f64 => try self.line("    cvt.rn.f32.f64     %f{d}, %fd{d};", .{ out, try self.asF64(input) }),
                     else => return error.UnsupportedOperation,
                 }
@@ -1887,8 +2845,8 @@ const Emitter = struct {
                 switch (input) {
                     .u32 => try self.line("    cvt.rn.f64.u32     %fd{d}, %r{d};", .{ out, try self.asU32(input) }),
                     .s32 => try self.line("    cvt.rn.f64.s32     %fd{d}, %r{d};", .{ out, try self.asU32(input) }),
-                    .u64 => try self.line("    cvt.rn.f64.u64     %fd{d}, %rd{d};", .{ out, try self.asU64(input) }),
-                    .f32 => try self.line("    cvt.rn.f64.f32     %fd{d}, %f{d};", .{ out, try self.asF32(input) }),
+                    .u64 => try self.line("    cvt.rn.f64.{s}     %fd{d}, %rd{d};", .{ if (source_kind == .i64) "s64" else "u64", out, try self.asU64(input) }),
+                    .f32 => try self.line("    cvt.f64.f32        %fd{d}, %f{d};", .{ out, if (source_kind == .f16 or source_kind == .bf16) try self.emitQuietCarrier(try self.asF32(input)) else try self.asF32(input) }),
                     .f64 => try self.line("    mov.f64            %fd{d}, %fd{d};", .{ out, try self.asF64(input) }),
                     else => return error.UnsupportedOperation,
                 }
@@ -2002,16 +2960,14 @@ const Emitter = struct {
     fn emitPopCount(self: *Emitter, op: *ir.Operation) EmitError!void {
         const result = op.getResult(0) orelse return error.InvalidArtifact;
         const input = try self.require(op.operands.items[0].value);
-        switch (try scalarKind(result.type)) {
-            .index, .u8, .u16, .u32 => {
+        const kind = try scalarKind(result.type);
+        switch (kind) {
+            .index, .i8, .u8, .i16, .u16, .i32, .u32 => {
+                const raw = try self.asU32(input);
+                const value = if (gpu_layout.narrowIntegerBits(kind)) |bits| try self.narrowRegister(raw, bits, false) else raw;
                 const out = self.allocU32();
-                try self.line("    popc.b32           %r{d}, %r{d};", .{ out, try self.asU32(input) });
-                try self.bind(result, .{ .u32 = out });
-            },
-            .i8, .i16, .i32 => {
-                const out = self.allocU32();
-                try self.line("    popc.b32           %r{d}, %r{d};", .{ out, try self.asU32(input) });
-                try self.bind(result, .{ .s32 = out });
+                try self.line("    popc.b32           %r{d}, %r{d};", .{ out, value });
+                try self.bind(result, intValueForKind(kind, out));
             },
             .i64, .u64 => {
                 const out = self.allocU32();
@@ -2055,37 +3011,25 @@ const Emitter = struct {
 
     fn emitShift(self: *Emitter, op: *ir.Operation, comptime instruction: []const u8) EmitError!void {
         const result = op.getResult(0) orelse return error.InvalidArtifact;
-        switch (try scalarKind(result.type)) {
-            .index, .u8, .u16, .u32 => {
-                const value = try self.asU32(try self.require(op.operands.items[0].value));
+        const kind = try scalarKind(result.type);
+        switch (kind) {
+            .u8, .u16, .u32, .i8, .i16, .i32 => {
+                const value = try self.shiftOperand(
+                    try self.asU32(try self.require(op.operands.items[0].value)),
+                    kind,
+                    instruction,
+                );
                 const shift = try self.asU32(try self.require(op.operands.items[1].value));
                 const out = self.allocU32();
                 try self.line("    {s}            %r{d}, %r{d}, %r{d};", .{ instruction, out, value, shift });
-                try self.bind(result, .{ .u32 = out });
+                try self.bind(result, intValueForKind(kind, out));
             },
-            .i8, .i16, .i32 => {
-                const value = try self.asU32(try self.require(op.operands.items[0].value));
-                const shift = try self.asU32(try self.require(op.operands.items[1].value));
-                const out = self.allocU32();
-                try self.line("    {s}            %r{d}, %r{d}, %r{d};", .{ instruction, out, value, shift });
-                try self.bind(result, .{ .s32 = out });
-            },
-            .i64 => {
+            .i64, .u64 => {
                 const value = try self.asU64(try self.require(op.operands.items[0].value));
                 const shift = try self.asU64(try self.require(op.operands.items[1].value));
                 const amount = self.allocU32();
                 try self.line("    cvt.u32.u64        %r{d}, %rd{d};", .{ amount, shift });
-                const mnemonic = comptime wideShiftMnemonic(instruction, true);
-                const out = self.allocU64();
-                try self.line("    {s}            %rd{d}, %rd{d}, %r{d};", .{ mnemonic, out, value, amount });
-                try self.bind(result, .{ .u64 = out });
-            },
-            .u64 => {
-                const value = try self.asU64(try self.require(op.operands.items[0].value));
-                const shift = try self.asU64(try self.require(op.operands.items[1].value));
-                const amount = self.allocU32();
-                try self.line("    cvt.u32.u64        %r{d}, %rd{d};", .{ amount, shift });
-                const mnemonic = comptime wideShiftMnemonic(instruction, false);
+                const mnemonic = comptime wideShiftMnemonic(instruction);
                 const out = self.allocU64();
                 try self.line("    {s}            %rd{d}, %rd{d}, %r{d};", .{ mnemonic, out, value, amount });
                 try self.bind(result, .{ .u64 = out });
@@ -2094,29 +3038,17 @@ const Emitter = struct {
         }
     }
 
-    fn wideShiftMnemonic(comptime narrow: []const u8, comptime signed: bool) []const u8 {
+    fn shiftOperand(self: *Emitter, value: u32, kind: ScalarKind, comptime instruction: []const u8) EmitError!u32 {
+        if (comptime std.mem.eql(u8, instruction, "shl.b32")) return value;
+        const bits = gpu_layout.narrowIntegerBits(kind) orelse return value;
+        return self.narrowRegister(value, bits, comptime std.mem.eql(u8, instruction, "shr.s32"));
+    }
+
+    fn wideShiftMnemonic(comptime narrow: []const u8) []const u8 {
         if (std.mem.eql(u8, narrow, "shl.b32")) return "shl.b64";
-        if (std.mem.eql(u8, narrow, "shr.s32")) return if (signed) "shr.s64" else "shr.u64";
+        if (std.mem.eql(u8, narrow, "shr.s32")) return "shr.s64";
         if (std.mem.eql(u8, narrow, "shr.u32")) return "shr.u64";
         @compileError("unsupported shift mnemonic " ++ narrow);
-    }
-
-    fn emitExp(self: *Emitter, op: *ir.Operation) EmitError!void {
-        const input = try self.asF32(try self.require(op.operands.items[0].value));
-        const tmp = self.allocF32();
-        const out = self.allocF32();
-        try self.line("    mul.f32            %f{d}, %f{d}, 0f3FB8AA3B;", .{ tmp, input });
-        try self.line("    ex2.approx.f32     %f{d}, %f{d};", .{ out, tmp });
-        try self.bind(op.getResult(0) orelse return error.InvalidArtifact, .{ .f32 = out });
-    }
-
-    fn emitLog(self: *Emitter, op: *ir.Operation) EmitError!void {
-        const input = try self.asF32(try self.require(op.operands.items[0].value));
-        const tmp = self.allocF32();
-        const out = self.allocF32();
-        try self.line("    lg2.approx.f32     %f{d}, %f{d};", .{ tmp, input });
-        try self.line("    mul.f32            %f{d}, %f{d}, 0f3F317218;", .{ out, tmp });
-        try self.bind(op.getResult(0) orelse return error.InvalidArtifact, .{ .f32 = out });
     }
 
     fn emitVecExtract(self: *Emitter, op: *ir.Operation) EmitError!void {
@@ -2180,7 +3112,12 @@ const Emitter = struct {
             .shared => |shared| shared,
             else => return error.InvalidArtifact,
         };
-        const dst_addr = try self.emitSharedAddress(shared, op.getDstIndex(), dst_info.element);
+        const elements = std.math.divCeil(
+            u32,
+            bytes,
+            elementByteSize(dst_info.element),
+        ) catch return error.InvalidArtifact;
+        const dst_addr = try self.emitSharedAddress(shared, op.getDstIndex(), dst_info.element, elements);
 
         const src = try self.require(op.getSrc());
         const src_info = memrefInfo(op.getSrc().type) orelse return error.InvalidArtifact;
@@ -2207,154 +3144,198 @@ const Emitter = struct {
         try self.line("    cp.async.wait_group {d};", .{groups});
     }
 
+    fn emitClock(self: *Emitter, op: *ir.Operation) EmitError!void {
+        const result = op.getResult(0) orelse return error.InvalidArtifact;
+        const kind = try scalarKind(result.type);
+        switch (kind) {
+            .u64, .i64 => {
+                const out = self.allocU64();
+                try self.line("    mov.u64            %rd{d}, %clock64;", .{out});
+                try self.bind(result, .{ .u64 = out });
+            },
+            .u32, .i32 => {
+                const out = self.allocU32();
+                try self.line("    mov.u32            %r{d}, %clock;", .{out});
+                try self.bind(result, intValueForKind(kind, out));
+            },
+            else => return error.UnsupportedOperation,
+        }
+    }
+
+    fn emitGlobalTimer(self: *Emitter, op: *ir.Operation) EmitError!void {
+        const result = op.getResult(0) orelse return error.InvalidArtifact;
+        const kind = try scalarKind(result.type);
+        switch (kind) {
+            .u64, .i64 => {
+                const out = self.allocU64();
+                try self.line("    mov.u64            %rd{d}, %globaltimer;", .{out});
+                try self.bind(result, .{ .u64 = out });
+            },
+            .u32, .i32 => {
+                const out = self.allocU32();
+                try self.line("    mov.u32            %r{d}, %globaltimer_lo;", .{out});
+                try self.bind(result, intValueForKind(kind, out));
+            },
+            else => return error.UnsupportedOperation,
+        }
+    }
+
     fn emitMmaSync(self: *Emitter, op: NvptxDialect.MmaSyncOp) EmitError!void {
         const shape = op.getShape() orelse return error.InvalidArtifact;
-        if (shape.m != 16 or shape.n != 8 or shape.k != 8) return error.UnsupportedOperation;
+        const precision = op.getPrecision() orelse return error.InvalidArtifact;
+        const acc = precision.accCount();
+        if (op.op.operands.items.len != 6 + acc or op.op.getNumResults() != acc) return error.InvalidArtifact;
         self.requires_sm80 = true;
+
         var ab_regs: [6]u32 = undefined;
         for (0..ab_regs.len) |index| {
             const value = try self.require(op.getOperandValue(index));
-            const bits = self.allocU32();
-            try self.line("    mov.b32            %r{d}, %f{d};", .{ bits, try self.asF32(value) });
-            ab_regs[index] = bits;
+            ab_regs[index] = switch (value) {
+                .f32 => |freg| blk: {
+                    const bits = self.allocU32();
+                    try self.line("    mov.b32            %r{d}, %f{d};", .{ bits, freg });
+                    break :blk bits;
+                },
+                .u32, .s32 => |rreg| rreg,
+                else => return error.UnsupportedOperation,
+            };
         }
-        var c_regs: [4]u32 = undefined;
-        for (0..c_regs.len) |index| {
-            c_regs[index] = try self.asF32(try self.require(op.getOperandValue(6 + index)));
+
+        switch (precision) {
+            .tf32_f32 => {
+                if (shape.m != 16 or shape.n != 8 or shape.k != 8) return error.UnsupportedOperation;
+                var c_regs: [4]u32 = undefined;
+                for (0..4) |index| c_regs[index] = try self.asF32(try self.require(op.getOperandValue(6 + index)));
+                var d_regs: [4]u32 = undefined;
+                for (&d_regs) |*reg| reg.* = self.allocF32();
+                try self.line("    mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {{%f{d}, %f{d}, %f{d}, %f{d}}}, {{%r{d}, %r{d}, %r{d}, %r{d}}}, {{%r{d}, %r{d}}}, {{%f{d}, %f{d}, %f{d}, %f{d}}};", .{
+                    d_regs[0],  d_regs[1],  d_regs[2],  d_regs[3],
+                    ab_regs[0], ab_regs[1], ab_regs[2], ab_regs[3],
+                    ab_regs[4], ab_regs[5], c_regs[0],  c_regs[1],
+                    c_regs[2],  c_regs[3],
+                });
+                for (0..4) |index| {
+                    try self.bind(op.op.getResult(index) orelse return error.InvalidArtifact, .{ .f32 = d_regs[index] });
+                }
+            },
+            .f16_f32, .bf16_f32 => {
+                if (shape.m != 16 or shape.n != 8 or shape.k != 16) return error.UnsupportedOperation;
+                var c_regs: [4]u32 = undefined;
+                for (0..4) |index| c_regs[index] = try self.asF32(try self.require(op.getOperandValue(6 + index)));
+                var d_regs: [4]u32 = undefined;
+                for (&d_regs) |*reg| reg.* = self.allocF32();
+                const dtype: []const u8 = if (precision == .bf16_f32) "bf16" else "f16";
+                try self.line("    mma.sync.aligned.m16n8k16.row.col.f32.{s}.{s}.f32 {{%f{d}, %f{d}, %f{d}, %f{d}}}, {{%r{d}, %r{d}, %r{d}, %r{d}}}, {{%r{d}, %r{d}}}, {{%f{d}, %f{d}, %f{d}, %f{d}}};", .{
+                    dtype,      dtype,
+                    d_regs[0],  d_regs[1],
+                    d_regs[2],  d_regs[3],
+                    ab_regs[0], ab_regs[1],
+                    ab_regs[2], ab_regs[3],
+                    ab_regs[4], ab_regs[5],
+                    c_regs[0],  c_regs[1],
+                    c_regs[2],  c_regs[3],
+                });
+                for (0..4) |index| {
+                    try self.bind(op.op.getResult(index) orelse return error.InvalidArtifact, .{ .f32 = d_regs[index] });
+                }
+            },
+            .f16_f16 => {
+                if (shape.m != 16 or shape.n != 8 or shape.k != 16) return error.UnsupportedOperation;
+                var c_regs: [2]u32 = undefined;
+                for (0..2) |index| c_regs[index] = try self.asU32(try self.require(op.getOperandValue(6 + index)));
+                var d_regs: [2]u32 = undefined;
+                for (&d_regs) |*reg| reg.* = self.allocU32();
+                try self.line("    mma.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16 {{%r{d}, %r{d}}}, {{%r{d}, %r{d}, %r{d}, %r{d}}}, {{%r{d}, %r{d}}}, {{%r{d}, %r{d}}};", .{
+                    d_regs[0],  d_regs[1],
+                    ab_regs[0], ab_regs[1],
+                    ab_regs[2], ab_regs[3],
+                    ab_regs[4], ab_regs[5],
+                    c_regs[0],  c_regs[1],
+                });
+                for (0..2) |index| {
+                    const res = op.op.getResult(index) orelse return error.InvalidArtifact;
+                    const kind = try scalarKind(res.type);
+                    try self.bind(res, intValueForKind(kind, d_regs[index]));
+                }
+            },
+            .e4m3_f16, .e5m2_f16, .e4m3_e5m2_f16, .e5m2_e4m3_f16 => {
+                if (shape.m != 16 or shape.n != 8 or shape.k != 32) return error.UnsupportedOperation;
+                self.requires_sm89_fp8 = true;
+                var c_regs: [2]u32 = undefined;
+                for (0..2) |index| c_regs[index] = try self.asU32(try self.require(op.getOperandValue(6 + index)));
+                var d_regs: [2]u32 = undefined;
+                for (&d_regs) |*reg| reg.* = self.allocU32();
+                const a_ty: []const u8 = switch (precision) {
+                    .e4m3_f16, .e4m3_e5m2_f16 => "e4m3",
+                    .e5m2_f16, .e5m2_e4m3_f16 => "e5m2",
+                    else => unreachable,
+                };
+                const b_ty: []const u8 = switch (precision) {
+                    .e4m3_f16, .e5m2_e4m3_f16 => "e4m3",
+                    .e5m2_f16, .e4m3_e5m2_f16 => "e5m2",
+                    else => unreachable,
+                };
+                try self.line("    mma.sync.aligned.m16n8k32.row.col.f16.{s}.{s}.f16 {{%r{d}, %r{d}}}, {{%r{d}, %r{d}, %r{d}, %r{d}}}, {{%r{d}, %r{d}}}, {{%r{d}, %r{d}}};", .{
+                    a_ty,       b_ty,
+                    d_regs[0],  d_regs[1],
+                    ab_regs[0], ab_regs[1],
+                    ab_regs[2], ab_regs[3],
+                    ab_regs[4], ab_regs[5],
+                    c_regs[0],  c_regs[1],
+                });
+                for (0..2) |index| {
+                    const res = op.op.getResult(index) orelse return error.InvalidArtifact;
+                    const kind = try scalarKind(res.type);
+                    try self.bind(res, intValueForKind(kind, d_regs[index]));
+                }
+            },
+            .e4m3_f32, .e5m2_f32, .e4m3_e5m2_f32, .e5m2_e4m3_f32 => {
+                if (shape.m != 16 or shape.n != 8 or shape.k != 32) return error.UnsupportedOperation;
+                self.requires_sm89_fp8 = true;
+                var c_regs: [4]u32 = undefined;
+                for (0..4) |index| c_regs[index] = try self.asF32(try self.require(op.getOperandValue(6 + index)));
+                var d_regs: [4]u32 = undefined;
+                for (&d_regs) |*reg| reg.* = self.allocF32();
+                const a_ty: []const u8 = switch (precision) {
+                    .e4m3_f32, .e4m3_e5m2_f32 => "e4m3",
+                    .e5m2_f32, .e5m2_e4m3_f32 => "e5m2",
+                    else => unreachable,
+                };
+                const b_ty: []const u8 = switch (precision) {
+                    .e4m3_f32, .e5m2_e4m3_f32 => "e4m3",
+                    .e5m2_f32, .e4m3_e5m2_f32 => "e5m2",
+                    else => unreachable,
+                };
+                try self.line("    mma.sync.aligned.m16n8k32.row.col.f32.{s}.{s}.f32 {{%f{d}, %f{d}, %f{d}, %f{d}}}, {{%r{d}, %r{d}, %r{d}, %r{d}}}, {{%r{d}, %r{d}}}, {{%f{d}, %f{d}, %f{d}, %f{d}}};", .{
+                    a_ty,       b_ty,
+                    d_regs[0],  d_regs[1],
+                    d_regs[2],  d_regs[3],
+                    ab_regs[0], ab_regs[1],
+                    ab_regs[2], ab_regs[3],
+                    ab_regs[4], ab_regs[5],
+                    c_regs[0],  c_regs[1],
+                    c_regs[2],  c_regs[3],
+                });
+                for (0..4) |index| {
+                    try self.bind(op.op.getResult(index) orelse return error.InvalidArtifact, .{ .f32 = d_regs[index] });
+                }
+            },
         }
-        var d_regs: [4]u32 = undefined;
-        for (&d_regs) |*reg| reg.* = self.allocF32();
-        try self.line("    mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {{%f{d}, %f{d}, %f{d}, %f{d}}}, {{%r{d}, %r{d}, %r{d}, %r{d}}}, {{%r{d}, %r{d}}}, {{%f{d}, %f{d}, %f{d}, %f{d}}};", .{
-            d_regs[0],  d_regs[1],  d_regs[2],  d_regs[3],
-            ab_regs[0], ab_regs[1], ab_regs[2], ab_regs[3],
-            ab_regs[4], ab_regs[5], c_regs[0],  c_regs[1],
-            c_regs[2],  c_regs[3],
-        });
-        for (0..d_regs.len) |index| {
-            try self.bind(op.op.getResult(index) orelse return error.InvalidArtifact, .{ .f32 = d_regs[index] });
-        }
-    }
-
-    fn emitTanh(self: *Emitter, op: *ir.Operation) EmitError!void {
-        const input = try self.asF32(try self.require(op.operands.items[0].value));
-        const clamped_high = self.allocF32();
-        const clamped = self.allocF32();
-        const t0 = self.allocF32();
-        const t1 = self.allocF32();
-        const t2 = self.allocF32();
-        const t3 = self.allocF32();
-        const ratio = self.allocF32();
-        const out = self.allocF32();
-        const nan_pred = self.allocPred();
-        try self.line("    min.f32            %f{d}, %f{d}, 0f41200000;", .{ clamped_high, input });
-        try self.line("    max.f32            %f{d}, %f{d}, 0fC1200000;", .{ clamped, clamped_high });
-        try self.line("    mul.f32            %f{d}, %f{d}, 0f4038AA3B;", .{ t0, clamped });
-        try self.line("    ex2.approx.f32     %f{d}, %f{d};", .{ t1, t0 });
-        try self.line("    add.f32            %f{d}, %f{d}, 0f3F800000;", .{ t2, t1 });
-        try self.line("    sub.f32            %f{d}, %f{d}, 0f3F800000;", .{ t3, t1 });
-        try self.line("    div.approx.f32     %f{d}, %f{d}, %f{d};", .{ ratio, t3, t2 });
-        try self.line("    testp.notanumber.f32 %p{d}, %f{d};", .{ nan_pred, input });
-        try self.line("    selp.f32           %f{d}, %f{d}, %f{d}, %p{d};", .{ out, input, ratio, nan_pred });
-        try self.bind(op.getResult(0) orelse return error.InvalidArtifact, .{ .f32 = out });
-    }
-
-    fn emitTan(self: *Emitter, op: *ir.Operation) EmitError!void {
-        const input = try self.asF32(try self.require(op.operands.items[0].value));
-        const s = self.allocF32();
-        const c = self.allocF32();
-        const out = self.allocF32();
-        try self.line("    sin.approx.f32     %f{d}, %f{d};", .{ s, input });
-        try self.line("    cos.approx.f32     %f{d}, %f{d};", .{ c, input });
-        try self.line("    div.approx.f32     %f{d}, %f{d}, %f{d};", .{ out, s, c });
-        try self.bind(op.getResult(0) orelse return error.InvalidArtifact, .{ .f32 = out });
-    }
-
-    fn emitPow(self: *Emitter, op: *ir.Operation) EmitError!void {
-        const base = try self.asF32(try self.require(op.operands.items[0].value));
-        const exponent = try self.asF32(try self.require(op.operands.items[1].value));
-        const log_base = self.allocF32();
-        const scaled = self.allocF32();
-        const out = self.allocF32();
-        try self.line("    lg2.approx.f32     %f{d}, %f{d};", .{ log_base, base });
-        try self.line("    mul.f32            %f{d}, %f{d}, %f{d};", .{ scaled, log_base, exponent });
-        try self.line("    ex2.approx.f32     %f{d}, %f{d};", .{ out, scaled });
-        try self.bind(op.getResult(0) orelse return error.InvalidArtifact, .{ .f32 = out });
-    }
-
-    fn emitAtan2(self: *Emitter, op: *ir.Operation) EmitError!void {
-        const result = op.getResult(0) orelse return error.InvalidArtifact;
-        if ((try computeKind(result.type)) != .f32) return error.UnsupportedOperation;
-        const y = try self.asF32(try self.require(op.operands.items[0].value));
-        const x = try self.asF32(try self.require(op.operands.items[1].value));
-        const abs_y = self.allocF32();
-        const abs_x = self.allocF32();
-        const y_over_x = self.allocF32();
-        const x_over_y = self.allocF32();
-        const ratio = self.allocF32();
-        const complement = self.allocF32();
-        const base = self.allocF32();
-        const zero = self.allocF32();
-        const half_pi = self.allocF32();
-        const pi = self.allocF32();
-        const x_axis = self.allocF32();
-        const axis = self.allocF32();
-        const pi_minus = self.allocF32();
-        const quadrant = self.allocF32();
-        const negated = self.allocF32();
-        const out = self.allocF32();
-        const use_y_over_x = self.allocPred();
-        const x_zero = self.allocPred();
-        const y_zero = self.allocPred();
-        const x_negative = self.allocPred();
-        const y_negative = self.allocPred();
-        try self.line("    abs.f32            %f{d}, %f{d};", .{ abs_y, y });
-        try self.line("    abs.f32            %f{d}, %f{d};", .{ abs_x, x });
-        try self.line("    div.approx.f32     %f{d}, %f{d}, %f{d};", .{ y_over_x, abs_y, abs_x });
-        try self.line("    div.approx.f32     %f{d}, %f{d}, %f{d};", .{ x_over_y, abs_x, abs_y });
-        try self.line("    setp.gt.f32        %p{d}, %f{d}, %f{d};", .{ use_y_over_x, abs_x, abs_y });
-        try self.line("    selp.f32           %f{d}, %f{d}, %f{d}, %p{d};", .{ ratio, y_over_x, x_over_y, use_y_over_x });
-        const atan = try self.emitAtanApprox(ratio);
-        try self.line("    mov.f32            %f{d}, 0f00000000;", .{zero});
-        try self.line("    mov.f32            %f{d}, 0f3FC90FDB;", .{half_pi});
-        try self.line("    mov.f32            %f{d}, 0f40490FDB;", .{pi});
-        try self.line("    sub.f32            %f{d}, %f{d}, %f{d};", .{ complement, half_pi, atan });
-        try self.line("    selp.f32           %f{d}, %f{d}, %f{d}, %p{d};", .{ base, atan, complement, use_y_over_x });
-        try self.line("    setp.eq.f32        %p{d}, %f{d}, %f{d};", .{ x_zero, abs_x, zero });
-        try self.line("    setp.eq.f32        %p{d}, %f{d}, %f{d};", .{ y_zero, abs_y, zero });
-        try self.line("    selp.f32           %f{d}, %f{d}, %f{d}, %p{d};", .{ x_axis, half_pi, base, x_zero });
-        try self.line("    selp.f32           %f{d}, %f{d}, %f{d}, %p{d};", .{ axis, zero, x_axis, y_zero });
-        try self.line("    setp.lt.f32        %p{d}, %f{d}, %f{d};", .{ x_negative, x, zero });
-        try self.line("    sub.f32            %f{d}, %f{d}, %f{d};", .{ pi_minus, pi, axis });
-        try self.line("    selp.f32           %f{d}, %f{d}, %f{d}, %p{d};", .{ quadrant, pi_minus, axis, x_negative });
-        try self.line("    setp.lt.f32        %p{d}, %f{d}, %f{d};", .{ y_negative, y, zero });
-        try self.line("    neg.f32            %f{d}, %f{d};", .{ negated, quadrant });
-        try self.line("    selp.f32           %f{d}, %f{d}, %f{d}, %p{d};", .{ out, negated, quadrant, y_negative });
-        try self.bind(result, .{ .f32 = out });
-    }
-
-    fn emitAtanApprox(self: *Emitter, input: u32) EmitError!u32 {
-        const abs_value = self.allocF32();
-        const centered = self.allocF32();
-        const b_term = self.allocF32();
-        const coeff = self.allocF32();
-        const term0 = self.allocF32();
-        const term1 = self.allocF32();
-        const linear = self.allocF32();
-        const out = self.allocF32();
-        try self.line("    abs.f32            %f{d}, %f{d};", .{ abs_value, input });
-        try self.line("    sub.f32            %f{d}, %f{d}, 0f3F800000;", .{ centered, abs_value });
-        try self.line("    mul.f32            %f{d}, %f{d}, 0f3D87C84B;", .{ b_term, abs_value });
-        try self.line("    add.f32            %f{d}, %f{d}, 0f3E7A92A3;", .{ coeff, b_term });
-        try self.line("    mul.f32            %f{d}, %f{d}, %f{d};", .{ term0, input, centered });
-        try self.line("    mul.f32            %f{d}, %f{d}, %f{d};", .{ term1, term0, coeff });
-        try self.line("    mul.f32            %f{d}, %f{d}, 0f3F490FDB;", .{ linear, input });
-        try self.line("    sub.f32            %f{d}, %f{d}, %f{d};", .{ out, linear, term1 });
-        return out;
     }
 
     fn emitFma(self: *Emitter, op: *ir.Operation) EmitError!void {
         const result = op.getResult(0) orelse return error.InvalidArtifact;
-        if ((try computeKind(result.type)) != .f32) return error.UnsupportedOperation;
+        if ((try scalarKind(result.type)) == .f64) {
+            const a = try self.asF64(try self.require(op.operands.items[0].value));
+            const b = try self.asF64(try self.require(op.operands.items[1].value));
+            const c = try self.asF64(try self.require(op.operands.items[2].value));
+            const out = self.allocF64();
+            try self.line("    fma.rn.f64         %fd{d}, %fd{d}, %fd{d}, %fd{d};", .{ out, a, b, c });
+            try self.emitF64CanonicalNan(out);
+            try self.bind(result, .{ .f64 = out });
+            return;
+        }
+        if ((try scalarKind(result.type)) != .f32) return error.UnsupportedOperation;
         const a = try self.asF32(try self.require(op.operands.items[0].value));
         const b = try self.asF32(try self.require(op.operands.items[1].value));
         const c = try self.asF32(try self.require(op.operands.items[2].value));
@@ -2363,168 +3344,165 @@ const Emitter = struct {
         try self.bind(result, .{ .f32 = out });
     }
 
-    fn emitIf(self: *Emitter, op: ScfDialect.IfOp) EmitError!void {
-        const result_count = op.getNumResults();
-        if (result_count == 0) {
-            const cond = try self.asPred(try self.require(op.getCondition()));
-            const id = self.freshLabel();
-            try self.line("    @!%p{d} bra        LIF_ELSE_{d};", .{ cond, id });
-            try self.emitBlock(op.getThenBlock());
-            try self.line("    bra                LIF_DONE_{d};", .{id});
-            try self.line("LIF_ELSE_{d}:", .{id});
-            if (op.getElseBlock()) |else_block| {
-                try self.emitBlock(else_block);
-            }
-            try self.line("LIF_DONE_{d}:", .{id});
-            return;
-        }
-
-        const else_block = op.getElseBlock() orelse return error.InvalidArtifact;
-        const cond = try self.asPred(try self.require(op.getCondition()));
-        const id = self.freshLabel();
-
-        var result_registers: std.ArrayListUnmanaged(Value) = .empty;
-        defer result_registers.deinit(self.allocator);
-
-        try self.line("    @!%p{d} bra        LIF_ELSE_{d};", .{ cond, id });
-        try self.emitYieldingBlock(op.getThenBlock(), result_count, &result_registers);
-        try self.line("    bra                LIF_DONE_{d};", .{id});
-        try self.line("LIF_ELSE_{d}:", .{id});
-        try self.emitYieldingBlock(else_block, result_count, &result_registers);
-        try self.line("LIF_DONE_{d}:", .{id});
-        self.resetAddressBases();
-
-        for (0..result_count) |index| {
-            const result = op.op.getResult(index) orelse return error.InvalidArtifact;
-            try self.bind(result, result_registers.items[index]);
-        }
-    }
-
-    fn emitYieldingBlock(
-        self: *Emitter,
-        block: *ir.Block,
-        result_count: usize,
-        result_registers: *std.ArrayListUnmanaged(Value),
-    ) EmitError!void {
-        self.resetAddressBases();
-        var ops = block.getOperations();
-        while (ops.next()) |block_op| {
-            if (std.mem.eql(u8, block_op.name.name, ScfDialect.YieldOp.operation_name)) {
-                const yield = ScfDialect.YieldOp{ .op = block_op };
-                const yielded = yield.getOperands();
-                if (yielded.len != result_count) return error.InvalidArtifact;
-                for (yielded, 0..) |yield_value, index| {
-                    const source = try self.require(yield_value);
-                    if (result_registers.items.len <= index) {
-                        const register = try self.allocLike(source);
-                        result_registers.append(self.allocator, register) catch return error.OutOfMemory;
-                    }
-                    try self.emitMove(result_registers.items[index], source);
-                }
-                return;
-            }
-            try self.emitOperation(block_op);
-        }
+    pub fn malformedControl(_: *Emitter) EmitError {
         return error.InvalidArtifact;
     }
 
-    fn emitWhile(self: *Emitter, op: ScfDialect.WhileOp) EmitError!void {
-        const before = op.getBeforeBlock();
-        const after = op.getAfterBlock();
-        const carry_count = op.op.operands.items.len;
-        if (op.op.results.items.len != carry_count) return error.InvalidArtifact;
-        if (before.arguments.items.len != carry_count) return error.InvalidArtifact;
-        if (after.arguments.items.len != carry_count) return error.InvalidArtifact;
+    fn emitBody(self: *Emitter, body: *control.Body) EmitError!void {
+        while (body.next()) |op| try self.emitOperation(op);
+    }
 
-        var carries: std.ArrayListUnmanaged(Value) = .empty;
-        defer carries.deinit(self.allocator);
-        for (op.op.operands.items, before.arguments.items) |operand, before_arg| {
-            const initial = try self.require(operand.value);
+    const IfState = struct {
+        id: u32,
+        has_results: bool,
+        has_else: bool,
+        result_registers: std.ArrayListUnmanaged(Value) = .empty,
+
+        pub fn deinit(self: *IfState, allocator: Allocator) void {
+            self.result_registers.deinit(allocator);
+        }
+    };
+
+    pub fn beginIf(self: *Emitter, op: ScfDialect.IfOp, plan: *const control.If) EmitError!IfState {
+        const cond = try self.asPred(try self.require(plan.condition));
+        const id = self.freshLabel();
+        try self.line("    @!%p{d} bra        LIF_ELSE_{d};", .{ cond, id });
+        return .{
+            .id = id,
+            .has_results = op.getNumResults() != 0,
+            .has_else = plan.otherwise != null,
+        };
+    }
+
+    pub fn emitIfArm(self: *Emitter, state: *IfState, branch: control.IfBranch, arm: *control.Arm) EmitError!void {
+        if (!state.has_results) {
+            self.resetAddressBases();
+            try self.emitBody(&arm.body);
+            self.resetAddressBases();
+        } else {
+            try self.emitYieldingArm(arm, &state.result_registers);
+        }
+        if (branch == .then) {
+            try self.line("    bra                LIF_DONE_{d};", .{state.id});
+            try self.line("LIF_ELSE_{d}:", .{state.id});
+        }
+    }
+
+    pub fn beginElse(_: *Emitter, _: *IfState) EmitError!void {}
+
+    pub fn endIf(self: *Emitter, op: ScfDialect.IfOp, _: *const control.If, state: *IfState) EmitError!void {
+        try self.line("LIF_DONE_{d}:", .{state.id});
+        if (!state.has_results) return;
+        self.resetAddressBases();
+        for (0..op.getNumResults()) |index| {
+            const result = op.op.getResult(index) orelse return error.InvalidArtifact;
+            try self.bind(result, state.result_registers.items[index]);
+        }
+    }
+
+    fn emitIf(self: *Emitter, op: ScfDialect.IfOp) EmitError!void {
+        return control.lowerIf(self, op);
+    }
+
+    fn emitYieldingArm(
+        self: *Emitter,
+        arm: *control.Arm,
+        result_registers: *std.ArrayListUnmanaged(Value),
+    ) EmitError!void {
+        self.resetAddressBases();
+        try self.emitBody(&arm.body);
+        for (arm.yielded, 0..) |yield_value, index| {
+            if (result_registers.items.len > index) continue;
+            const register = try self.allocLike(try self.require(yield_value));
+            result_registers.append(self.allocator, register) catch return error.OutOfMemory;
+        }
+        return self.emitParallelMoves(result_registers.items, arm.yielded);
+    }
+
+    const WhileState = struct {
+        id: u32,
+        carries: std.ArrayListUnmanaged(Value) = .empty,
+        exits: std.ArrayListUnmanaged(Value) = .empty,
+
+        pub fn deinit(self: *WhileState, allocator: Allocator) void {
+            self.exits.deinit(allocator);
+            self.carries.deinit(allocator);
+        }
+    };
+
+    pub fn beginWhile(self: *Emitter, _: ScfDialect.WhileOp, plan: *const control.While) EmitError!WhileState {
+        var state = WhileState{ .id = self.freshLabel() };
+        errdefer state.deinit(self.allocator);
+        for (plan.inits, plan.before_arguments) |init_value, before_arg| {
+            const initial = try self.require(init_value);
             const carry = try self.allocLike(initial);
             try self.emitMove(carry, initial);
-            carries.append(self.allocator, carry) catch return error.OutOfMemory;
+            state.carries.append(self.allocator, carry) catch return error.OutOfMemory;
             try self.bind(before_arg, carry);
         }
-
-        var exits: std.ArrayListUnmanaged(Value) = .empty;
-        defer exits.deinit(self.allocator);
-
-        const id = self.freshLabel();
         self.resetAddressBases();
-        try self.line("LWHILE_HEAD_{d}:", .{id});
+        try self.line("LWHILE_HEAD_{d}:", .{state.id});
+        return state;
+    }
 
-        var before_ops = before.getOperations();
-        var saw_condition = false;
-        while (before_ops.next()) |before_op| {
-            if (std.mem.eql(u8, before_op.name.name, ScfDialect.ConditionOp.operation_name)) {
-                const condition = ScfDialect.ConditionOp{ .op = before_op };
-                const args = condition.getArgs();
-                if (args.len != carry_count) return error.InvalidArtifact;
-                for (args, 0..) |arg, index| {
-                    const source = try self.require(arg);
-                    if (exits.items.len <= index) {
-                        const register = try self.allocLike(source);
-                        exits.append(self.allocator, register) catch return error.OutOfMemory;
-                    }
-                    try self.emitMove(exits.items[index], source);
-                }
-                const cond = try self.asPred(try self.require(condition.getCondition()));
-                try self.line("    @!%p{d} bra        LWHILE_DONE_{d};", .{ cond, id });
-                saw_condition = true;
-                break;
-            }
-            try self.emitOperation(before_op);
+    pub fn emitWhileBefore(self: *Emitter, state: *WhileState, plan: *control.While) EmitError!void {
+        try self.emitBody(&plan.before);
+        for (plan.exits) |arg| {
+            const register = try self.allocLike(try self.require(arg));
+            state.exits.append(self.allocator, register) catch return error.OutOfMemory;
         }
-        if (!saw_condition) return error.InvalidArtifact;
+        try self.emitParallelMoves(state.exits.items, plan.exits);
+        const cond = try self.asPred(try self.require(plan.condition));
+        try self.line("    @!%p{d} bra        LWHILE_DONE_{d};", .{ cond, state.id });
+    }
 
-        for (after.arguments.items, 0..) |after_arg, index| {
-            try self.bind(after_arg, exits.items[index]);
+    pub fn emitWhileAfter(self: *Emitter, state: *WhileState, plan: *control.While) EmitError!void {
+        for (plan.after_arguments, state.exits.items) |after_arg, exit| {
+            try self.bind(after_arg, exit);
         }
+        try self.emitBody(&plan.after.body);
+        try self.emitParallelMoves(state.carries.items, plan.after.yielded);
+    }
 
-        var after_ops = after.getOperations();
-        var saw_yield = false;
-        while (after_ops.next()) |after_op| {
-            if (std.mem.eql(u8, after_op.name.name, ScfDialect.YieldOp.operation_name)) {
-                const yield = ScfDialect.YieldOp{ .op = after_op };
-                const yielded = yield.getOperands();
-                if (yielded.len != carry_count) return error.InvalidArtifact;
-                for (yielded, carries.items) |yield_value, carry| {
-                    try self.emitMove(carry, try self.require(yield_value));
-                }
-                saw_yield = true;
-                break;
-            }
-            try self.emitOperation(after_op);
-        }
-        if (!saw_yield) return error.InvalidArtifact;
-
-        try self.line("    bra                LWHILE_HEAD_{d};", .{id});
-        try self.line("LWHILE_DONE_{d}:", .{id});
+    pub fn endWhile(self: *Emitter, op: ScfDialect.WhileOp, _: *const control.While, state: *WhileState) EmitError!void {
+        try self.line("    bra                LWHILE_HEAD_{d};", .{state.id});
+        try self.line("LWHILE_DONE_{d}:", .{state.id});
         self.resetAddressBases();
-
-        for (op.op.results.items, exits.items) |*result, exit| {
+        for (op.op.results.items, state.exits.items) |*result, exit| {
             try self.bind(result, exit);
         }
     }
 
-    fn emitFor(self: *Emitter, op: ScfDialect.ForOp) EmitError!void {
+    fn emitWhile(self: *Emitter, op: ScfDialect.WhileOp) EmitError!void {
+        return control.lowerWhile(self, op);
+    }
+
+    const ForState = struct {
+        id: u32,
+        integer: LoopInteger,
+        iv: u32,
+        step: u32,
+        accumulators: []Value,
+
+        pub fn deinit(self: *ForState, allocator: Allocator) void {
+            allocator.free(self.accumulators);
+        }
+    };
+
+    pub fn beginFor(self: *Emitter, op: ScfDialect.ForOp, plan: *const control.For) EmitError!ForState {
         const integer = try LoopInteger.fromType(op.getLowerBound().type);
         const lower = try self.require(op.getLowerBound());
         const upper = try integer.register(self, try self.require(op.getUpperBound()));
         const step = try integer.register(self, try self.require(op.getStep()));
-        const body_block = op.getBodyBlock();
-        const iter_args = op.getInitArgs();
-        if (iter_args.len != op.op.results.items.len) return error.InvalidArtifact;
-        if (body_block.arguments.items.len != iter_args.len + 1) return error.InvalidArtifact;
 
         const induction = try self.allocLike(lower);
         const iv = try integer.register(self, induction);
         try self.emitMove(induction, lower);
-        try self.bind(op.getInductionVar(), induction);
+        try self.bind(plan.induction, induction);
 
-        const accumulators = try self.allocator.alloc(Value, iter_args.len);
-        defer self.allocator.free(accumulators);
-        for (iter_args, body_block.arguments.items[1..], accumulators) |init_arg, block_arg, *acc| {
+        const accumulators = try self.allocator.alloc(Value, plan.inits.len);
+        errdefer self.allocator.free(accumulators);
+        for (plan.inits, plan.carried, accumulators) |init_arg, block_arg, *acc| {
             const initial = try self.require(init_arg);
             acc.* = try self.allocLike(initial);
             try self.emitMove(acc.*, initial);
@@ -2540,31 +3518,68 @@ const Emitter = struct {
             @tagName(integer), pred, registers, iv, registers, upper,
         });
         try self.line("    @%p{d} bra         LFOR_DONE_{d};", .{ pred, id });
+        return .{
+            .id = id,
+            .integer = integer,
+            .iv = iv,
+            .step = step,
+            .accumulators = accumulators,
+        };
+    }
 
-        try self.emitLoopBody(body_block, accumulators);
+    pub fn emitForBody(self: *Emitter, state: *ForState, body: *control.Arm) EmitError!void {
+        try self.emitBody(&body.body);
+        try self.emitParallelMoves(state.accumulators, body.yielded);
+    }
+
+    pub fn endFor(self: *Emitter, op: ScfDialect.ForOp, _: *const control.For, state: *ForState) EmitError!void {
+        const registers = state.integer.registerFile();
         self.resetAddressBases();
         try self.line("    add.{s}            %{s}{d}, %{s}{d}, %{s}{d};", .{
-            @tagName(integer), registers, iv, registers, iv, registers, step,
+            @tagName(state.integer), registers, state.iv, registers, state.iv, registers, state.step,
         });
-        try self.line("    bra                LFOR_HEAD_{d};", .{id});
-        try self.line("LFOR_DONE_{d}:", .{id});
-
-        for (op.op.results.items, accumulators) |*result, acc| {
+        try self.line("    bra                LFOR_HEAD_{d};", .{state.id});
+        try self.line("LFOR_DONE_{d}:", .{state.id});
+        for (op.op.results.items, state.accumulators) |*result, acc| {
             try self.bind(result, acc);
         }
     }
 
-    fn emitLoopBody(self: *Emitter, body_block: *ir.Block, accumulators: []const Value) EmitError!void {
-        var ops = body_block.getOperations();
-        while (ops.next()) |body_op| {
-            if (std.mem.eql(u8, body_op.name.name, ScfDialect.YieldOp.operation_name)) {
-                const yield = ScfDialect.YieldOp{ .op = body_op };
-                try self.emitParallelMoves(accumulators, yield.getOperands());
-                return;
-            }
-            try self.emitOperation(body_op);
+    fn emitFor(self: *Emitter, op: ScfDialect.ForOp) EmitError!void {
+        return control.lowerFor(self, op);
+    }
+
+    const TupleSink = struct {
+        emitter: *Emitter,
+
+        pub fn same(_: TupleSink, a: Value, b: Value) bool {
+            return switch (a) {
+                .pred => |reg| b == .pred and b.pred == reg,
+                .u32, .s32 => |reg| (b == .u32 and b.u32 == reg) or (b == .s32 and b.s32 == reg),
+                .u64 => |reg| b == .u64 and b.u64 == reg,
+                .f32 => |reg| b == .f32 and b.f32 == reg,
+                .f32x4 => |reg| b == .f32x4 and b.f32x4 == reg,
+                .f64 => |reg| b == .f64 and b.f64 == reg,
+                .ptr, .shared, .local_reg => false,
+            };
         }
-        return error.InvalidArtifact;
+
+        pub fn saved(self: TupleSink, value: Value) EmitError!Value {
+            const temporary = try self.emitter.allocLike(value);
+            try self.emitter.emitMove(temporary, value);
+            return temporary;
+        }
+
+        pub fn copy(self: TupleSink, to: Value, from: Value) EmitError!void {
+            try self.emitter.emitMove(to, from);
+        }
+    };
+
+    fn overlapsWithin(source: Value, destination: Value) bool {
+        return switch (destination) {
+            .f32x4 => |base| source == .f32 and source.f32 >= base and source.f32 < base + 4,
+            else => false,
+        };
     }
 
     fn emitParallelMoves(
@@ -2573,16 +3588,19 @@ const Emitter = struct {
         sources: []const *ir.Value,
     ) EmitError!void {
         if (destinations.len != sources.len) return error.InvalidArtifact;
-        const snapshots = try self.allocator.alloc(Value, sources.len);
-        defer self.allocator.free(snapshots);
-        for (sources, snapshots) |source, *snapshot| {
-            const value = try self.require(source);
-            snapshot.* = try self.allocLike(value);
-            try self.emitMove(snapshot.*, value);
+        const sink = TupleSink{ .emitter = self };
+        const values = try self.allocator.alloc(Value, sources.len);
+        defer self.allocator.free(values);
+        for (sources, values) |source, *value| {
+            value.* = try self.require(source);
+            for (destinations) |destination| {
+                if (overlapsWithin(value.*, destination)) {
+                    value.* = try sink.saved(value.*);
+                    break;
+                }
+            }
         }
-        for (destinations, snapshots) |destination, snapshot| {
-            try self.emitMove(destination, snapshot);
-        }
+        return copies.assign(Value, self.allocator, sink, destinations, values);
     }
 
     fn allocLike(self: *Emitter, value: Value) abi.Error!Value {
@@ -2594,25 +3612,43 @@ const Emitter = struct {
             .f32 => .{ .f32 = self.allocF32() },
             .f32x4 => .{ .f32x4 = self.allocF32x4() },
             .f64 => .{ .f64 = self.allocF64() },
-            .ptr, .shared => error.UnsupportedOperation,
+            .ptr, .shared, .local_reg => error.UnsupportedOperation,
         };
     }
 
     fn emitMove(self: *Emitter, dst: Value, src: Value) EmitError!void {
         switch (dst) {
-            .pred => |reg| try self.line("    mov.pred           %p{d}, %p{d};", .{ reg, try self.asPred(src) }),
-            .u32, .s32 => |reg| try self.line("    mov.u32            %r{d}, %r{d};", .{ reg, try self.asU32(src) }),
-            .u64 => |reg| try self.line("    mov.u64            %rd{d}, %rd{d};", .{ reg, try self.asU64(src) }),
-            .f32 => |reg| try self.line("    mov.f32            %f{d}, %f{d};", .{ reg, try self.asF32(src) }),
+            .pred => |reg| try self.line(
+                "    mov.pred           %p{d}, %p{d};",
+                .{ reg, try self.asPred(src) },
+            ),
+            .u32, .s32 => |reg| try self.line(
+                "    mov.u32            %r{d}, %r{d};",
+                .{ reg, try self.asU32(src) },
+            ),
+            .u64 => |reg| try self.line(
+                "    mov.u64            %rd{d}, %rd{d};",
+                .{ reg, try self.asU64(src) },
+            ),
+            .f32 => |reg| try self.line(
+                "    mov.f32            %f{d}, %f{d};",
+                .{ reg, try self.asF32(src) },
+            ),
             .f32x4 => |reg| {
                 if (src != .f32x4) return error.UnsupportedOperation;
                 var lane: u32 = 0;
                 while (lane < 4) : (lane += 1) {
-                    try self.line("    mov.f32            %f{d}, %f{d};", .{ reg + lane, src.f32x4 + lane });
+                    try self.line(
+                        "    mov.f32            %f{d}, %f{d};",
+                        .{ reg + lane, src.f32x4 + lane },
+                    );
                 }
             },
-            .f64 => |reg| try self.line("    mov.f64            %fd{d}, %fd{d};", .{ reg, try self.asF64(src) }),
-            .ptr, .shared => return error.UnsupportedOperation,
+            .f64 => |reg| try self.line(
+                "    mov.f64            %fd{d}, %fd{d};",
+                .{ reg, try self.asF64(src) },
+            ),
+            .ptr, .shared, .local_reg => return error.UnsupportedOperation,
         }
     }
 
@@ -2713,6 +3749,72 @@ const Emitter = struct {
         return id;
     }
 
+    fn emitF16BitsToF32(self: *Emitter, bits: u32) EmitError!u32 {
+        const half = self.allocB16();
+        const numeric = self.allocF32();
+        const magnitude = self.allocU32();
+        const sign = self.allocU32();
+        const carried = self.allocU32();
+        const carrier = self.allocF32();
+        const out = self.allocF32();
+        const nan = self.allocPred();
+        try self.line("    cvt.u16.u32        %h{d}, %r{d};", .{ half, bits });
+        try self.line("    cvt.f32.f16        %f{d}, %h{d};", .{ numeric, half });
+        try self.line("    and.b32            %r{d}, %r{d}, 0x7fff;", .{ magnitude, bits });
+        try self.line("    setp.gt.u32        %p{d}, %r{d}, 0x7c00;", .{ nan, magnitude });
+        try self.line("    and.b32            %r{d}, %r{d}, 0x8000;", .{ sign, bits });
+        try self.line("    shl.b32            %r{d}, %r{d}, 16;", .{ sign, sign });
+        try self.line("    shl.b32            %r{d}, %r{d}, 13;", .{ carried, magnitude });
+        try self.line("    or.b32             %r{d}, %r{d}, %r{d};", .{ carried, carried, sign });
+        try self.line("    or.b32             %r{d}, %r{d}, 0x70000000;", .{ carried, carried });
+        try self.line("    mov.b32            %f{d}, %r{d};", .{ carrier, carried });
+        try self.line("    selp.f32           %f{d}, %f{d}, %f{d}, %p{d};", .{ out, carrier, numeric, nan });
+        return out;
+    }
+
+    fn emitF16StorageBits(self: *Emitter, value: *ir.Value) EmitError!u32 {
+        const input = try self.asF32(try self.require(value));
+        const half = self.allocB16();
+        const numeric = self.allocU32();
+        const bits = self.allocU32();
+        const magnitude = self.allocU32();
+        const sign = self.allocU32();
+        const payload = self.allocU32();
+        const nan_bits = self.allocU32();
+        const out = self.allocU32();
+        const nan = self.allocPred();
+        const empty = self.allocPred();
+        try self.line("    cvt.rn.f16.f32     %h{d}, %f{d};", .{ half, input });
+        try self.line("    cvt.u32.u16        %r{d}, %h{d};", .{ numeric, half });
+        try self.line("    mov.b32            %r{d}, %f{d};", .{ bits, input });
+        try self.line("    and.b32            %r{d}, %r{d}, 0x7fffffff;", .{ magnitude, bits });
+        try self.line("    setp.gt.u32        %p{d}, %r{d}, 0x7f800000;", .{ nan, magnitude });
+        try self.line("    shr.u32            %r{d}, %r{d}, 16;", .{ sign, bits });
+        try self.line("    and.b32            %r{d}, %r{d}, 0x8000;", .{ sign, sign });
+        try self.line("    shr.u32            %r{d}, %r{d}, 13;", .{ payload, bits });
+        try self.line("    and.b32            %r{d}, %r{d}, 0x3ff;", .{ payload, payload });
+        try self.line("    setp.eq.u32        %p{d}, %r{d}, 0;", .{ empty, payload });
+        try self.line("    selp.u32           %r{d}, 0x200, %r{d}, %p{d};", .{ payload, payload, empty });
+        try self.line("    or.b32             %r{d}, %r{d}, %r{d};", .{ nan_bits, sign, payload });
+        try self.line("    or.b32             %r{d}, %r{d}, 0x7c00;", .{ nan_bits, nan_bits });
+        try self.line("    selp.u32           %r{d}, %r{d}, %r{d}, %p{d};", .{ out, nan_bits, numeric, nan });
+        return out;
+    }
+
+    fn emitQuietCarrier(self: *Emitter, input: u32) EmitError!u32 {
+        const bits = self.allocU32();
+        const magnitude = self.allocU32();
+        const canonical = self.allocF32();
+        const out = self.allocF32();
+        const nan = self.allocPred();
+        try self.line("    mov.b32            %r{d}, %f{d};", .{ bits, input });
+        try self.line("    and.b32            %r{d}, %r{d}, 0x7fffffff;", .{ magnitude, bits });
+        try self.line("    setp.gt.u32        %p{d}, %r{d}, 0x7f800000;", .{ nan, magnitude });
+        try self.line("    mov.b32            %f{d}, 0x7fffffff;", .{canonical});
+        try self.line("    selp.f32           %f{d}, %f{d}, %f{d}, %p{d};", .{ out, canonical, input, nan });
+        return out;
+    }
+
     fn emitBf16BitsToF32(self: *Emitter, bits: u32) EmitError!u32 {
         const widened = self.allocU32();
         const out = self.allocF32();
@@ -2721,11 +3823,35 @@ const Emitter = struct {
         return out;
     }
 
-    fn emitF32ToBf16Bits(self: *Emitter, value: Value) EmitError!u32 {
+    fn emitBf16StorageBits(self: *Emitter, value: *ir.Value) EmitError!u32 {
+        const input = try self.require(value);
+        if ((try scalarKind(value.type)) != .bf16) return self.emitF32ToBf16Bits(input);
         const bits = self.allocU32();
         const out = self.allocU32();
-        try self.line("    mov.b32            %r{d}, %f{d};", .{ bits, try self.asF32(value) });
+        try self.line("    mov.b32            %r{d}, %f{d};", .{ bits, try self.asF32(input) });
         try self.line("    shr.u32            %r{d}, %r{d}, 16;", .{ out, bits });
+        return out;
+    }
+
+    fn emitF32ToBf16Bits(self: *Emitter, value: Value) EmitError!u32 {
+        const bits = self.allocU32();
+        const magnitude = self.allocU32();
+        const upper = self.allocU32();
+        const parity = self.allocU32();
+        const rounded = self.allocU32();
+        const quiet = self.allocU32();
+        const out = self.allocU32();
+        const nan = self.allocPred();
+        try self.line("    mov.b32            %r{d}, %f{d};", .{ bits, try self.asF32(value) });
+        try self.line("    and.b32            %r{d}, %r{d}, 0x7fffffff;", .{ magnitude, bits });
+        try self.line("    setp.gt.u32        %p{d}, %r{d}, 0x7f800000;", .{ nan, magnitude });
+        try self.line("    shr.u32            %r{d}, %r{d}, 16;", .{ upper, bits });
+        try self.line("    and.b32            %r{d}, %r{d}, 1;", .{ parity, upper });
+        try self.line("    add.u32            %r{d}, %r{d}, 0x7fff;", .{ rounded, bits });
+        try self.line("    add.u32            %r{d}, %r{d}, %r{d};", .{ rounded, rounded, parity });
+        try self.line("    shr.u32            %r{d}, %r{d}, 16;", .{ rounded, rounded });
+        try self.line("    or.b32             %r{d}, %r{d}, 0x40;", .{ quiet, upper });
+        try self.line("    selp.b32           %r{d}, %r{d}, %r{d}, %p{d};", .{ out, quiet, rounded, nan });
         return out;
     }
 
@@ -2735,9 +3861,136 @@ const Emitter = struct {
         return label;
     }
 
-    fn line(self: *Emitter, comptime fmt: []const u8, args: anytype) std.Io.Writer.Error!void {
-        try self.body.writer.print(fmt, args);
-        try self.body.writer.writeByte('\n');
+    inline fn line(
+        self: *Emitter,
+        comptime fmt: []const u8,
+        args: anytype,
+    ) std.Io.Writer.Error!void {
+        const names = @typeInfo(@TypeOf(args)).@"struct".field_names;
+        const format = comptime LineFormat(names.len).parse(fmt);
+        var operands: [names.len]LineOperand = undefined;
+        inline for (names, format.specifiers, 0..) |name, specifier, index| {
+            comptime checkLineOperand(@TypeOf(@field(args, name)), specifier, fmt);
+            operands[index] = .of(@field(args, name));
+        }
+        return self.writeLine(&format.literals, &format.specifiers, &operands);
+    }
+
+    fn writeLine(
+        self: *Emitter,
+        literals: []const []const u8,
+        specifiers: []const LineSpecifier,
+        operands: []const LineOperand,
+    ) std.Io.Writer.Error!void {
+        std.debug.assert(literals.len == operands.len + 1);
+        std.debug.assert(specifiers.len == operands.len);
+        const writer = &self.body.writer;
+        for (literals[0..operands.len], specifiers, operands) |literal, specifier, operand| {
+            try writer.writeAll(literal);
+            try operand.write(writer, specifier);
+        }
+        try writer.writeAll(literals[operands.len]);
+    }
+};
+
+const LineSpecifier = enum {
+    d,
+    s,
+    @"X:0>8",
+    @"X:0>16",
+};
+
+fn LineFormat(comptime operand_count: usize) type {
+    return struct {
+        literals: [operand_count + 1][]const u8,
+        specifiers: [operand_count]LineSpecifier,
+
+        fn parse(comptime fmt: []const u8) @This() {
+            @setEvalBranchQuota(20_000);
+            var format: @This() = undefined;
+            var literal: []const u8 = "";
+            var count: usize = 0;
+            var start: usize = 0;
+            var index: usize = 0;
+            while (index < fmt.len) : (index += 1) {
+                if (fmt[index] != '{' and fmt[index] != '}') continue;
+                literal = literal ++ fmt[start..index];
+                if (index + 1 < fmt.len and fmt[index + 1] == fmt[index]) {
+                    literal = literal ++ fmt[index .. index + 1];
+                    index += 1;
+                    start = index + 1;
+                    continue;
+                }
+                if (fmt[index] == '}') @compileError("unmatched '}' in line format: " ++ fmt);
+                const close = std.mem.indexOfScalarPos(u8, fmt, index, '}') orelse
+                    @compileError("unclosed '{' in line format: " ++ fmt);
+                const text = fmt[index + 1 .. close];
+                const specifier = std.meta.stringToEnum(LineSpecifier, text) orelse
+                    @compileError("unsupported line specifier in: " ++ fmt);
+                if (count == operand_count)
+                    @compileError("line format and operands disagree: " ++ fmt);
+                format.literals[count] = literal;
+                format.specifiers[count] = specifier;
+                literal = "";
+                count += 1;
+                index = close;
+                start = close + 1;
+            }
+            if (count != operand_count) @compileError("line format and operands disagree: " ++ fmt);
+            format.literals[count] = literal ++ fmt[start..] ++ "\n";
+            return format;
+        }
+    };
+}
+
+fn checkLineOperand(
+    comptime T: type,
+    comptime specifier: LineSpecifier,
+    comptime fmt: []const u8,
+) void {
+    const fits = switch (@typeInfo(T)) {
+        .pointer => specifier == .s,
+        .comptime_int => specifier == .d,
+        .int => |int| specifier == .d or (specifier != .s and int.signedness == .unsigned),
+        else => false,
+    };
+    if (!fits) @compileError("line operand " ++ @typeName(T) ++ " does not fit {" ++
+        @tagName(specifier) ++ "} in: " ++ fmt);
+}
+
+const LineOperand = union(enum) {
+    unsigned: u64,
+    signed: i64,
+    text: []const u8,
+
+    inline fn of(value: anytype) LineOperand {
+        const T = @TypeOf(value);
+        return switch (@typeInfo(T)) {
+            .comptime_int => if (value < 0) .{ .signed = value } else .{ .unsigned = value },
+            .int => |int| switch (int.signedness) {
+                .unsigned => .{ .unsigned = value },
+                .signed => .{ .signed = value },
+            },
+            .pointer => .{ .text = value },
+            else => @compileError("unsupported line operand type " ++ @typeName(T)),
+        };
+    }
+
+    fn write(
+        self: LineOperand,
+        writer: *std.Io.Writer,
+        specifier: LineSpecifier,
+    ) std.Io.Writer.Error!void {
+        switch (specifier) {
+            .s => try writer.writeAll(self.text),
+            .d => switch (self) {
+                .signed => |value| try writer.print("{d}", .{value}),
+                .unsigned => |value| try writer.print("{d}", .{value}),
+                .text => unreachable,
+            },
+            .@"X:0>8" => try writer.print("{X:0>8}", .{self.unsigned}),
+            .@"X:0>16" => try writer.print("{X:0>16}", .{self.unsigned}),
+        }
     }
 };
 
@@ -2748,7 +4001,12 @@ const MemrefInfo = struct {
     alignment: ?u64,
 };
 
-fn writeHeader(writer: *std.Io.Writer, requires_sm80: bool) std.Io.Writer.Error!void {
+fn writeHeader(writer: *std.Io.Writer, requires_sm80: bool, requires_sm89_fp8: bool) std.Io.Writer.Error!void {
+    try writer.writeAll("// choir.index=u64; carrier_revision=1\n");
+    if (requires_sm89_fp8) {
+        try writer.writeAll(".version 8.7\n.target sm_89\n.address_size 64\n\n");
+        return;
+    }
     if (requires_sm80) {
         try writer.writeAll(".version 7.0\n.target sm_80\n.address_size 64\n\n");
         return;
@@ -2756,8 +4014,12 @@ fn writeHeader(writer: *std.Io.Writer, requires_sm80: bool) std.Io.Writer.Error!
     try writer.writeAll(".version 6.2\n.target sm_52\n.address_size 64\n\n");
 }
 
+fn physicalKind(kind: ScalarKind) ScalarKind {
+    return if (kind == .index) gpu_layout.indexKind(.ptx) else kind;
+}
+
 fn scalarKind(typ: ir.Type) abi.Error!ScalarKind {
-    return scalar_kinds.kindFromType(typ) orelse error.UnsupportedOperation;
+    return physicalKind(scalar_kinds.kindFromType(typ) orelse return error.UnsupportedOperation);
 }
 
 fn isVec4F32Type(typ: ir.Type) bool {
@@ -2779,16 +4041,22 @@ fn memrefInfo(typ: ir.Type) ?MemrefInfo {
     const name = typ.getDialectTypeName() orelse return null;
     if (!std.mem.eql(u8, name, MemrefDialect.name)) return null;
     const params = MemrefDialect.parseMemrefParams(typ.getDialectParamKey() orelse return null) orelse return null;
+    const element = scalar_kinds.kindFromTypeName(
+        params.element_type_name,
+    ) orelse return null;
     return .{
         .size = params.size,
-        .element = scalar_kinds.kindFromTypeName(params.element_type_name) orelse return null,
+        .element = physicalKind(element),
         .addr_space = params.addr_space,
         .alignment = params.alignment,
     };
 }
 
 fn dynamicSharedByteOffset(op: *ir.Operation) abi.Error!u32 {
-    const attr = op.getAttrAs(ir.Attribute.IntegerAttr, gpu.attr_names.dynamic_shared_byte_offset) orelse return 0;
+    const attr = op.getAttrAs(
+        ir.Attribute.IntegerAttr,
+        gpu.attr_names.dynamic_shared_byte_offset,
+    ) orelse return 0;
     const value = attr.getValue();
     if (value < 0) return error.InvalidArtifact;
     return std.math.cast(u32, value) orelse return error.InvalidArtifact;
@@ -2802,16 +4070,7 @@ fn isKernelParameterAddressSpace(addr_space: dialects.AddressSpace) bool {
 }
 
 fn elementByteSize(kind: ScalarKind) u32 {
-    return switch (kind) {
-        .bool => 1,
-        .i8, .u8 => 1,
-        .i16, .u16 => 2,
-        .i64, .u64 => 8,
-        .f64 => 8,
-        .f16 => 2,
-        .bf16 => 2,
-        .index, .i32, .u32, .f32 => 4,
-    };
+    return gpu_layout.scalarByteSize(.ptx, kind);
 }
 
 fn dimName(dim: gpu.Dimension) []const u8 {
@@ -2833,8 +4092,6 @@ fn ptxPredicate(pred: CmpPredicate) []const u8 {
     };
 }
 
-/// A float comparison's predicate. IEEE's `!=` is unordered, so it is `neu`,
-/// true when either operand is a NaN; every other comparison is ordered.
 fn ptxFloatPredicate(pred: CmpPredicate) []const u8 {
     return switch (pred) {
         .ne => "neu",
@@ -2851,13 +4108,35 @@ fn ptxShuffleMode(mode: gpu.ShuffleMode) []const u8 {
     };
 }
 
-const warp_reduce_deltas = [_]u32{ 16, 8, 4, 2, 1 };
-const warp_scan_offsets = [_]u32{ 1, 2, 4, 8, 16 };
-
-fn f32Bits(value: f64) u32 {
-    const narrowed: f32 = @floatCast(value);
-    return @bitCast(narrowed);
+fn floatBinaryMnemonic(comptime instruction: []const u8, comptime kind: []const u8) []const u8 {
+    const rounding = if (isMinMax(instruction)) "" else ".rn";
+    const mnemonic = instruction ++ rounding ++ "." ++ kind;
+    const column = "                   ";
+    return mnemonic ++ column[mnemonic.len..];
 }
+
+fn isMinMax(comptime instruction: []const u8) bool {
+    return std.mem.eql(u8, instruction, "min") or std.mem.eql(u8, instruction, "max");
+}
+
+const exp_inverse_ln2: f64 = 0x1.715476p0;
+const exp_round_shift: f64 = 0x1.8p23;
+const ln2_high: f64 = 0x1.62e430p-1;
+const ln2_low: f64 = -0x1.05c610p-29;
+const exp_coefficients = [_]f32{ 0x1.6ad158p-10, 0x1.123f30p-7, 0x1.55584ep-5, 0x1.55548ap-3, 0x1.fffffcp-2, 1.0, 1.0 };
+const log_coefficients = [_]f32{
+    -0x1.07e4a6p-3,
+    0x1.1e75c0p-3,
+    -0x1.f32312p-4,
+    0x1.1ed3f2p-3,
+    -0x1.559d04p-3,
+    0x1.99d05ep-3,
+    -0x1.fffef6p-3,
+    0x1.555506p-2,
+    -0x1.000000p-1,
+};
+
+const f32Bits = dialects.arith.scalar.float32Bits;
 
 fn f64Bits(value: f64) u64 {
     return @bitCast(value);

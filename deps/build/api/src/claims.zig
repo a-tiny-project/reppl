@@ -1,6 +1,7 @@
 const std = @import("std");
 const module = @import("module.zig");
 const parallel = @import("parallel.zig");
+const steps = @import("step.zig");
 
 const minimum_test_resource_step_rss: usize = 1024 * 1024 * 1024;
 const max_default_test_resource_slots: u32 = 12;
@@ -21,31 +22,56 @@ pub const TestResourcePolicy = struct {
     child_build_jobs: u32,
     cpu_count: u32,
     delegated_memory_bytes: usize,
-    /// The bytes an admitted lane grants concurrent steps, Maker's --maxrss, or
-    /// null for a build outside a lane.
     lane_budget: ?usize,
     step_rss_claim: usize,
     compile_rss_claim: usize,
 
+    pub fn configured(b: *std.Build) TestResourcePolicy {
+        std.debug.assert(b.isRoot());
+        const mode = b.option(
+            TestResourceMode,
+            "test-resource-mode",
+            "Resource policy for test and delegated suite steps: auto or off",
+        ) orelse .auto;
+        const slots = b.option(
+            u32,
+            "test-resource-slots",
+            "Machine-wide resource slots for test and delegated suite steps",
+        ) orelse defaultTestResourceSlots(b);
+        const child_jobs = b.option(
+            u32,
+            "child-build-jobs",
+            "Maximum parallel jobs and fixed-process test shards inside delegated builds",
+        ) orelse defaultChildBuildJobs();
+        return init(b, mode, slots, child_jobs);
+    }
+
     pub fn init(
-        b: *std.Build,
+        _: *std.Build,
         mode: TestResourceMode,
         requested_slots: u32,
         requested_child_build_jobs: u32,
     ) TestResourcePolicy {
         if (requested_slots == 0) @panic("test-resource-slots must be greater than zero");
         if (requested_child_build_jobs == 0) @panic("child-build-jobs must be greater than zero");
-        const fallback_memory =
-            @as(u64, minimum_test_resource_step_rss) * @as(u64, requested_slots);
-        const detected = parallel.hostCapacity(b, fallback_memory);
-        return initWithCapacity(
-            mode,
-            requested_slots,
-            requested_child_build_jobs,
-            detected.cpu_count,
-            detected.memory_bytes,
-            detected.tree_bytes,
-        );
+        const step_rss_claim = laneStepClaim();
+        const compile_rss_claim = @min(step_rss_claim, compileStepClaim());
+        const cpu_count = @max(requested_slots, requested_child_build_jobs);
+        const delegated_memory_bytes = std.math.mul(
+            usize,
+            @as(usize, requested_slots),
+            step_rss_claim,
+        ) catch std.math.maxInt(usize);
+        return .{
+            .mode = mode,
+            .slots = requested_slots,
+            .child_build_jobs = requested_child_build_jobs,
+            .cpu_count = cpu_count,
+            .delegated_memory_bytes = delegated_memory_bytes,
+            .lane_budget = null,
+            .step_rss_claim = step_rss_claim,
+            .compile_rss_claim = compile_rss_claim,
+        };
     }
 
     pub fn enabled(self: TestResourcePolicy) bool {
@@ -92,17 +118,6 @@ pub const TestResourcePolicy = struct {
         };
     }
 
-    /// Resources of a delegated child build whose lanes claim
-    /// `lane_claim_bytes` in the requirements manifest. Inside a lane the
-    /// child's max_rss is its claim clamped to the budget, so Maker's
-    /// --maxrss bounds the claims of the children it runs at once. A parent
-    /// claims at least its largest child, so the clamp withholds at most the
-    /// 256 MiB tree reserve, which the parent's reservation still holds; the
-    /// catalog refuses a larger gap. The child's jobs are then at most its
-    /// share of the parent's CPU, max(1, cpu * max_rss / budget). Maker keeps
-    /// the summed max_rss of running children within the budget, so their
-    /// summed jobs stay within the parent's CPU, past the floor of one job
-    /// each. Outside a lane this is childResources.
     pub fn delegatedChild(
         self: TestResourcePolicy,
         max_jobs: u32,
@@ -168,7 +183,6 @@ pub const TestResourcePolicy = struct {
     }
 };
 
-/// Returns the bytes a lane grants concurrent steps, or null outside a lane.
 fn laneBudget(tree_bytes: ?u64) ?usize {
     const tree = tree_bytes orelse return null;
     if (tree == 0) return null;
@@ -177,22 +191,18 @@ fn laneBudget(tree_bytes: ?u64) ?usize {
     return @intCast(@min(budget, std.math.maxInt(usize)));
 }
 
-/// Returns the conservative per-step claim declared for one Zig test step.
 fn laneStepClaim() usize {
     const claim = parallel.testStepMemoryBytes();
     std.debug.assert(claim > 0);
     return @intCast(@min(claim, std.math.maxInt(usize)));
 }
 
-/// Returns the declared claim for one compile step that states no claim.
 fn compileStepClaim() usize {
     const claim = parallel.compileStepMemoryBytes();
     std.debug.assert(claim > 0);
     return @intCast(@min(claim, std.math.maxInt(usize)));
 }
 
-/// Caps concurrent test steps at what the lane budget holds at that claim.
-/// Outside a lane the requested slot count already reflects host capacity.
 fn laneSlots(lane: ?usize, requested_slots: u32, cpu_count: u32) u32 {
     std.debug.assert(requested_slots > 0);
     std.debug.assert(cpu_count > 0);
@@ -204,8 +214,6 @@ fn laneSlots(lane: ?usize, requested_slots: u32, cpu_count: u32) u32 {
     return @min(requested_slots, cpu_count, fitting);
 }
 
-/// Returns the jobs a step claiming `rss` of a `budget` may take of `cpu`:
-/// its proportional share, at least one and at most all of it.
 fn cpuShareJobs(cpu: u32, rss: usize, budget: usize) u32 {
     std.debug.assert(cpu > 0);
     std.debug.assert(budget > 0);
@@ -272,64 +280,27 @@ pub fn applyTestRunResourceClaim(
     run.step.max_rss = @max(run.step.max_rss, rss_claim);
 }
 
-/// Raises max_rss on test compiles and test runs owned by this builder.
-/// Unclaimed test steps bypass Maker's budget and can exceed the lane ceiling.
-/// Steps owned by another builder keep their claims. Larger claims stay.
-/// When the policy mode is off, it changes nothing.
 pub fn applyTestGraphResourcePolicy(
     test_resource_policy: TestResourcePolicy,
     b: *std.Build,
 ) void {
-    claimOwnedSteps(test_resource_policy, b, claimTestStep);
+    if (!test_resource_policy.enabled()) return;
+    for (steps.reachable(b, .declared)) |step| {
+        if (step.owner == b) claimTestStep(test_resource_policy, step);
+    }
 }
 
-/// Claims memory for every step reachable from this builder's top-level steps
-/// that states no claim, whichever builder owns it. Maker charges only
-/// claimed steps against its budget, so an unclaimed step runs beside a
-/// lane-sized claim and can push the tree past its ceiling. A compile claims
-/// `compile_rss_claim`. A test run claims `step_rss_claim`. Every declared
-/// claim stays, larger or smaller, so a dependency's own policy still rules
-/// its steps. Other runs keep their claims. Call it once the graph is
-/// complete. When the policy mode is off, it changes nothing.
 pub fn applyExecutedGraphResourcePolicy(
     test_resource_policy: TestResourcePolicy,
     b: *std.Build,
 ) void {
-    claimSteps(test_resource_policy, b, .any, claimUnclaimedStep);
-}
-
-const Ownership = enum { own, any };
-
-fn claimOwnedSteps(
-    test_resource_policy: TestResourcePolicy,
-    b: *std.Build,
-    comptime claim: fn (TestResourcePolicy, *std.Build.Step) void,
-) void {
-    claimSteps(test_resource_policy, b, .own, claim);
-}
-
-fn claimSteps(
-    test_resource_policy: TestResourcePolicy,
-    b: *std.Build,
-    comptime ownership: Ownership,
-    comptime claim: fn (TestResourcePolicy, *std.Build.Step) void,
-) void {
     if (!test_resource_policy.enabled()) return;
-    var visited: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
-    var pending: std.ArrayListUnmanaged(*std.Build.Step) = .empty;
-    for (b.top_level_steps.values()) |top_level| {
-        pending.append(b.graph.arena, &top_level.step) catch @panic("OOM");
-    }
-    pending.appendSlice(b.graph.arena, &.{
-        &b.install_tls.step,
-        &b.uninstall_tls.step,
-    }) catch @panic("OOM");
-    while (pending.pop()) |step| {
-        const entry = visited.getOrPut(b.graph.arena, step) catch @panic("OOM");
-        if (entry.found_existing) continue;
-        if (ownership == .any or step.owner == b) claim(test_resource_policy, step);
-        pending.appendSlice(b.graph.arena, step.dependencies.items) catch @panic("OOM");
-    }
+    applyExecutedSteps(test_resource_policy, steps.reachable(b, .implied));
+}
+
+pub fn applyExecutedSteps(policy: TestResourcePolicy, reached: []const *std.Build.Step) void {
+    if (!policy.enabled()) return;
+    for (reached) |step| claimUnclaimedStep(policy, step);
 }
 
 fn claimUnclaimedStep(test_resource_policy: TestResourcePolicy, step: *std.Build.Step) void {

@@ -3,6 +3,8 @@ const source = @import("../source/root.zig");
 
 pub const version: u32 = 1;
 pub const invoke_symbol = "choir_compose_invoke_v1";
+pub const bind_slot_symbol = "choir_compose_bind_slot_v1";
+pub const invoke_slots_symbol = "choir_compose_invoke_slots_v1";
 pub const max_resources: u32 = 1024;
 
 pub const Status = enum(u32) {

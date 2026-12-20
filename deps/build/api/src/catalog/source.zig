@@ -49,7 +49,6 @@ pub const Context = struct {
         return std.fs.path.relative(self.allocator, self.cwd, null, self.root, absolute);
     }
 
-    /// Retain source modules in this build root; line numbers and addresses are not identities.
     pub fn registration(self: *Context, step: *const std.Build.Step) ![]const []const u8 {
         var files: std.ArrayList([]const u8) = .empty;
         for (step.debug_stack_trace.return_addresses) |address| {

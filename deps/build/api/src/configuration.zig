@@ -6,6 +6,18 @@ const target = @import("target.zig");
 pub const PackageConfiguration = struct {
     policy: module.ModuleOptions,
     test_filters: []const []const u8,
+
+    pub const memory_ownership = .{
+        .{
+            .kind = .pointer_field,
+            .symbol = "test_filters: []const []const u8",
+            .disposition = .borrowed,
+            .borrowed = .{
+                .source = .caller,
+                .lifetime = "Zig global build graph arena lifetime",
+            },
+        },
+    };
 };
 
 pub fn resolvePackage(b: *std.Build) PackageConfiguration {

@@ -18,8 +18,6 @@ pub fn Methods(comptime Operation: type) type {
         const OperandStorage = operation_storage.Pair(*Value, OpOperand);
 
         pub fn create(context: *Context, state: State) !*Operation {
-            // Direct construction keeps its existing low-level loading policy,
-            // while resolving metadata against the destination registry.
             return createWithRegistration(
                 context,
                 state,
@@ -27,8 +25,6 @@ pub fn Methods(comptime Operation: type) type {
             );
         }
 
-        /// Consume a registration resolved by the Context in this call. The
-        /// nullable result is authoritative, including an admitted unknown name.
         pub fn createWithRegistration(
             context: *Context,
             state: State,
@@ -158,8 +154,6 @@ pub fn Methods(comptime Operation: type) type {
             return op;
         }
 
-        /// The name an operation keeps. A registered operation points at the
-        /// registry's bytes, which outlive whatever string the caller passed.
         fn nameWithRegistration(
             name: Operation.OperationName,
             info: ?*const core.interfaces.OperationInfo,

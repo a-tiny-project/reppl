@@ -8,10 +8,12 @@ const PassRerunPolicy = subject.PassRerunPolicy;
 const PassResult = subject.PassResult;
 const PassStateConcurrency = subject.PassStateConcurrency;
 
+const PassName = subject.PassName;
+
 pub const Pass = struct {
     work_contract: ?subject.work.Contract = null,
 
-    name: []const u8,
+    name: PassName,
 
     description: []const u8,
 
@@ -25,11 +27,6 @@ pub const Pass = struct {
 
     rerun_policy: PassRerunPolicy = .always,
 
-    /// Makes an independent copy of `state` for a parallel match. The pass manager calls it
-    /// before dispatch for each lane, and again from a lane before every match after that lane's
-    /// first. Calls never overlap: the callback has exclusive access to the original state for
-    /// its duration, though it may run on any lane's thread. Runs on the clones it returns may
-    /// overlap one another.
     state_clone_fn: ?*const fn (?*anyopaque, std.mem.Allocator) anyerror!?*anyopaque = null,
 
     state_deinit_fn: ?*const fn (?*anyopaque, std.mem.Allocator) void = null,
@@ -49,7 +46,7 @@ pub const Pass = struct {
         if (self.run_fn) |run_pass| {
             return run_pass(ctx);
         }
-        return .failure;
+        return ctx.fail(error.PassHasNoRunFunction, null, "running a pass that declares no run function");
     }
 
     pub fn readOnly(self: Pass) bool {

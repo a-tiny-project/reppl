@@ -1,5 +1,5 @@
 const std = @import("std");
-const artifact = @import("../../../backends/root.zig").artifact;
+const artifact = @import("backends").artifact;
 const model = @import("../root.zig");
 const verification = @import("root.zig");
 

@@ -1,14 +1,51 @@
 const std = @import("std");
-const choir = @import("../../../root.zig");
+const choir = struct {
+    pub const dialects = @import("dialects");
+    pub const ir = @import("core");
+};
 
 const ir = choir.ir;
 const arith = choir.dialects.arith;
-const gpu = @import("../../../dialects/gpu/root.zig");
+const gpu = @import("dialects").gpu;
 
 const Dimension = gpu.Dimension;
 const Scope = gpu.Scope;
 const ShuffleMode = gpu.ShuffleMode;
 const WarpOpKind = gpu.WarpOpKind;
+
+pub const index_kind = @import("../layout.zig").indexKind(.spirv);
+
+fn divisionEffectsEntry(comptime signed: bool) ir.interfaces.InterfaceEntry {
+    const effects = ir.interfaces.effects;
+    return effects.EffectOpInterface.entryFor(.{
+        .capacity = .{ .entries = 5, .per_result = 1 },
+        .literal = .{ .operation = "spirv.constant", .attribute = "value" },
+        .enumerate = struct {
+            fn enumerate(subject: effects.EffectSubject, collector: *effects.Collector) void {
+                if (subject.operandCount() != 2 or subject.resultCount() != 1) return;
+                const typ = subject.resultType(0);
+                if (!typ.eql(subject.operandType(0)) or !typ.eql(subject.operandType(1))) return;
+                const kind = arith.scalarKindFromType(typ) orelse return;
+                if (!arith.scalarKindIsInteger(kind)) return;
+                const bits = arith.scalarBitWidth(if (kind == .index) index_kind else kind);
+                const canonical: arith.ScalarKind = switch (bits) {
+                    8 => if (signed) .i8 else .u8,
+                    16 => if (signed) .i16 else .u16,
+                    32 => if (signed) .i32 else .u32,
+                    64 => if (signed) .i64 else .u64,
+                    else => return,
+                };
+                collector.valueResults(subject);
+                collector.complete = true;
+                arith.effects.division(
+                    subject,
+                    collector,
+                    .{ .form = .same, .element = canonical },
+                );
+            }
+        }.enumerate,
+    });
+}
 
 pub const Capability = enum {
     shader,
@@ -844,7 +881,9 @@ pub const SpirvDialect = struct {
     pub const UDivOp = struct {
         op: *ir.Operation,
 
-        pub const operation_spec = op_specs.define(.{ .mnemonic = "udiv" });
+        pub const operation_spec = op_specs.define(
+            .{ .mnemonic = "udiv", .interfaces = &.{divisionEffectsEntry(false)} },
+        );
         pub const operation_name = operation_spec.name;
 
         pub fn create(ctx: *ir.Context, loc: ir.Location, lhs: *ir.Value, rhs: *ir.Value) !UDivOp {
@@ -856,7 +895,9 @@ pub const SpirvDialect = struct {
     pub const SDivOp = struct {
         op: *ir.Operation,
 
-        pub const operation_spec = op_specs.define(.{ .mnemonic = "sdiv" });
+        pub const operation_spec = op_specs.define(
+            .{ .mnemonic = "sdiv", .interfaces = &.{divisionEffectsEntry(true)} },
+        );
         pub const operation_name = operation_spec.name;
 
         pub fn create(ctx: *ir.Context, loc: ir.Location, lhs: *ir.Value, rhs: *ir.Value) !SDivOp {

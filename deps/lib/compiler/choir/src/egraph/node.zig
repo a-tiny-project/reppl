@@ -1,5 +1,5 @@
 const std = @import("std");
-const ir = @import("../core/root.zig");
+const ir = @import("core");
 
 pub const ClassId = struct {
     index: u32,
@@ -17,9 +17,6 @@ pub const ValueEntry = struct {
     value: *ir.Value,
     cost: u32,
     order: usize,
-    /// The graph's scratch: an entry's place in its class while the class's repeated
-    /// values are folded. It means nothing to a reader. It sits in the padding after
-    /// `cost` where a pointer is eight bytes, so an entry is no larger for it there.
     sequence: u32 = 0,
 };
 
@@ -170,7 +167,7 @@ pub const Node = struct {
     pub fn normalizeOperands(self: *Node) void {
         if (self.kind != .operation) return;
         if (!self.commutative) return;
-        std.mem.sort(ClassId, self.operands, {}, class_id_less_than);
+        std.mem.sortUnstable(ClassId, self.operands, {}, class_id_less_than);
     }
 
     pub fn hash(self: *const Node) u64 {

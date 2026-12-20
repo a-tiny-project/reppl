@@ -1,12 +1,16 @@
 const std = @import("std");
-const choir = @import("../../../root.zig");
+const choir = struct {
+    pub const dialects = @import("dialects");
+    pub const ir = @import("core");
+};
 
 const ir = choir.ir;
 const arith = choir.dialects.arith;
-const gpu = @import("../../../dialects/gpu/root.zig");
+const gpu = @import("dialects").gpu;
 
 const Dimension = gpu.Dimension;
 const MmaShape = gpu.MmaShape;
+const MmaPrecision = gpu.MmaPrecision;
 const ShuffleMode = gpu.ShuffleMode;
 const WarpOpKind = gpu.WarpOpKind;
 
@@ -15,8 +19,9 @@ pub const NvptxDialect = struct {
     const op_specs = ir.dialects.opSpec.dialect(@This());
     pub const spec = ir.dialects.dialectSpec(@This(), .{
         .dialect_attributes = &.{
-            "nvptx.dim",       "nvptx.shuffle_mode", "nvptx.warp_op",
-            "nvptx.mma_shape", "nvptx.atomic_kind",
+            "nvptx.dim",       "nvptx.shuffle_mode",  "nvptx.warp_op",
+            "nvptx.mma_shape", "nvptx.mma_precision", "nvptx.atomic_kind",
+            "nvptx.cache",     "nvptx.scope",         "nvptx.ordering",
         },
     });
 
@@ -494,8 +499,9 @@ pub const NvptxDialect = struct {
         op: *ir.Operation,
         pub const operation_spec = op_specs.leaf(.{
             .mnemonic = "mma.sync",
-            .operands = .{ "a0", "a1", "a2", "a3", "b0", "b1", "c0", "c1", "c2", "c3" },
-            .results = .{ "d0", "d1", "d2", "d3" },
+            .operands = ir.interfaces.CountRange.between(8, 10),
+            .results = ir.interfaces.CountRange.between(2, 4),
+            .attrs = &.{"precision"},
             .required_attrs = &.{"shape"},
         });
         pub const operation_name = operation_spec.name;
@@ -506,13 +512,32 @@ pub const NvptxDialect = struct {
             operands: [10]*ir.Value,
             shape: MmaShape,
         ) !MmaSyncOp {
+            return createWithPrecision(ctx, loc, &operands, shape, .tf32_f32);
+        }
+
+        pub fn createWithPrecision(
+            ctx: *ir.Context,
+            loc: ir.Location,
+            operands: []const *ir.Value,
+            shape: MmaShape,
+            precision: MmaPrecision,
+        ) !MmaSyncOp {
+            const acc = precision.accCount();
+            if (operands.len != 6 + acc) return error.InvalidOperandCount;
             try loadSpec(ctx);
             var builder = ir.OperationBuilder.init(ctx);
             var state = op_specs.state(@This(), loc);
-            state.addOperands(&operands);
-            state.addTypes(&.{ operands[6].type, operands[7].type, operands[8].type, operands[9].type });
+            var type_buf: [4]ir.Type = undefined;
+            for (0..acc) |idx| {
+                type_buf[idx] = operands[6 + idx].type;
+            }
+            state.addOperands(operands);
+            state.addTypes(type_buf[0..acc]);
             const op = try builder.create(state);
             try setMmaShapeAttr(op, ctx, shape);
+            if (precision != .tf32_f32) {
+                try setMmaPrecisionAttr(op, ctx, precision);
+            }
             return .{ .op = op };
         }
 
@@ -524,8 +549,64 @@ pub const NvptxDialect = struct {
             return self.op.getResult(index).?;
         }
 
+        pub fn getAccCount(self: MmaSyncOp) usize {
+            return self.op.getNumResults();
+        }
+
         pub fn getShape(self: MmaSyncOp) ?MmaShape {
             return getMmaShapeAttr(self.op);
+        }
+
+        pub fn getPrecision(self: MmaSyncOp) ?MmaPrecision {
+            return getMmaPrecisionAttr(self.op);
+        }
+    };
+
+    pub const ClockOp = struct {
+        op: *ir.Operation,
+        pub const operation_spec = op_specs.leaf(.{
+            .mnemonic = "clock64",
+            .operands = 0,
+            .results = 1,
+        });
+        pub const operation_name = operation_spec.name;
+
+        pub fn create(ctx: *ir.Context, loc: ir.Location) !ClockOp {
+            try loadSpec(ctx);
+            var builder = ir.OperationBuilder.init(ctx);
+            const u64_type = try arith.ArithDialect.getU64Type(ctx);
+            var state = op_specs.state(@This(), loc);
+            state.addTypes(&.{u64_type});
+            const op = try builder.create(state);
+            return .{ .op = op };
+        }
+
+        pub fn getResult(self: *const ClockOp) *ir.Value {
+            return self.op.getResult(0).?;
+        }
+    };
+
+    pub const GlobalTimerOp = struct {
+        op: *ir.Operation,
+        pub const operation_spec = op_specs.leaf(.{
+            .mnemonic = "globaltimer",
+            .operands = 0,
+            .results = 1,
+        });
+        pub const operation_name = operation_spec.name;
+
+        pub fn create(ctx: *ir.Context, loc: ir.Location) !GlobalTimerOp {
+            try loadSpec(ctx);
+            var builder = ir.OperationBuilder.init(ctx);
+            const u64_type = try arith.ArithDialect.getU64Type(ctx);
+            var state = op_specs.state(@This(), loc);
+            state.addTypes(&.{u64_type});
+            const op = try builder.create(state);
+            return .{ .op = op };
+        }
+
+        pub fn getResult(self: *const GlobalTimerOp) *ir.Value {
+            return self.op.getResult(0).?;
         }
     };
 
@@ -588,6 +669,7 @@ pub const NvptxDialect = struct {
             .mnemonic = "membar.gl",
             .operands = 0,
             .results = 0,
+            .attrs = &.{ "scope", "ordering" },
         });
         pub const operation_name = operation_spec.name;
 
@@ -597,6 +679,16 @@ pub const NvptxDialect = struct {
             const state = op_specs.state(@This(), loc);
             const op = try builder.create(state);
             return .{ .op = op };
+        }
+
+        pub fn getScope(self: FenceDeviceOp) ?gpu.Scope {
+            const dialect_attr = self.op.getAttrAs(ir.Attribute.DialectAttr, "scope") orelse return null;
+            return gpu.Scope.fromString(dialect_attr.payload);
+        }
+
+        pub fn getOrdering(self: FenceDeviceOp) ?gpu.MemoryOrder {
+            const dialect_attr = self.op.getAttrAs(ir.Attribute.DialectAttr, "ordering") orelse return null;
+            return gpu.MemoryOrder.fromString(dialect_attr.payload);
         }
     };
 
@@ -813,6 +905,7 @@ pub const NvptxDialect = struct {
             .mnemonic = "atom.global.cas",
             .operands = 4,
             .results = 1,
+            .attrs = &.{"ordering"},
         });
         pub const operation_name = operation_spec.name;
 
@@ -850,6 +943,11 @@ pub const NvptxDialect = struct {
             return self.op.operands.items[3].value;
         }
 
+        pub fn getOrdering(self: AtomicCasGlobalOp) ?choir.dialects.memref.FenceOrdering {
+            const dialect_attr = self.op.getAttrAs(ir.Attribute.DialectAttr, "ordering") orelse return null;
+            return choir.dialects.memref.FenceOrdering.fromString(dialect_attr.payload);
+        }
+
         pub fn getResult(self: *const AtomicCasGlobalOp) *ir.Value {
             return self.op.getResult(0).?;
         }
@@ -861,6 +959,7 @@ pub const NvptxDialect = struct {
             .mnemonic = "atom.shared.cas",
             .operands = 4,
             .results = 1,
+            .attrs = &.{"ordering"},
         });
         pub const operation_name = operation_spec.name;
 
@@ -896,6 +995,11 @@ pub const NvptxDialect = struct {
 
         pub fn getIndex(self: AtomicCasSharedOp) *ir.Value {
             return self.op.operands.items[3].value;
+        }
+
+        pub fn getOrdering(self: AtomicCasSharedOp) ?choir.dialects.memref.FenceOrdering {
+            const dialect_attr = self.op.getAttrAs(ir.Attribute.DialectAttr, "ordering") orelse return null;
+            return choir.dialects.memref.FenceOrdering.fromString(dialect_attr.payload);
         }
 
         pub fn getResult(self: *const AtomicCasSharedOp) *ir.Value {
@@ -1006,6 +1110,7 @@ pub const NvptxDialect = struct {
                 .mnemonic = "ld." ++ space,
                 .operands = 2,
                 .results = 1,
+                .attrs = &.{ "cache", "ordering" },
             });
             pub const operation_name = operation_spec.name;
 
@@ -1036,6 +1141,16 @@ pub const NvptxDialect = struct {
             pub fn getIndex(self: @This()) *ir.Value {
                 return self.op.operands.items[1].value;
             }
+
+            pub fn getCache(self: @This()) ?choir.dialects.memref.CacheOperation {
+                const dialect_attr = self.op.getAttrAs(ir.Attribute.DialectAttr, "cache") orelse return null;
+                return choir.dialects.memref.CacheOperation.fromString(dialect_attr.payload);
+            }
+
+            pub fn getOrdering(self: @This()) ?choir.dialects.memref.FenceOrdering {
+                const dialect_attr = self.op.getAttrAs(ir.Attribute.DialectAttr, "ordering") orelse return null;
+                return choir.dialects.memref.FenceOrdering.fromString(dialect_attr.payload);
+            }
         };
     }
 
@@ -1046,6 +1161,7 @@ pub const NvptxDialect = struct {
                 .mnemonic = "st." ++ space,
                 .operands = 3,
                 .results = 0,
+                .attrs = &.{ "cache", "ordering" },
             });
             pub const operation_name = operation_spec.name;
 
@@ -1074,6 +1190,16 @@ pub const NvptxDialect = struct {
 
             pub fn getIndex(self: @This()) *ir.Value {
                 return self.op.operands.items[2].value;
+            }
+
+            pub fn getCache(self: @This()) ?choir.dialects.memref.CacheOperation {
+                const dialect_attr = self.op.getAttrAs(ir.Attribute.DialectAttr, "cache") orelse return null;
+                return choir.dialects.memref.CacheOperation.fromString(dialect_attr.payload);
+            }
+
+            pub fn getOrdering(self: @This()) ?choir.dialects.memref.FenceOrdering {
+                const dialect_attr = self.op.getAttrAs(ir.Attribute.DialectAttr, "ordering") orelse return null;
+                return choir.dialects.memref.FenceOrdering.fromString(dialect_attr.payload);
             }
         };
     }
@@ -1122,6 +1248,17 @@ pub const NvptxDialect = struct {
     fn getMmaShapeAttr(op: *const ir.Operation) ?MmaShape {
         const dialect_attr = op.getAttrAs(ir.Attribute.DialectAttr, "shape") orelse return null;
         return MmaShape.parse(dialect_attr.payload);
+    }
+
+    fn setMmaPrecisionAttr(op: *ir.Operation, ctx: *ir.Context, precision: MmaPrecision) !void {
+        const attr = try ctx.getDialectAttr("nvptx.mma_precision", precision.toString());
+        try op.setAttr("precision", attr);
+    }
+
+    fn getMmaPrecisionAttr(op: *const ir.Operation) ?MmaPrecision {
+        if (op.getAttr("precision") == null) return .tf32_f32;
+        const dialect_attr = op.getAttrAs(ir.Attribute.DialectAttr, "precision") orelse return null;
+        return MmaPrecision.fromString(dialect_attr.payload);
     }
 
     fn setBoolAttr(op: *ir.Operation, ctx: *ir.Context, attr_name: []const u8, value: bool) !void {

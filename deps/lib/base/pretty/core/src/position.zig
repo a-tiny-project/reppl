@@ -77,6 +77,32 @@ pub const Summary = union(enum) {
     }
 };
 
+pub fn lastReset(bytes: []const u8) ?usize {
+    var end = bytes.len;
+    if (comptime std.simd.suggestVectorLength(u8)) |lanes| {
+        const Block = @Vector(lanes, u8);
+        while (end >= lanes) : (end -= lanes) {
+            const block: Block = bytes[end - lanes ..][0..lanes].*;
+            const line_feeds = block == @as(Block, @splat('\n'));
+            const carriage_returns = block == @as(Block, @splat('\r'));
+            if (@reduce(.Or, line_feeds) or @reduce(.Or, carriage_returns)) break;
+        }
+    }
+    while (end > 0) {
+        end -= 1;
+        switch (bytes[end]) {
+            '\n', '\r' => return end,
+            else => {},
+        }
+    }
+    return null;
+}
+
+pub fn columnAfter(bytes: []const u8, column: usize) usize {
+    const reset = lastReset(bytes) orelse return column +| bytes.len;
+    return bytes.len - (reset + 1);
+}
+
 pub fn consumeFlatBytes(bytes: []const u8, budget: *usize) bool {
     if (bytes.len > budget.*) return false;
     if (std.mem.findAny(u8, bytes, "\r\n") != null) return false;

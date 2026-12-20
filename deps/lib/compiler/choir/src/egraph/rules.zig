@@ -1,5 +1,5 @@
 const std = @import("std");
-const ir = @import("../core/root.zig");
+const ir = @import("core");
 const graph_mod = @import("graph.zig");
 const pattern_mod = @import("pattern.zig");
 const extract_mod = @import("extract.zig");

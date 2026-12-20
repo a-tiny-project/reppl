@@ -1,4 +1,4 @@
-const sys = @import("sys");
+const work = @import("work");
 const composition = @import("../root.zig");
 
 const source = composition.source;
@@ -19,7 +19,7 @@ pub const LifecycleObserver = struct {
 };
 
 pub const Recorder = struct {
-    mutex: sys.thread.Mutex = .{},
+    mutex: work.parallel.Mutex = .{},
     target: ?LifecycleObserver,
 
     pub fn init(target: ?LifecycleObserver) Recorder {

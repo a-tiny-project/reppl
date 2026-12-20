@@ -1,14 +1,51 @@
 pub const default_width: usize = 80;
 
+pub const Rgb = struct {
+    r: u8,
+    g: u8,
+    b: u8,
+
+    pub fn fromRgba(rgba: u32) Rgb {
+        return .{
+            .r = @truncate(rgba >> 24),
+            .g = @truncate(rgba >> 16),
+            .b = @truncate(rgba >> 8),
+        };
+    }
+};
+
+pub const StyleSpec = struct {
+    fg: ?Rgb = null,
+    bold: bool = false,
+    dim: bool = false,
+
+    pub fn isEmpty(self: StyleSpec) bool {
+        return self.fg == null and !self.bold and !self.dim;
+    }
+};
+
+pub const style_count = @typeInfo(Style).@"enum".field_names.len;
+
+pub const Palette = struct {
+    styles: [style_count]StyleSpec = @splat(.{}),
+
+    pub fn spec(self: *const Palette, style: Style) StyleSpec {
+        return self.styles[@backingInt(style)];
+    }
+};
+
 pub const LayoutOptions = struct {
     width: usize = default_width,
     indent_step: usize = 2,
     color: ColorMode = .none,
+    palette: ?*const Palette = null,
+    hyperlinks: bool = false,
 };
 
 pub const ColorMode = enum {
     none,
     ansi,
+    truecolor,
 };
 
 pub const Style = enum {
@@ -28,6 +65,10 @@ pub const Style = enum {
     accent,
     warning,
     danger,
+    success,
+    info,
+    label,
+    faint,
 };
 
 pub const Doc = union(enum) {
@@ -39,6 +80,7 @@ pub const Doc = union(enum) {
     nest: Nested,
     group: *const Doc,
     styled: Styled,
+    link: Link,
 };
 
 pub const Nested = struct {
@@ -51,6 +93,11 @@ pub const Styled = struct {
     doc: *const Doc,
 };
 
+pub const Link = struct {
+    url: []const u8,
+    doc: *const Doc,
+};
+
 pub const WriteState = struct {
     column: usize = 0,
     indent: usize = 0,
@@ -60,11 +107,6 @@ pub const softline: Doc = .{ .line = " " };
 pub const softbreak: Doc = .{ .line = "" };
 pub const hardline: Doc = .hardline;
 
-/// A write exclusively borrows these bytes and this descriptor. The region must
-/// not alias the document, its byte slices, writer storage or the failure sink.
-/// The document remains immutable until the write returns. The in_use flag
-/// diagnoses reentry; the caller must enforce exclusive ownership. A rejected
-/// reentry leaves last_failure untouched, including when it is also the sink.
 pub const Workspace = struct {
     bytes: []u8,
     max_depth: u32,
@@ -82,9 +124,6 @@ pub const RenderLimit = enum {
 
 pub const DocContext = enum { offending_child, root, reconstructed_root };
 
-/// Shallow document context borrows the original children and bytes; it never
-/// points at the renderer's local root or frames. Quantities are in active nodes
-/// for depth, bytes for storage/alignment, and simultaneous uses for workspace_use.
 pub const RenderFailure = struct {
     limit: RenderLimit,
     value: u64,

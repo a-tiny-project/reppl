@@ -1,34 +1,41 @@
+module
+public import RePPL.Ch.Syntax.Binding.Call
+import RePPL.Ch.Syntax.EvalSimp
+public import RePPL.Ch.Syntax.Core
+
 import RePPL.Ch.Surface.Notation
-import RePPL.Ch.Semantics.Substitution
-import RePPL.Ag.Continuous.Likelihood
-import RePPL.Ag.Continuous.Registry
-import Problib.Analysis.Gaussian.Density
-import Trust.Claim
+public import RePPL.Ch.Meaning.Measurable.Substitution
+import RePPL.Ch.Meaning.Safe.TacticAttr
+public import Probability.Analysis.Gaussian.Density
+meta import Trust.Claim
+meta import RePPL.Ch.Meaning.Safe.TacticAttr
 
-/-! The Gaussian likelihood in its variance, and its registered ceiling.
-
-`likelihood observation latent variance` is the Normal density
-`exp(-(y-x)² ⊘ (2v)) / √(2vπ)`, Problib's `Gaussian.density` (`likelihood_eval`),
-positive by its type, so a model scores it as `toNNReal (likelihood …)`. It is
-at most its peak `1 / √(2vπ)`, and `likelihood_ceiling` registers that bound
-beside it, as a call of the peak at the variance. So at a call whose variance
-reads no draw `derive` bounds the likelihood for the conditioning rule, and at
-one whose variance reads the draw it says why it cannot. `Normal.Likelihood`'s
-`normalDensity` is the same density in the standard deviation.
--/
+@[expose] public section
 
 set_option autoImplicit false
 
-namespace RePPL.Distributions.Normal
+namespace RePPL.Distributions.Normal.VarianceLikelihood
 
-open RePPL.Ch RePPL.Ch.Semantics RePPL.Ag.Continuous
-open Problib.Real Problib.Real.Construction.Dedekind Problib.Analysis
+open RePPL.Ch RePPL.Ch.Syntax.Binding RePPL.Ch.Syntax.Core RePPL.Ch.Carrier.Base RePPL.Ch.Syntax RePPL.Ch.Carrier.Space RePPL.Ch.Meaning.Measurable.Substitution
+open Probability.Real Probability.Real.Construction.Dedekind Probability.Analysis
 
-/-- The Normal density of `observation` at mean `latent` and variance
-`variance`. It is a value, so its exponential, root and `π` are read at `ℝ>0`
-in place. -/
+/-- Evaluates the Gaussian likelihood density of `observation` under a Normal
+model with mean `latent` and positive `variance` (parameterized by variance
+rather than standard deviation).
+
+Implemented as a pure closed `λCh` value returning a strictly positive real
+`ℝ>0` (`exp (-((observation - latent)² / (2 * variance))) / √(2 * variance * π)`),
+proved equal to `Gaussian.density latent variance observation`
+(`likelihood_eval`). -/
 @[trust_claim] ch def likelihood (observation : ℝ) (latent : ℝ) (variance : ℝ>0) ⊢ ℝ>0 :=
   exp (-((observation - latent)² / (2 * variance))) / √(2 * variance * π)
+
+ch def itemWeight (observation : ℝ) (latent : ℝ) (variance : ℝ>0) ⊢ ℝ≥0 :=
+  toNNReal (likelihood observation latent variance)
+
+/-- The likelihood is a closed value, safe everywhere. -/
+@[safe_rule] theorem likelihood_safe : Meaning.Safe likelihood Probability.Measure.Set.univ :=
+  Meaning.Safe.of_pure rfl _
 
 /-- The likelihood's peak, which the variance alone fixes. -/
 @[trust_claim] ch def likelihoodPeak (variance : ℝ>0) ⊢ ℝ>0 := 1 / √(2 * variance * π)
@@ -43,13 +50,15 @@ theorem spread_comm (variance : selection.Carrier) :
     mul (mul (selection.ofRat 2) variance) pi = mul (mul (selection.ofRat 2) pi) variance := by
   rw [mul_assoc, mul_comm variance pi, ← mul_assoc]
 
-/-- The likelihood's value is Problib's Gaussian density at the variance. -/
-@[trust_claim] theorem likelihood_eval (pure : Pure likelihood) (variance : base.positive)
-    (latent observation : selection.Carrier) :
-    base.positiveToNNReal (likelihood.eval base pure (variance, latent, observation, ())) =
-      Gaussian.density latent variance.val observation := by
+/-- The likelihood's value is Probability's Gaussian density at the variance. -/
+@[trust_claim] theorem likelihood_eval (pure : Pure likelihood) (variance : base.Refined .positive)
+    (latent observation : base.Refined .all) :
+    UnaryOp.eval base (.widen (e := .nonneg) rfl)
+        (likelihood.eval base pure (variance, latent, observation, ())) =
+      Gaussian.density latent.val variance.val observation.val := by
   apply NNReal.ext
   rw [Gaussian.density_toReal]
+  simp only [likelihood, phrase_eval, Var.get]
   show div _ (sqrt (NNReal.ofReal (mul (mul (selection.ofRat 2) variance.val) pi))).val =
     div _ (sqrt (NNReal.ofReal (mul (mul (selection.ofRat 2) pi) variance.val))).toReal
   rw [spread_comm]
@@ -57,9 +66,11 @@ theorem spread_comm (variance : selection.Carrier) :
 
 /-- The peak's value is the reciprocal of the Gaussian normalizer at the
 variance. -/
-@[trust_claim] theorem likelihoodPeak_eval (pure : Pure likelihoodPeak) (variance : base.positive) :
+@[trust_claim] theorem likelihoodPeak_eval (pure : Pure likelihoodPeak)
+    (variance : base.Refined .positive) :
     (likelihoodPeak.eval base pure (variance, ())).val =
       inverse (Gaussian.normalizer variance.val).toReal := by
+  simp only [likelihoodPeak, phrase_eval, Var.get]
   change div (selection.ofRat 1)
       (sqrt (NNReal.ofReal (mul (mul (selection.ofRat 2) variance.val) pi))).val = _
   rw [div_eq_mul_inverse, ofRat_one, mul_comm one, mul_one, spread_comm]
@@ -67,32 +78,18 @@ variance. -/
 
 /-- The ceiling reads the peak at the variance. -/
 @[trust_claim] theorem likelihoodCeiling_eval (pure : Pure likelihoodCeiling)
-    (variance : base.positive) (latent observation : selection.Carrier) :
+    (variance : base.Refined .positive) (latent observation : base.Refined .all) :
     likelihoodCeiling.eval base pure (variance, latent, observation, ()) =
-      likelihoodPeak.eval base rfl (variance, ()) :=
-  eval_subst_pure (value := likelihoodPeak) rfl _
-    (fun boundVar => by
-      cases boundVar with
-      | head => rfl
-      | tail boundVar => exact nomatch boundVar)
-    pure (variance, latent, observation, ())
+      likelihoodPeak.eval base rfl (variance, ()) := by
+  refine (eval_subst_pure (value := likelihoodPeak) rfl _ (fun boundVar => by
+        cases boundVar with
+        | head => rfl
+        | tail boundVar => exact nomatch boundVar) pure (variance, latent, observation, ())).trans
+    ?_
+  simp only [Substitution.eval, Env.tabulate]
+  change Phrase.eval base likelihoodPeak _
+    (Phrase.eval base (Val.var .head : Val [.real .positive, .real .all, .real .all] (.real .positive)) _
+      (variance, latent, observation, ()), ()) = _
+  simp only [phrase_eval, Var.get]
 
-/-- The likelihood is at most its peak: Problib's `Gaussian.density_bound` at
-the variance. -/
-@[church, trust_claim]
-theorem likelihood_ceiling : CeilingFact likelihood likelihoodCeiling where
-  value_pure := rfl
-  ceiling_pure := rfl
-  dominates environment := by
-    obtain ⟨variance, latent, observation, ⟨⟩⟩ := environment
-    have bound := Gaussian.density_bound variance.val variance.property latent observation
-    rw [← likelihood_eval rfl variance latent observation] at bound
-    change le (NNReal.toReal _) (NNReal.toReal (NNReal.ofReal _)) at bound
-    have denominator : le zero (Gaussian.normalizer variance.val).toReal :=
-      (Gaussian.normalizer _).property
-    rw [NNReal.toReal_ofReal (inverse_nonnegative denominator),
-      ← likelihoodPeak_eval rfl variance] at bound
-    rw [likelihoodCeiling_eval rfl variance latent observation]
-    exact bound
-
-end RePPL.Distributions.Normal
+end RePPL.Distributions.Normal.VarianceLikelihood

@@ -1,5 +1,5 @@
 const std = @import("std");
-const ir = @import("../../core/root.zig");
+const ir = @import("core");
 
 pub const ScalarKind = enum {
     i8,
@@ -116,7 +116,7 @@ const scalar_descriptors = [_]ScalarDescriptor{
     scalarDescriptorValue(.f32, .float, 32, &.{ 2, 4, 8, 16 }),
     scalarDescriptorValue(.f64, .float, 64, &.{ 2, 4, 8 }),
     scalarDescriptorValue(.index, .index, 64, &.{ 2, 4, 8, 16 }),
-    scalarDescriptorValue(.bool, .boolean, 1, &.{}),
+    scalarDescriptorValue(.bool, .boolean, 1, &.{ 2, 4, 8 }),
 };
 
 comptime {
@@ -154,6 +154,12 @@ pub fn scalarKindFromType(ty: ir.Type) ?ScalarKind {
     return scalarKindFromTypeName(ty.getDialectTypeName() orelse return null);
 }
 
+pub fn elementKindFromType(t: ir.Type) ?ScalarKind {
+    const name = t.getDialectTypeName() orelse return null;
+    if (parseVectorTypeName(name)) |shape| return scalarKindFromTypeName(shape.elem_type_name);
+    return scalarKindFromTypeName(name);
+}
+
 pub fn scalarKindFromSuffix(suffix: []const u8) ?ScalarKind {
     return std.meta.stringToEnum(ScalarKind, suffix);
 }
@@ -163,20 +169,34 @@ pub fn scalarKindIsInteger(kind: ScalarKind) bool {
 }
 
 pub fn scalarKindIsSignedInteger(kind: ScalarKind) bool {
-    const class = scalarDescriptor(kind).class;
-    return class == .signed_integer or class == .index;
+    return scalarDescriptor(kind).class == .signed_integer;
 }
 
 pub fn scalarKindIsUnsignedInteger(kind: ScalarKind) bool {
-    return scalarDescriptor(kind).class == .unsigned_integer;
+    const class = scalarDescriptor(kind).class;
+    return class == .unsigned_integer or class == .index;
 }
 
 pub fn scalarKindIsFloat(kind: ScalarKind) bool {
     return scalarDescriptor(kind).class == .float;
 }
 
+pub fn physicalKind(kind: ScalarKind, layout: ir.interfaces.EvalContext.IndexLayout) ScalarKind {
+    if (kind != .index) return kind;
+    return switch (layout.word) {
+        .u32 => .u32,
+        .u64 => .u64,
+    };
+}
+
 pub fn scalarBitWidth(kind: ScalarKind) u8 {
     return scalarDescriptor(kind).bit_width;
+}
+
+pub fn canonicalNanBits(kind: ScalarKind) u64 {
+    std.debug.assert(scalarKindIsFloat(kind));
+    const width = scalarBitWidth(kind);
+    return (@as(u64, std.math.maxInt(u64)) >> @intCast(64 - width)) >> 1;
 }
 
 fn vectorTypeNameStatic(comptime width: u32, comptime kind: ScalarKind) []const u8 {
@@ -305,6 +325,9 @@ pub const type_names = struct {
     pub const vec4xindex = vectorTypeName(4, .index).?;
     pub const vec8xindex = vectorTypeName(8, .index).?;
     pub const vec16xindex = vectorTypeName(16, .index).?;
+    pub const vec2xbool = vectorTypeName(2, .bool).?;
+    pub const vec4xbool = vectorTypeName(4, .bool).?;
+    pub const vec8xbool = vectorTypeName(8, .bool).?;
 };
 
 pub const VectorTypeInfo = struct {

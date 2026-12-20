@@ -22,7 +22,6 @@ const maximum_tree_id_bytes: usize = 64;
 const tree_domain = "\x00tracked-tree\x00";
 const diff_domain = "\x00tracked-diff\x00";
 
-/// One bounded immutable tracked-tree identity for the captured baseline.
 const TreeId = struct {
     storage: [maximum_tree_id_bytes]u8 = undefined,
     len: usize = 0,
@@ -46,7 +45,7 @@ const Context = struct {
 pub fn main(init: std.process.Init) u8 {
     return run(init) catch |err| {
         var buffer: [256]u8 = undefined;
-        var writer = std.Io.File.stderr().writer(fs_io, &buffer);
+        var writer = std.Io.File.stderr().writerStreaming(fs_io, &buffer);
         writer.interface.print(
             "iteration marker: {s}\n",
             .{@errorName(err)},
@@ -213,7 +212,7 @@ fn writeFingerprint(init: std.process.Init, root: []const u8) !void {
     const capture = try captureWorktree(init, root);
     try requireStableTree(init, root, capture.tree);
     var buffer: [digest_hex_bytes + 1]u8 = undefined;
-    var writer = std.Io.File.stdout().writer(fs_io, &buffer);
+    var writer = std.Io.File.stdout().writerStreaming(fs_io, &buffer);
     switch (capture.fingerprint) {
         .digest => |digest| {
             const fingerprint_hex = std.fmt.bytesToHex(digest, .lower);
@@ -259,7 +258,6 @@ fn resolveTree(init: std.process.Init, root: []const u8) !TreeId {
     return tree;
 }
 
-/// The tree must not move while the diff and untracked census run.
 fn requireStableTree(
     init: std.process.Init,
     root: []const u8,

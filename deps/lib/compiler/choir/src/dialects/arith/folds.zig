@@ -1,5 +1,5 @@
 const std = @import("std");
-const ir = @import("../../core/root.zig");
+const ir = @import("core");
 const predicate_mod = @import("predicate.zig");
 const types = @import("types.zig");
 

@@ -1,22 +1,12 @@
 const std = @import("std");
 const bytecode = @import("root.zig");
 const Reader = bytecode.Reader;
+const wire = bytecode.records;
 
 pub const Limits = struct { bytes: u32, entities: u32, depth: u16 };
 pub const Range = struct { start: u32, count: u32 };
 
-/// A counted sequence in the existing bytecode format, borrowing immutable bytes.
-pub const Ids = struct {
-    bytes: []const u8,
-    count: u32,
-
-    pub fn at(self: Ids, index: u32) ?u32 {
-        if (index >= self.count) return null;
-        var reader = Reader.init(self.bytes);
-        for (0..index) |_| _ = reader.readULEBToU32() catch return null;
-        return reader.readULEBToU32() catch null;
-    }
-};
+pub const Ids = wire.Ids;
 
 pub const Operation = struct {
     name: []const u8,
@@ -41,7 +31,6 @@ pub const Value = struct {
     location: u32,
 };
 
-/// All ordinals and table records refer to this one bytecode image.
 pub const View = struct {
     bytes: []const u8,
     operations: []const Operation,
@@ -80,7 +69,6 @@ pub const View = struct {
     }
 };
 
-/// Owns only lookup metadata. The caller keeps the immutable bytecode bytes alive.
 pub const Index = opaque {
     pub fn create(allocator: std.mem.Allocator, bytes: []const u8, limits: Limits) !*Index {
         if (bytes.len > limits.bytes) return error.ImageLimit;
@@ -118,6 +106,8 @@ const Data = struct {
     bytes: []const u8,
     limits: Limits,
     entities: u32 = 0,
+    footprint: wire.Footprint = .{},
+    declarations: wire.Declarations = .{},
     operations: std.ArrayList(Operation) = .empty,
     regions: std.ArrayList(Region) = .empty,
     blocks: std.ArrayList(Block) = .empty,
@@ -134,6 +124,7 @@ const Data = struct {
             "operations", "regions",    "blocks",    "values",    "strings", "dialects",
             "types",      "attributes", "locations", "resources",
         }) |field| @field(self, field).deinit(self.allocator);
+        self.declarations.deinit(self.allocator);
         self.allocator.destroy(self);
     }
 
@@ -146,161 +137,97 @@ const Data = struct {
         return ordinal;
     }
 
-    fn count(self: *const Data, reader: *Reader) !u32 {
-        const result = try reader.readULEBToU32();
-        if (result > self.limits.entities) return error.ImageLimit;
-        return result;
+    fn count(self: *const Data, reader: *Reader, comptime min_bytes: usize) !u32 {
+        return wire.readCount(reader, min_bytes, self.limits.entities);
+    }
+
+    fn bounds(self: *const Data) wire.Bounds {
+        return .{
+            .strings = self.strings.items,
+            .dialects = self.dialects.items,
+            .declarations = self.declarations,
+            .types = self.types.items.len,
+            .attributes = self.attributes.items.len,
+            .locations = self.locations.items.len,
+            .values = self.values.items.len,
+            .sequence_limit = self.limits.entities,
+        };
     }
 
     fn read(self: *Data) !void {
         const sections = try bytecode.inspectSections(self.bytes);
         try self.readStrings(sections.strings orelse return error.MissingStrings);
         if (sections.dialects) |bytes| try self.readDialects(bytes);
-        if (sections.types) |bytes| try self.readTable(bytes, "types", readType);
-        if (sections.attrs) |bytes| try self.readTable(bytes, "attributes", readAttribute);
-        if (sections.locs) |bytes| try self.readTable(bytes, "locations", readLocation);
+        self.declarations = try wire.Declarations.init(self.allocator, self.dialects.items);
+        if (sections.types) |bytes| try self.readTable(bytes, "types", wire.minimum.typ, wire.typ);
+        if (sections.attrs) |bytes| try self.readTable(
+            bytes,
+            "attributes",
+            wire.minimum.attribute,
+            wire.attribute,
+        );
+        try self.footprint.validate(self.declarations);
+        if (sections.locs) |bytes| try self.readTable(
+            bytes,
+            "locations",
+            wire.minimum.location,
+            wire.location,
+        );
         if (sections.resources) |bytes| try self.readResources(bytes);
         var reader = Reader.init(sections.module orelse return error.MissingModule);
         try self.readOperation(&reader, null, 0, 0);
-        try atEnd(reader);
+        try reader.finish();
     }
 
     fn readStrings(self: *Data, bytes: []const u8) !void {
         var reader = Reader.init(bytes);
-        const length = try self.count(&reader);
+        const length = try self.count(&reader, wire.minimum.string);
         for (0..length) |_| _ = try self.append("strings", try reader.readBytesWithLen());
-        try atEnd(reader);
+        try reader.finish();
     }
 
     fn readDialects(self: *Data, bytes: []const u8) !void {
         var reader = Reader.init(bytes);
-        const length = try self.count(&reader);
-        for (0..length) |_| {
-            const name = try self.string(&reader);
-            _ = try self.append("dialects", bytecode.DialectEntry{
-                .name = name,
-                .version = try reader.readULEBToU32(),
-                .flags = try reader.readULEBToU32(),
-            });
-        }
-        try atEnd(reader);
+        const length = try self.count(&reader, wire.minimum.dialect);
+        for (0..length) |_| _ = try self.append(
+            "dialects",
+            try wire.dialect(
+                &reader,
+                self.bounds(),
+            ),
+        );
+        try reader.finish();
     }
 
     fn readTable(
         self: *Data,
         bytes: []const u8,
         comptime field: []const u8,
+        comptime min_bytes: usize,
         comptime parse: anytype,
     ) !void {
         var reader = Reader.init(bytes);
-        const length = try self.count(&reader);
+        const length = try self.count(&reader, min_bytes);
         for (0..length) |_| {
             const start = reader.offset;
-            try parse(self, &reader);
+            const record = try parse(&reader, self.bounds());
+            if (comptime std.mem.eql(u8, field, "types")) self.footprint.includeType(record);
+            if (comptime std.mem.eql(
+                u8,
+                field,
+                "attributes",
+            )) self.footprint.includeAttribute(record);
             _ = try self.append(field, bytes[start..reader.offset]);
         }
-        try atEnd(reader);
-    }
-
-    fn string(self: *const Data, reader: *Reader) ![]const u8 {
-        return self.strings.items[try reference(reader, self.strings.items.len)];
-    }
-
-    fn readType(self: *Data, reader: *Reader) !void {
-        switch (try tag(bytecode.TypeKind, reader)) {
-            .builtin_scalar => {
-                _ = try tag(bytecode.BuiltinScalarKind, reader);
-                _ = try reader.readByte();
-            },
-            .dialect, .dialect_only => |kind| {
-                _ = try reference(reader, self.dialects.items.len);
-                if (kind == .dialect) _ = try self.string(reader);
-                if (try boolean(reader)) _ = try self.string(reader);
-            },
-        }
-    }
-
-    fn readAttribute(self: *Data, reader: *Reader) !void {
-        switch (try tag(bytecode.AttrKind, reader)) {
-            .integer => {
-                _ = try reader.readSLEB();
-                _ = try reader.readByte();
-                _ = try boolean(reader);
-            },
-            .float_ => {
-                _ = try reader.readU64();
-                _ = try reader.readByte();
-            },
-            .bool_ => _ = try boolean(reader),
-            .string => _ = try reader.readBytesWithLen(),
-            .symbol_ref => {
-                _ = try reader.readBytesWithLen();
-                try self.readStringsList(reader);
-            },
-            .string_list => try self.readStringsList(reader),
-            .type_list => _ = try self.ids(reader, self.types.items.len),
-            .array => _ = try self.ids(reader, self.attributes.items.len),
-            .dialect => {
-                _ = try reference(reader, self.dialects.items.len);
-                _ = try self.string(reader);
-                _ = try reader.readBytesWithLen();
-            },
-        }
-    }
-
-    fn readStringsList(self: *const Data, reader: *Reader) !void {
-        const length = try self.count(reader);
-        for (0..length) |_| _ = try reader.readBytesWithLen();
-    }
-
-    fn readLocation(self: *Data, reader: *Reader) !void {
-        const previous = self.locations.items.len;
-        switch (try tag(bytecode.LocationKind, reader)) {
-            .unknown => {},
-            .file => {
-                _ = try self.string(reader);
-                _ = try reader.readULEBToU32();
-                _ = try reader.readULEBToU32();
-            },
-            .file_range => {
-                _ = try self.string(reader);
-                const start = try reader.readULEB();
-                _ = try reader.readULEBToU32();
-                _ = try reader.readULEBToU32();
-                if (start > try reader.readULEB()) return error.InvalidTable;
-                _ = try reader.readULEBToU32();
-                _ = try reader.readULEBToU32();
-            },
-            .name => {
-                _ = try self.string(reader);
-                if (try boolean(reader)) _ = try reference(reader, previous);
-            },
-            .fused => _ = try self.ids(reader, previous),
-            .call_site => {
-                _ = try reference(reader, previous);
-                _ = try reference(reader, previous);
-            },
-        }
+        try reader.finish();
     }
 
     fn readResources(self: *Data, bytes: []const u8) !void {
         var reader = Reader.init(bytes);
-        const length = try self.count(&reader);
-        for (0..length) |_| {
-            var value: bytecode.Resource = undefined;
-            inline for (@typeInfo(bytecode.Resource).@"struct".field_names) |field| {
-                @field(value, field) = try reader.readBytesWithLen();
-            }
-            _ = try self.append("resources", value);
-        }
-        try atEnd(reader);
-    }
-
-    fn ids(self: *const Data, reader: *Reader, bound: usize) !Ids {
-        const length = try self.count(reader);
-        const start = reader.offset;
-        for (0..length) |_| _ = try reference(reader, bound);
-        return .{ .count = length, .bytes = reader.bytes[start..reader.offset] };
+        const length = try self.count(&reader, wire.minimum.resource);
+        for (0..length) |_| _ = try self.append("resources", try bytecode.readResource(&reader));
+        try reader.finish();
+        try bytecode.validateResourceKeys(self.allocator, self.resources.items);
     }
 
     fn readOperation(
@@ -313,17 +240,17 @@ const Data = struct {
         if (depth > self.limits.depth) return error.ImageLimit;
         const start = reader.offset;
         const ordinal = try self.append("operations", @as(Operation, undefined));
-        const name = try self.string(reader);
-        const location = try reference(reader, self.locations.items.len);
-        const types = try self.ids(reader, self.types.items.len);
-        const operands = try self.ids(reader, self.values.items.len);
-        const attributes = try self.readNamedAttributes(reader);
-        const properties = if (try boolean(reader))
-            try reference(reader, self.attributes.items.len)
-        else
-            null;
-        const successors = try self.ids(reader, blocks);
-        const regions = try self.count(reader);
+        var bounds_ = self.bounds();
+        bounds_.blocks = blocks;
+        const record = try wire.operation(reader, bounds_);
+        const name = self.strings.items[record.name];
+        const location = record.location;
+        const types = record.results;
+        const operands = record.operands;
+        const attributes = record.attributes;
+        const properties = record.properties;
+        const successors = record.successors;
+        const regions = record.regions;
         const results = try self.defineResults(types, ordinal, location);
         for (0..regions) |position| try self.readRegion(reader, ordinal, @intCast(position), depth);
         self.operations.items[ordinal] = .{
@@ -341,21 +268,6 @@ const Data = struct {
         };
     }
 
-    fn readNamedAttributes(self: *Data, reader: *Reader) !Ids {
-        const length = try self.count(reader);
-        const start = reader.offset;
-        var previous: ?[]const u8 = null;
-        for (0..length) |_| {
-            const name = try self.string(reader);
-            if (previous) |prior| {
-                if (!std.mem.lessThan(u8, prior, name)) return error.InvalidTable;
-            }
-            previous = name;
-            _ = try reference(reader, self.attributes.items.len);
-        }
-        return .{ .count = length, .bytes = reader.bytes[start..reader.offset] };
-    }
-
     fn defineResults(self: *Data, types: Ids, operation: u32, location: u32) !Range {
         const range = Range{ .start = @intCast(self.values.items.len), .count = types.count };
         var reader = Reader.init(types.bytes);
@@ -371,7 +283,7 @@ const Data = struct {
     }
 
     fn readRegion(self: *Data, reader: *Reader, operation: u32, position: u32, depth: u16) !void {
-        const length = try self.count(reader);
+        const length = try wire.region(reader, self.bounds());
         const ordinal = try self.append("regions", Region{
             .operation = operation,
             .position = position,
@@ -389,17 +301,19 @@ const Data = struct {
         depth: u16,
     ) !void {
         const ordinal = try self.append("blocks", @as(Block, undefined));
-        const length = try self.count(reader);
+        const record = try wire.block(reader, self.bounds());
+        const length = record.arguments.count;
         const range = Range{ .start = @intCast(self.values.items.len), .count = length };
+        var arguments = Reader.init(record.arguments.bytes);
         for (0..length) |index| {
             _ = try self.append("values", Value{
                 .owner = .{ .block = ordinal },
                 .position = @intCast(index),
-                .type = try reference(reader, self.types.items.len),
-                .location = try reference(reader, self.locations.items.len),
+                .type = try arguments.readULEBToU32(),
+                .location = try arguments.readULEBToU32(),
             });
         }
-        const operations = try self.count(reader);
+        const operations = record.operations;
         self.blocks.items[ordinal] = .{
             .region = region,
             .position = position,
@@ -411,37 +325,17 @@ const Data = struct {
     }
 };
 
-fn reference(reader: *Reader, bound: usize) !u32 {
-    const ordinal = try reader.readULEBToU32();
-    if (ordinal >= bound) return error.InvalidTable;
-    return ordinal;
-}
-
-fn boolean(reader: *Reader) !bool {
-    return switch (try reader.readByte()) {
-        0 => false,
-        1 => true,
-        else => error.InvalidTable,
-    };
-}
-
-fn tag(comptime T: type, reader: *Reader) !T {
-    return std.enums.fromInt(T, try reader.readByte()) orelse error.InvalidTable;
-}
-
-fn atEnd(reader: Reader) !void {
-    if (reader.offset != reader.bytes.len) return error.InvalidTable;
-}
-
 fn data(index: *Index) *Data {
     return @ptrCast(@alignCast(index));
 }
 
-fn testBytes(allocator: std.mem.Allocator) ![]u8 {
-    const ir = @import("../core/root.zig");
+fn testBytes(allocator: std.mem.Allocator, operand_count: usize) ![]u8 {
+    const ir = @import("core");
     var context = try ir.Context.init(allocator, ir.Context.Limits.testing);
     defer context.deinit(allocator);
     try context.allowUnregistered();
+    try @import("dialects").registerChoirDialect(&context);
+    try @import("dialects_fixture").registerTestDialect(&context);
     var state = ir.Operation.State.init("test.function", .getFile("test", 1, 1));
     state.addRegion();
     const root = try context.createOperation(state);
@@ -449,7 +343,10 @@ fn testBytes(allocator: std.mem.Allocator) ![]u8 {
     const typ = try context.getDialectTypeFromNameWithKey("test.word", "32");
     const argument = try block.addArgument(typ, .getFile("argument", 2, 3));
     var child_state = ir.Operation.State.init("test.add", .getFile("operation", 4, 5));
-    child_state.addOperands(&.{ argument, argument });
+    const operands = try allocator.alloc(*ir.Value, operand_count);
+    defer allocator.free(operands);
+    @memset(operands, argument);
+    child_state.addOperands(operands);
     child_state.addTypes(&.{typ});
     child_state.addAttributes(&.{.{ .name = "answer", .value = try context.getI64Attr(42) }});
     const child = try context.createOperation(child_state);
@@ -457,7 +354,7 @@ fn testBytes(allocator: std.mem.Allocator) ![]u8 {
     const resources = [_]bytecode.Resource{.{
         .namespace = "test",
         .name = "data",
-        .type_id = "bytes",
+        .schema = .{ .name = "fixture.bytes", .version = 1 },
         .data = "resource",
     }};
     return bytecode.encodeModuleWithResources(allocator, root, &resources);

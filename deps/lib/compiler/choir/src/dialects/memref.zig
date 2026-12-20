@@ -1,13 +1,9 @@
 const std = @import("std");
 const effects = ir.interfaces.effects;
-const alloc_arena = @import("alloc_arena");
-const alloc_observe = @import("alloc_observe");
-const ir = @import("../core/root.zig");
-const interfaces = @import("../core/root.zig").interfaces;
+const ir = @import("core");
+const interfaces = @import("core").interfaces;
 const arith = @import("arith/root.zig");
 
-/// Refusals the memref verifiers name. Each one is a fact about the operation that was written,
-/// never an assertion about the compiler, so user input reaches a named error rather than a trap.
 pub const MemrefVerifyError = error{
     GlobalMissingName,
     GlobalMissingType,
@@ -29,16 +25,16 @@ pub const MemrefVerifyError = error{
     AtomicTypeMismatch,
     AtomicOrderingMissing,
     AtomicOrderingInvalid,
+    VectorAccessNotMemref,
+    VectorAccessNotVector,
+    VectorAccessTypeMismatch,
+    VectorAccessMaskMismatch,
+    GatherIndicesNotIntegerLanes,
 };
 
-/// Where a global's storage comes from, which follows from its attributes rather than being
-/// spelled separately.
 pub const GlobalPlacement = enum {
-    /// Declared constant and carrying bytes: the bytes are in the image and never written.
     read_only,
-    /// Carrying bytes that code may write.
     writable,
-    /// Carrying no bytes at all: the loader supplies zeroes for the whole extent.
     zeroed,
 };
 
@@ -157,6 +153,7 @@ pub const FenceScope = enum(u8) {
 };
 
 pub const FenceOrdering = enum(u8) {
+    relaxed,
     acquire,
     release,
     acq_rel,
@@ -296,9 +293,6 @@ pub const MemrefDialect = struct {
         }
     };
 
-    /// Allocates per-invocation storage. Its contents are undefined until stored;
-    /// loading an element before storing it has no defined result on any backend.
-    /// The CPU twin maps a local alloca to host stack storage without zeroing it.
     pub const AllocaOp = struct {
         op: *ir.Operation,
 
@@ -340,17 +334,6 @@ pub const MemrefDialect = struct {
         }
     };
 
-    /// A module level declaration of storage that code addresses by name.
-    ///
-    /// The placement follows from two attributes rather than being spelled a third time.
-    /// `constant` with `initial` bytes is storage nothing writes, `initial` bytes without
-    /// `constant` is storage code may write, and neither is an extent the loader fills with
-    /// zeroes and the image carries no bytes for. `constant` with nothing to be constant about
-    /// is refused, because the only thing it could mean is a read only run of zeroes that no
-    /// one can ever have written.
-    ///
-    /// The type travels as a one element type list because the builtin attributes carry a list
-    /// of types and not a single one, and this operation has no result to carry it on.
     pub const GlobalOp = struct {
         op: *ir.Operation,
 
@@ -385,7 +368,6 @@ pub const MemrefDialect = struct {
             memref_type: ir.Type,
             alignment: u64 = 1,
             constant: bool = false,
-            /// Bytes the image carries. Absent declares an extent of zeroes instead.
             initial: ?[]const u8 = null,
         };
 
@@ -454,7 +436,6 @@ pub const MemrefDialect = struct {
             return attr.getValue();
         }
 
-        /// Where this global's storage comes from, or null when the attributes do not decide it.
         pub fn getPlacement(self: GlobalOp) ?GlobalPlacement {
             const constant = self.isConstant() orelse return null;
             if (self.getInitial() == null) {
@@ -465,10 +446,6 @@ pub const MemrefDialect = struct {
         }
     };
 
-    /// The address of a global, as a memref value of that global's declared type.
-    ///
-    /// This computes an address and touches nothing, so it declares one result and no event.
-    /// Reading or writing through the result is what `memref.load` and `memref.store` declare.
     pub const GetGlobalOp = struct {
         op: *ir.Operation,
 
@@ -725,6 +702,270 @@ pub const MemrefDialect = struct {
         }
     };
 
+    pub const LoadTensorOp = struct {
+        op: *ir.Operation,
+
+        pub const operation_spec = op_specs.leaf(.{
+            .mnemonic = "load_tensor",
+            .interfaces = &.{tensorAccessEffects(0, 1, true, false)},
+            .operands = 2,
+            .results = 1,
+            .traits = ir.OperationTraits{},
+        });
+        pub const operation_name = operation_spec.name;
+
+        pub fn create(
+            ctx: *ir.Context,
+            loc: ir.Location,
+            memref: *ir.Value,
+            index: *ir.Value,
+            result_type: ir.Type,
+        ) !LoadTensorOp {
+            var builder = ir.OperationBuilder.init(ctx);
+            var state = op_specs.state(@This(), loc);
+            state.addOperands(&.{ memref, index });
+            state.addTypes(&.{result_type});
+            const op = try builder.create(state);
+            return .{ .op = op };
+        }
+
+        pub fn getResult(self: *const LoadTensorOp) *ir.Value {
+            return self.op.getResult(0).?;
+        }
+
+        pub fn getMemref(self: LoadTensorOp) *ir.Value {
+            return self.op.operands.items[0].value;
+        }
+
+        pub fn getIndex(self: LoadTensorOp) *ir.Value {
+            return self.op.operands.items[1].value;
+        }
+    };
+
+    pub const StoreTensorOp = struct {
+        op: *ir.Operation,
+
+        pub const operation_spec = op_specs.leaf(.{
+            .mnemonic = "store_tensor",
+            .interfaces = &.{tensorAccessEffects(1, 2, false, true)},
+            .operands = 3,
+            .results = 0,
+            .traits = ir.OperationTraits{},
+        });
+        pub const operation_name = operation_spec.name;
+
+        pub fn create(
+            ctx: *ir.Context,
+            loc: ir.Location,
+            value: *ir.Value,
+            memref: *ir.Value,
+            index: *ir.Value,
+        ) !StoreTensorOp {
+            var builder = ir.OperationBuilder.init(ctx);
+            var state = op_specs.state(@This(), loc);
+            state.addOperands(&.{ value, memref, index });
+            const op = try builder.create(state);
+            return .{ .op = op };
+        }
+
+        pub fn getValue(self: StoreTensorOp) *ir.Value {
+            return self.op.operands.items[0].value;
+        }
+
+        pub fn getMemref(self: StoreTensorOp) *ir.Value {
+            return self.op.operands.items[1].value;
+        }
+
+        pub fn getIndex(self: StoreTensorOp) *ir.Value {
+            return self.op.operands.items[2].value;
+        }
+    };
+
+    pub const AsBytesOp = struct {
+        op: *ir.Operation,
+
+        pub const operation_spec = op_specs.leaf(.{
+            .mnemonic = "as_bytes",
+            .interfaces = &.{aliasEffects()},
+            .operands = 1,
+            .results = 1,
+        });
+        pub const operation_name = operation_spec.name;
+
+        pub fn create(
+            ctx: *ir.Context,
+            loc: ir.Location,
+            source: *ir.Value,
+            result_type: ir.Type,
+        ) !AsBytesOp {
+            var builder = ir.OperationBuilder.init(ctx);
+            var state = op_specs.state(@This(), loc);
+            state.addOperands(&.{source});
+            state.addTypes(&.{result_type});
+            const op = try builder.create(state);
+            return .{ .op = op };
+        }
+
+        pub fn getResult(self: *const AsBytesOp) *ir.Value {
+            return self.op.getResult(0).?;
+        }
+
+        pub fn getSource(self: AsBytesOp) *ir.Value {
+            return self.op.operands.items[0].value;
+        }
+    };
+
+    pub const MaskedLoadOp = struct {
+        op: *ir.Operation,
+
+        pub const operation_spec = op_specs.leaf(.{
+            .mnemonic = "masked_load",
+            .interfaces = &.{accessEffects(0, 1, true, false, false)},
+            .operands = 4,
+            .results = 1,
+            .traits = ir.OperationTraits{},
+        });
+        pub const operation_name = operation_spec.name;
+        pub const verify = verifyVectorAccessOp;
+
+        pub fn create(
+            ctx: *ir.Context,
+            loc: ir.Location,
+            memref: *ir.Value,
+            index: *ir.Value,
+            mask: *ir.Value,
+            passthrough: *ir.Value,
+        ) !MaskedLoadOp {
+            var builder = ir.OperationBuilder.init(ctx);
+            var state = op_specs.state(@This(), loc);
+            state.addOperands(&.{ memref, index, mask, passthrough });
+            state.addTypes(&.{passthrough.type});
+            const op = try builder.create(state);
+            errdefer op.erase();
+            try verifyVectorAccess(op);
+            return .{ .op = op };
+        }
+
+        pub fn getResult(self: *const MaskedLoadOp) *ir.Value {
+            return self.op.getResult(0).?;
+        }
+
+        pub fn getMemref(self: MaskedLoadOp) *ir.Value {
+            return self.op.operands.items[0].value;
+        }
+
+        pub fn getIndex(self: MaskedLoadOp) *ir.Value {
+            return self.op.operands.items[1].value;
+        }
+
+        pub fn getMask(self: MaskedLoadOp) *ir.Value {
+            return self.op.operands.items[2].value;
+        }
+
+        pub fn getPassthrough(self: MaskedLoadOp) *ir.Value {
+            return self.op.operands.items[3].value;
+        }
+    };
+
+    pub const MaskedStoreOp = struct {
+        op: *ir.Operation,
+
+        pub const operation_spec = op_specs.leaf(.{
+            .mnemonic = "masked_store",
+            .interfaces = &.{accessEffects(1, 2, false, true, false)},
+            .operands = 4,
+            .results = 0,
+            .traits = ir.OperationTraits{},
+        });
+        pub const operation_name = operation_spec.name;
+        pub const verify = verifyVectorAccessOp;
+
+        pub fn create(
+            ctx: *ir.Context,
+            loc: ir.Location,
+            value: *ir.Value,
+            memref: *ir.Value,
+            index: *ir.Value,
+            mask: *ir.Value,
+        ) !MaskedStoreOp {
+            var builder = ir.OperationBuilder.init(ctx);
+            var state = op_specs.state(@This(), loc);
+            state.addOperands(&.{ value, memref, index, mask });
+            const op = try builder.create(state);
+            errdefer op.erase();
+            try verifyVectorAccess(op);
+            return .{ .op = op };
+        }
+
+        pub fn getValue(self: MaskedStoreOp) *ir.Value {
+            return self.op.operands.items[0].value;
+        }
+
+        pub fn getMemref(self: MaskedStoreOp) *ir.Value {
+            return self.op.operands.items[1].value;
+        }
+
+        pub fn getIndex(self: MaskedStoreOp) *ir.Value {
+            return self.op.operands.items[2].value;
+        }
+
+        pub fn getMask(self: MaskedStoreOp) *ir.Value {
+            return self.op.operands.items[3].value;
+        }
+    };
+
+    pub const GatherOp = struct {
+        op: *ir.Operation,
+
+        pub const operation_spec = op_specs.leaf(.{
+            .mnemonic = "gather",
+            .interfaces = &.{accessEffects(0, 1, true, false, false)},
+            .operands = 4,
+            .results = 1,
+            .traits = ir.OperationTraits{},
+        });
+        pub const operation_name = operation_spec.name;
+        pub const verify = verifyVectorAccessOp;
+
+        pub fn create(
+            ctx: *ir.Context,
+            loc: ir.Location,
+            memref: *ir.Value,
+            indices: *ir.Value,
+            mask: *ir.Value,
+            passthrough: *ir.Value,
+        ) !GatherOp {
+            var builder = ir.OperationBuilder.init(ctx);
+            var state = op_specs.state(@This(), loc);
+            state.addOperands(&.{ memref, indices, mask, passthrough });
+            state.addTypes(&.{passthrough.type});
+            const op = try builder.create(state);
+            errdefer op.erase();
+            try verifyVectorAccess(op);
+            return .{ .op = op };
+        }
+
+        pub fn getResult(self: *const GatherOp) *ir.Value {
+            return self.op.getResult(0).?;
+        }
+
+        pub fn getMemref(self: GatherOp) *ir.Value {
+            return self.op.operands.items[0].value;
+        }
+
+        pub fn getIndices(self: GatherOp) *ir.Value {
+            return self.op.operands.items[1].value;
+        }
+
+        pub fn getMask(self: GatherOp) *ir.Value {
+            return self.op.operands.items[2].value;
+        }
+
+        pub fn getPassthrough(self: GatherOp) *ir.Value {
+            return self.op.operands.items[3].value;
+        }
+    };
+
     pub const AtomicRmwOp = struct {
         op: *ir.Operation,
 
@@ -781,8 +1022,6 @@ pub const MemrefDialect = struct {
         }
     };
 
-    /// Reads one element atomically: no other thread observes a torn word, and the read is
-    /// ordered by `ordering`, which is `acquire` or `seq_cst` because a load cannot release.
     pub const AtomicLoadOp = struct {
         op: *ir.Operation,
 
@@ -834,8 +1073,6 @@ pub const MemrefDialect = struct {
         }
     };
 
-    /// Writes one element atomically, ordered by `ordering`, which is `release` or `seq_cst`
-    /// because a store cannot acquire.
     pub const AtomicStoreOp = struct {
         op: *ir.Operation,
 
@@ -936,8 +1173,6 @@ pub const MemrefDialect = struct {
             return self.op.operands.items[3].value;
         }
 
-        /// The same exchange with its ordering spelled. Every ordering is legal on a compare
-        /// and swap, which both reads and writes.
         pub fn createOrdered(
             ctx: *ir.Context,
             loc: ir.Location,
@@ -954,7 +1189,6 @@ pub const MemrefDialect = struct {
             return cas;
         }
 
-        /// The ordering the exchange carries, `seq_cst` when none is spelled.
         pub fn getOrdering(self: AtomicCasOp) FenceOrdering {
             return getFenceOrderingAttr(self.op) orelse .seq_cst;
         }
@@ -1049,27 +1283,6 @@ pub const MemrefDialect = struct {
         }
     };
 
-    /// A memref over a byte offset into a byte addressed base, with the offset unscaled.
-    ///
-    /// This is the one spelling for reaching a value inside an arena. `memref.load` and
-    /// `memref.store` scale their index by the element size of the memref they are given, so a
-    /// byte offset cannot be expressed as an index into a base of wider elements, and
-    /// `memref.subview` carries a static offset attribute rather than a value. Here the base is
-    /// 8 bit elements, the offset is one `index` operand added to the base unscaled, and loads
-    /// and stores through the result scale by the RESULT's element size.
-    ///
-    /// The result type is the result's own type rather than a repeated attribute, so there is
-    /// one statement of it that cannot disagree with itself.
-    ///
-    /// The arithmetic is one add and touches no memory, but the VALUE is a borrow: the result
-    /// points inside the base's storage. So this declares the base borrowed and the result an
-    /// alias of it, the same as `memref.subview` and `memref.transpose`. Declaring an
-    /// independent result instead would tell a consumer that a write through the view cannot
-    /// reach the base, which is the one thing that is never true here.
-    ///
-    /// Aligning the offset is the producer's duty. This operation does not check it, at
-    /// verification or at run time, because the offset is a value and the alignment a value
-    /// must satisfy is a property of what the producer intends to store there.
     pub const ViewOp = struct {
         op: *ir.Operation,
 
@@ -1528,13 +1741,6 @@ fn checkMemrefConstructorAllocationFailures(allocator: std.mem.Allocator) !void 
     ));
 }
 
-/// THE LIST IS EXHAUSTIVE, WHICH IS WHAT `complete` STATES. An allocation
-/// allocates, may fail in its domain, and hands back one fresh identity. It
-/// reads nothing, writes nothing, and frees nothing, so there is no fact left
-/// unsaid. Completeness is a claim about the list and not a permission: an
-/// allocate event is not a read or a write and a fresh identity is not
-/// ownership none, so `total` still refuses, and every permission derived
-/// through it still refuses.
 fn allocationEffects(comptime domain: []const u8) ir.interfaces.InterfaceEntry {
     return effects.EffectOpInterface.entryFor(.{ .complete = true, .facts = &.{
         .{ .event = .{ .kind = .allocate, .resource = .{
@@ -1548,15 +1754,8 @@ fn allocationEffects(comptime domain: []const u8) ir.interfaces.InterfaceEntry {
     } });
 }
 
-/// Largest alignment a global may request.
-///
-/// A loader places a section on a page boundary, so an offset aligned within a section is also
-/// aligned in memory up to one page and no further. `lib/compiler/choir/src/backends/machine.zig` states
-/// the same bound for the symbols this becomes, and a test there pins the two together rather
-/// than this dialect depending on a backend.
 pub const max_global_alignment = 4096;
 
-/// The memref parameters of `ty`, or null when `ty` is not a memref type.
 pub fn paramsOf(ty: ir.Type) ?MemrefDialect.MemrefParams {
     const name = ty.getDialectTypeName() orelse return null;
     if (!std.mem.eql(u8, name, MemrefDialect.name)) return null;
@@ -1564,12 +1763,6 @@ pub fn paramsOf(ty: ir.Type) ?MemrefDialect.MemrefParams {
     return MemrefDialect.parseMemrefParams(key);
 }
 
-/// The number of bytes one value of `element_type_name` occupies.
-///
-/// The width comes from `arith`, which owns the scalar types, rather than from a switch this
-/// dialect keeps beside it. An element whose width is not a whole number of bytes has no byte
-/// size here rather than a rounded one, so storage of such elements is refused by name instead
-/// of quietly taking more room than it asked for.
 pub fn elementByteSize(element_type_name: []const u8) ?u64 {
     const kind = arith.scalarKindFromTypeName(element_type_name) orelse return null;
     const bits = arith.scalarBitWidth(kind);
@@ -1577,7 +1770,6 @@ pub fn elementByteSize(element_type_name: []const u8) ?u64 {
     return bits / 8;
 }
 
-/// The number of bytes a statically shaped memref occupies once loaded.
 pub fn staticByteSize(memref_type: ir.Type) ?u64 {
     const params = paramsOf(memref_type) orelse return null;
     const count = params.size orelse return null;
@@ -1585,11 +1777,6 @@ pub fn staticByteSize(memref_type: ir.Type) ?u64 {
     return std.math.mul(u64, count, width) catch null;
 }
 
-/// The `memref.global` that `sym_name` names, searched outward from `from`.
-///
-/// A global is a module level declaration and its uses sit inside functions, so resolution walks
-/// outward through enclosing operations rather than down from a root this dialect cannot name.
-/// The walk is bounded by nesting depth and reads each enclosing body once.
 pub fn findGlobal(from: *const ir.Operation, sym_name: []const u8) ?MemrefDialect.GlobalOp {
     var current = from.getParentOp();
     while (current) |ancestor| : (current = ancestor.getParentOp()) {
@@ -1672,8 +1859,6 @@ fn verifyViewOp(op_ptr: *const anyopaque) anyerror!void {
     try verifyView(op);
 }
 
-/// Whether `element_type_name` names an integer a single x86 instruction reads or writes
-/// atomically when aligned: a machine word or a 32-bit half of one.
 fn atomicElementSupported(element_type_name: []const u8) bool {
     const kind = arith.scalarKindFromTypeName(element_type_name) orelse return false;
     if (!arith.scalarKindIsInteger(kind)) return false;
@@ -1713,9 +1898,56 @@ fn verifyAtomicOrdering(
 }
 
 fn verifyAtomicLoad(op: *ir.Operation) MemrefVerifyError!void {
-    try verifyAtomicOrdering(op, &.{ .acquire, .seq_cst });
+    try verifyAtomicOrdering(op, &.{ .relaxed, .acquire, .seq_cst });
     if (op.results.items.len != 1) return MemrefVerifyError.AtomicTypeMismatch;
     try verifyAtomicAccess(op, 0, op.results.items[0].type);
+}
+
+fn vectorShape(typ: ir.Type) ?arith.types.VectorTypeInfo {
+    return arith.types.parseVectorTypeName(typ.getDialectTypeName() orelse return null);
+}
+
+fn verifyVectorAccess(op: *ir.Operation) MemrefVerifyError!void {
+    const store = std.mem.eql(u8, op.name.name, MemrefDialect.MaskedStoreOp.operation_name);
+    const gather = std.mem.eql(u8, op.name.name, MemrefDialect.GatherOp.operation_name);
+    if (op.operands.items.len != 4) return MemrefVerifyError.VectorAccessTypeMismatch;
+    const memref_at: usize = if (store) 1 else 0;
+    const index_at = memref_at + 1;
+    const mask_at: usize = if (store) 3 else 2;
+    const data_at: usize = if (store) 0 else 3;
+    const data_type = op.operands.items[data_at].value.type;
+    const data = vectorShape(data_type) orelse return MemrefVerifyError.VectorAccessNotVector;
+    if (!store) {
+        if (op.results.items.len != 1) return MemrefVerifyError.VectorAccessTypeMismatch;
+        if (!op.results.items[0].type.eql(data_type)) {
+            return MemrefVerifyError.VectorAccessTypeMismatch;
+        }
+    }
+    const params = paramsOf(op.operands.items[memref_at].value.type) orelse
+        return MemrefVerifyError.VectorAccessNotMemref;
+    if (!std.mem.eql(u8, params.element_type_name, data.elem_type_name)) {
+        return MemrefVerifyError.VectorAccessTypeMismatch;
+    }
+    const mask = vectorShape(op.operands.items[mask_at].value.type) orelse
+        return MemrefVerifyError.VectorAccessMaskMismatch;
+    const boolean = arith.types.type_names.boolean;
+    if (mask.width != data.width or !std.mem.eql(u8, mask.elem_type_name, boolean)) {
+        return MemrefVerifyError.VectorAccessMaskMismatch;
+    }
+    if (gather) {
+        const indices = vectorShape(op.operands.items[index_at].value.type) orelse
+            return MemrefVerifyError.GatherIndicesNotIntegerLanes;
+        const kind = arith.types.scalarKindFromTypeName(indices.elem_type_name) orelse
+            return MemrefVerifyError.GatherIndicesNotIntegerLanes;
+        if (indices.width != data.width or !arith.types.scalarKindIsInteger(kind)) {
+            return MemrefVerifyError.GatherIndicesNotIntegerLanes;
+        }
+    }
+}
+
+fn verifyVectorAccessOp(op_ptr: *const anyopaque) anyerror!void {
+    const op: *ir.Operation = @ptrCast(@alignCast(@constCast(op_ptr)));
+    try verifyVectorAccess(op);
 }
 
 fn verifyAtomicLoadOp(op_ptr: *const anyopaque) anyerror!void {
@@ -1724,7 +1956,7 @@ fn verifyAtomicLoadOp(op_ptr: *const anyopaque) anyerror!void {
 }
 
 fn verifyAtomicStore(op: *ir.Operation) MemrefVerifyError!void {
-    try verifyAtomicOrdering(op, &.{ .release, .seq_cst });
+    try verifyAtomicOrdering(op, &.{ .relaxed, .release, .seq_cst });
     if (op.operands.items.len != 3) return MemrefVerifyError.AtomicOperandNotMemref;
     try verifyAtomicAccess(op, 1, op.operands.items[0].value.type);
 }
@@ -1734,12 +1966,9 @@ fn verifyAtomicStoreOp(op_ptr: *const anyopaque) anyerror!void {
     try verifyAtomicStore(op);
 }
 
-/// A compare-and-swap reaches the element a load or store would, and its expected value, desired
-/// value and result all have that element's type. Its ordering may be absent, and any ordering is
-/// legal, since it both reads and writes.
 fn verifyAtomicCas(op: *ir.Operation) MemrefVerifyError!void {
     if (op.getAttr("ordering") != null) {
-        try verifyAtomicOrdering(op, &.{ .acquire, .release, .acq_rel, .seq_cst });
+        try verifyAtomicOrdering(op, &.{ .relaxed, .acquire, .release, .acq_rel, .seq_cst });
     }
     if (op.operands.items.len != 4) return MemrefVerifyError.AtomicOperandNotMemref;
     if (op.results.items.len != 1) return MemrefVerifyError.AtomicTypeMismatch;
@@ -1760,25 +1989,6 @@ fn aliasEffects() ir.interfaces.InterfaceEntry {
     } });
 }
 
-/// THE LIST IS EXHAUSTIVE. An access requires its base live and its index in
-/// bounds, and it reads or writes that base. Its results are values carrying
-/// no identity. Nothing else happens, so the enumeration states `complete`.
-/// The requirements are what still refuse every permission: `total` refuses
-/// any requirement, so a load or a store is no more discardable, duplicable
-/// or reorderable than it was before this line.
-/// Whether the index operand is a literal the declared extent already admits.
-///
-/// A REQUIREMENT IS A PREMISE TO PROVE AT THE USE, SO A PREMISE THE OPERANDS
-/// THEMSELVES SETTLE IS NOT ONE. `arith` states the same thing about division
-/// by a literal that is not zero and about a literal shift count: the
-/// declaration omits the requirement rather than restating what the operand
-/// says. This omits `in_bounds` only when the extent is a static size and the
-/// index is a literal below it, which is decided from the two operands alone
-/// and needs nothing about the program around them.
-///
-/// It says nothing about liveness. `live` stays declared for every access,
-/// literal index or not, because an extent cannot prove that the base is
-/// still there to be read.
 fn indexProvenInBounds(
     subject: effects.EffectSubject,
     comptime base_index: usize,
@@ -1789,7 +1999,18 @@ fn indexProvenInBounds(
     const extent = params.size orelse return false;
     const index = subject.operandLiteralInt(index_index) orelse return false;
     if (index < 0) return false;
-    return @as(u128, @intCast(index)) < @as(u128, extent);
+    return @as(u128, @intCast(index)) + accessLanes(subject) <= @as(u128, extent);
+}
+
+fn accessLanes(subject: effects.EffectSubject) u32 {
+    var lanes: u32 = 1;
+    for (0..subject.operandCount()) |position| {
+        if (vectorShape(subject.operandType(position))) |shape| lanes = @max(lanes, shape.width);
+    }
+    for (0..subject.resultCount()) |position| {
+        if (vectorShape(subject.resultType(position))) |shape| lanes = @max(lanes, shape.width);
+    }
+    return lanes;
 }
 
 fn accessEffects(
@@ -1835,4 +2056,119 @@ fn accessEffects(
         .literal = arith.effects.literal,
         .enumerate = Declaration.enumerate,
     });
+}
+
+fn tensorAccessEffects(
+    comptime base_index: usize,
+    comptime index_index: usize,
+    comptime reads: bool,
+    comptime writes: bool,
+) ir.interfaces.InterfaceEntry {
+    const Declaration = struct {
+        fn enumerate(subject: effects.EffectSubject, collector: *effects.Collector) void {
+            collector.valueResults(subject);
+            if (subject.operandCount() <= @max(base_index, index_index)) return;
+            var resource = effects.Resource{ .subject = .{ .operand = base_index } };
+            if (subject.operandType(base_index).getDialectParamKey()) |key| {
+                if (MemrefDialect.parseMemrefParams(key)) |params| {
+                    resource.address_space = @intCast(@backingInt(params.addr_space));
+                }
+            }
+            collector.append(.{ .requirement = .{ .kind = .live, .subject = resource.subject } });
+            collector.append(.{ .requirement = .{
+                .kind = .in_bounds,
+                .subject = resource.subject,
+                .related = .{ .operand = index_index },
+            } });
+            if (reads) collector.append(.{ .event = .{
+                .kind = .read,
+                .resource = resource,
+                .ordered = false,
+            } });
+            if (writes) collector.append(.{ .event = .{
+                .kind = .write,
+                .resource = resource,
+                .ordered = false,
+            } });
+        }
+    };
+    return effects.EffectOpInterface.entryFor(.{
+        .complete = true,
+        .capacity = .{ .entries = 4, .per_result = 1 },
+        .literal = arith.effects.literal,
+        .enumerate = Declaration.enumerate,
+    });
+}
+
+const VectorAccessFixture = struct {
+    ctx: *ir.Context,
+    doubles: *ir.Value,
+    words: *ir.Value,
+    zero: *ir.Value,
+    one: *ir.Value,
+
+    fn init(ctx: *ir.Context) !VectorAccessFixture {
+        const arithmetic = arith.ArithDialect;
+        const f64_type = try arithmetic.getScalarType(ctx, .f64);
+        const i64_type = try arithmetic.getScalarType(ctx, .i64);
+        const index_type = try arithmetic.getIndexType(ctx);
+        const doubles = try MemrefDialect.getMemrefType1D(ctx, 4, f64_type, .host);
+        const words = try MemrefDialect.getMemrefType1D(ctx, 4, i64_type, .host);
+        return .{
+            .ctx = ctx,
+            .doubles = (try MemrefDialect.AllocOp.createStatic(ctx, .unknown, doubles)).getResult(),
+            .words = (try MemrefDialect.AllocOp.createStatic(ctx, .unknown, words)).getResult(),
+            .zero = (try arithmetic.ConstantOp.createInt(ctx, .unknown, index_type, 0)).getResult(),
+            .one = (try arithmetic.ConstantOp.createInt(ctx, .unknown, index_type, 1)).getResult(),
+        };
+    }
+
+    fn splat(self: VectorAccessFixture, lanes: u32, kind: arith.ScalarKind) !*ir.Value {
+        const arithmetic = arith.ArithDialect;
+        const element = try arithmetic.getScalarType(self.ctx, kind);
+        const vector = (try arithmetic.getVecType(
+            self.ctx,
+            lanes,
+            element.getDialectTypeName().?,
+        )).?;
+        const literal = switch (kind) {
+            .bool => try arithmetic.ConstantOp.createBool(self.ctx, .unknown, true),
+            .f64, .f32 => try arithmetic.ConstantOp.createFloat(self.ctx, .unknown, element, 1.0),
+            else => try arithmetic.ConstantOp.createInt(self.ctx, .unknown, element, 1),
+        };
+        const splatted = try arithmetic.SplatOp.create(
+            self.ctx,
+            .unknown,
+            literal.getResult(),
+            vector,
+        );
+        return splatted.op.getResult(0).?;
+    }
+};
+
+fn expectInBounds(op: *ir.Operation, kept: bool) !void {
+    var declaration = try effects.inspect(std.testing.allocator, op);
+    defer declaration.deinit(std.testing.allocator);
+    try std.testing.expect(declaration.facts.complete);
+    var found = false;
+    for (declaration.facts.records) |record| {
+        if (record == .requirement and record.requirement.kind == .in_bounds) found = true;
+    }
+    try std.testing.expectEqual(kept, found);
+}
+
+fn expectEvents(op: *ir.Operation, reads: bool, writes: bool) !void {
+    var declaration = try effects.inspect(std.testing.allocator, op);
+    defer declaration.deinit(std.testing.allocator);
+    try std.testing.expect(declaration.facts.complete);
+    try std.testing.expect(!effects.discard(declaration.facts));
+    var read = false;
+    var written = false;
+    for (declaration.facts.records) |record| {
+        if (record != .event) continue;
+        read = read or record.event.kind == .read;
+        written = written or record.event.kind == .write;
+    }
+    try std.testing.expectEqual(reads, read);
+    try std.testing.expectEqual(writes, written);
 }

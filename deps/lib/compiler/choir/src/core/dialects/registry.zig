@@ -127,6 +127,9 @@ pub const DialectLoadState = enum {
 pub const Dialect = struct {
     name: []const u8,
     context: *Context,
+    operation_names: []const []const u8 = &.{},
+    operation_kinds: []interfaces.OperationKindId = &.{},
+    loaded_spec: ?*const core.dialects.DialectSpec = null,
 
     pub fn init(name: []const u8, context: *Context) Dialect {
         return .{
@@ -162,7 +165,7 @@ pub const DialectRegistry = struct {
     pub fn init(
         table_allocator: std.mem.Allocator,
         interface_allocator: std.mem.Allocator,
-    ) DialectRegistry {
+    ) std.mem.Allocator.Error!DialectRegistry {
         return .{
             .names = .{},
             .loaded = std.StringHashMap(*Dialect).init(table_allocator),
@@ -173,7 +176,7 @@ pub const DialectRegistry = struct {
             .op_interface_fallbacks = .{},
             .type_interface_fallbacks = .{},
             .backend_names = .{},
-            .operation_registry = interfaces.OperationRegistry.init(interface_allocator),
+            .operation_registry = try interfaces.OperationRegistry.init(interface_allocator),
             .allow_unregistered = false,
         };
     }
@@ -186,6 +189,7 @@ pub const DialectRegistry = struct {
     ) void {
         var dialect_iter = self.loaded.valueIterator();
         while (dialect_iter.next()) |dialect| {
+            interface_allocator.free(dialect.*.operation_kinds);
             table_allocator.destroy(dialect.*);
         }
         self.loaded.deinit();

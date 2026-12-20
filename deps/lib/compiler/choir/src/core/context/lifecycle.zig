@@ -1,7 +1,8 @@
 const std = @import("std");
+const schema = @import("schema");
 const alloc_phase = @import("alloc_phase");
 const core = @import("../root.zig");
-const diagnostics = @import("../../diagnostics/root.zig");
+const diagnostics = core.diagnostics;
 const interfaces = @import("../root.zig").interfaces;
 const dialects = @import("../root.zig").dialects;
 const types = @import("../root.zig").types;
@@ -31,6 +32,7 @@ pub const Context = struct {
     type_interner: types.TypeInterner,
     attr_interner: attrs.AttributeInterner,
     resources: resources.Tracker,
+    resource_schemas: schema.ResourceSchemas,
     type_param_cache: types.TypeParamCache,
     dialect_load_transactions: std.ArrayListUnmanaged(transactions.DialectLoadTransaction),
     freeze_policy: freeze_ctx.Policy,
@@ -47,6 +49,7 @@ pub const Context = struct {
     pub const Capacity = memory_ctx.Capacity;
     pub const Segment = memory_ctx.Segment;
     pub const Usage = memory_ctx.Usage;
+    pub const SegmentUsage = memory_ctx.SegmentUsage;
     pub const Exhausted = memory_ctx.Exhausted;
     pub const InFlightDiagnostic = diagnostics.BoundInFlightDiagnostic(
         Context,
@@ -151,6 +154,8 @@ pub const Context = struct {
                     alloc_phase.capacity.bindInput(Limits, "diagnostics_payload_bytes", "diagnostics.payload_bytes"),
                     alloc_phase.capacity.bindInput(Limits, "operations_nested_bytes", "operations.nested_bytes"),
                     alloc_phase.capacity.bindInput(Limits, "operations_storage_bytes", "operations.storage_bytes"),
+                    alloc_phase.capacity.bindInput(Limits, "resource_schema_entries", "resource_schemas.entries"),
+                    alloc_phase.capacity.bindInput(Limits, "resource_schema_name_bytes", "resource_schemas.name_bytes"),
                     alloc_phase.capacity.bindInput(Limits, "transient_bytes", "transient_bytes"),
                     alloc_phase.capacity.bindInput(Limits, "types_key_bytes", "types.key_bytes"),
                     alloc_phase.capacity.bindInput(Limits, "types_payload_bytes", "types.payload_bytes"),
@@ -168,10 +173,10 @@ pub const Context = struct {
                     .{ .input = 7 },
                     .{ .input = 8 },
                     .{ .input = 9 },
-                    .{ .input = 10 },
-                    .{ .input = 11 },
                     .{ .input = 12 },
                     .{ .input = 13 },
+                    .{ .input = 14 },
+                    .{ .input = 15 },
                     .{ .add = .{ .left = 0, .right = 1 } },
                     .{ .add = .{ .left = 14, .right = 2 } },
                     .{ .add = .{ .left = 15, .right = 3 } },
@@ -252,6 +257,7 @@ pub const Context = struct {
         DuplicateInterface,
         BackendDialectRequired,
         InvalidTranslationDialect,
+        ResourceSchemaRegistrationDuringDialectLoad,
     } || std.mem.Allocator.Error;
 
     pub const RegisterTraitDefinitionError = Error || interfaces.TraitRegistry.RegisterError;
@@ -265,20 +271,41 @@ pub const Context = struct {
     pub const RegisterAttributeError = Error || interfaces.AttributeRegistry.RegisterError;
 
     pub fn init(allocator: std.mem.Allocator, limits: Limits) InitError!Context {
-        const capacity = try Capacity.derive(limits);
+        return initStorage(allocator, try Capacity.derive(limits), false);
+    }
+
+    pub fn initGrowing(allocator: std.mem.Allocator, schemas: schema.Limits) InitError!Context {
+        var limits = Limits.standard;
+        limits.resource_schemas = schemas;
+        inline for (comptime std.meta.tags(Segment)) |selected| limits.set(selected, 0);
+        return initStorage(allocator, try Capacity.derive(limits), true);
+    }
+
+    pub fn initPooled(allocator: std.mem.Allocator, schemas: schema.Limits, pool_bytes: usize) InitError!Context {
+        return initStorage(allocator, try Capacity.pooled(schemas, pool_bytes), false);
+    }
+
+    fn initStorage(allocator: std.mem.Allocator, capacity: Capacity, growing: bool) InitError!Context {
         const storage = allocator.rawAlloc(
             capacity.storage_bytes,
             capacity.storage_alignment,
             @returnAddress(),
         ) orelse return error.OutOfMemory;
+        errdefer allocator.rawFree(
+            storage[0..capacity.storage_bytes],
+            capacity.storage_alignment,
+            @returnAddress(),
+        );
         const memory = memory_ctx.Memory.init(storage, capacity);
+        if (growing) memory.growFrom(allocator);
+        errdefer memory.deinit();
         var context = Context{
             .phase = .initialization,
             .capacity = capacity,
             .storage = storage,
             .memory = memory,
             .operation_storage_allocator = undefined,
-            .dialect_registry = dialects.DialectRegistry.init(
+            .dialect_registry = try dialects.DialectRegistry.init(
                 memory.configuration_tables.allocator(),
                 memory.configuration_interfaces.allocator(),
             ),
@@ -292,6 +319,10 @@ pub const Context = struct {
                 memory.configuration_interfaces.allocator(),
             ),
             .resources = resources.Tracker.init(),
+            .resource_schemas = try schema.ResourceSchemas.init(
+                memory.configuration_tables.allocator(),
+                capacity.resource_schemas,
+            ),
             .type_param_cache = .{},
             .dialect_load_transactions = .empty,
             .freeze_policy = freeze_ctx.Policy.init(),
@@ -322,19 +353,21 @@ pub const Context = struct {
         return memory_ctx.cast(self.memory).usage();
     }
 
-    pub fn exhaustedSegment(self: *const Context) ?Segment {
-        return memory_ctx.cast(self.memory).exhausted_segment;
+    pub fn poolUsage(self: *const Context) ?SegmentUsage {
+        return memory_ctx.cast(self.memory).poolUsage();
     }
 
-    /// The segment a request found full and the size of that request, or
-    /// null when no request has failed since the last `clearExhaustion`.
+    pub fn exhaustedSegment(self: *const Context) ?Segment {
+        const found = memory_ctx.cast(self.memory).exhaustion() orelse return null;
+        return found.segment;
+    }
+
     pub fn exhaustion(self: *const Context) ?Exhausted {
         return memory_ctx.cast(self.memory).exhaustion();
     }
 
     pub fn clearExhaustion(self: *Context) void {
-        memory_ctx.cast(self.memory).exhausted_segment = null;
-        memory_ctx.cast(self.memory).exhausted_request = 0;
+        memory_ctx.cast(self.memory).clearExhaustion();
     }
 
     pub fn requireCapacity(
@@ -345,8 +378,7 @@ pub const Context = struct {
     ) Exhaustion!void {
         const memory = memory_ctx.cast(self.memory);
         if (!memory.hasCapacity(segment, bytes, alignment)) {
-            memory.exhausted_segment = segment;
-            memory.exhausted_request = bytes;
+            memory.exhaust(segment, bytes, alignment);
             return error.OutOfMemory;
         }
     }
@@ -354,6 +386,7 @@ pub const Context = struct {
     pub fn deinit(self: *Context, allocator: std.mem.Allocator) void {
         std.debug.assert(self.phase != .teardown);
         self.resources.deinit();
+        self.resource_schemas.deinit(memory_ctx.configurationTableAllocator(self.memory));
         operationStorageAllocator(self).deinit();
         self.deinitTypeParamCache();
         transactions.deinitAll(self);
@@ -370,6 +403,7 @@ pub const Context = struct {
         );
         self.attr_interner.deinit(memory_ctx.attributePayloadAllocator(self.memory));
         self.diagnostic_engine.deinit(memory_ctx.diagnosticHandlerAllocator(self.memory));
+        self.memory.deinit();
         const storage = self.storage;
         const capacity = self.capacity;
         self.phase = .teardown;
@@ -379,6 +413,22 @@ pub const Context = struct {
             capacity.storage_alignment,
             @returnAddress(),
         );
+    }
+
+    pub fn resourceSchemaStorageBytes(limits: Limits) error{Overflow}!usize {
+        return schema.ResourceSchemas.storageBytes(limits.resource_schemas);
+    }
+
+    pub fn registerResourceSchema(self: *Context, spec: schema.ResourceSchema) Error!schema.Registration {
+        try freeze_ctx.requireMutable(self);
+        if (self.dialect_load_transactions.items.len != 0)
+            return error.ResourceSchemaRegistrationDuringDialectLoad;
+        return self.resource_schemas.register(spec.identity, .{ .validate = spec.validate, .print = spec.print });
+    }
+
+    pub fn resourceSchema(self: *const Context, identity: schema.Identity) ?*const schema.ResourceHooks {
+        const slot = self.resource_schemas.resolve(identity) orelse return null;
+        return self.resource_schemas.entry(slot);
     }
 
     pub fn registerTraitDefinition(self: *Context, entry: interfaces.TraitEntry) RegisterTraitDefinitionError!void {
@@ -518,8 +568,6 @@ pub const Context = struct {
     pub const containsOperation = resources.containsOperation;
     pub const listsOperation = resources.listsOperation;
 
-    /// A count that moves whenever operation storage outside the fixed pools goes back to the
-    /// segment. `containsOperation` states what a caller may read while it stands still.
     pub fn operationReleaseEpoch(self: *Context) u64 {
         return operationStorageAllocator(self).backing_releases;
     }
@@ -559,6 +607,8 @@ pub const Context = struct {
     pub const getStringListAttr = attr_ctx.getStringListAttr;
     pub const getTypeListAttr = attr_ctx.getTypeListAttr;
     pub const getArrayAttr = attr_ctx.getArrayAttr;
+    pub const seal = freeze_ctx.seal;
+    pub const isSealed = freeze_ctx.isSealed;
     pub const freeze = freeze_ctx.freeze;
     pub const isFrozen = freeze_ctx.isFrozen;
 };
@@ -660,4 +710,17 @@ fn duplicate_interface_test_extension(c: *Context) anyerror!void {
         .vtable = &DuplicateInterfaceTestState.replacement_vtable,
     });
     try std.testing.expectError(error.DuplicateInterface, result);
+}
+
+fn testGrowingContext(allocator: std.mem.Allocator) !void {
+    var context = try Context.initGrowing(allocator, Context.Limits.standard.resource_schemas);
+    defer context.deinit(allocator);
+    const storage_allocator = memory_ctx.operationStorageAllocator(context.memory);
+    const first = try storage_allocator.alloc(u8, 5 * 1024 * 1024);
+    @memset(first, 0x37);
+    const second = try storage_allocator.alloc(u8, 5 * 1024 * 1024);
+    @memset(second, 0x91);
+    try std.testing.expect(context.capacityUsage().operation_storage.reserved_bytes >= first.len + second.len);
+    for (first) |byte| try std.testing.expectEqual(@as(u8, 0x37), byte);
+    for (second) |byte| try std.testing.expectEqual(@as(u8, 0x91), byte);
 }

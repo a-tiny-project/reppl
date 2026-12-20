@@ -2,50 +2,11 @@ const std = @import("std");
 
 const Allocator = std.mem.Allocator;
 
-/// Recursively inspects a compile-time type to detect whether it exposes an
-/// allocator capability. The traversal follows typed pointers, arrays, vectors,
-/// optionals, error-union payloads, struct and union fields, and container
-/// receiver methods whose return types lead to an allocator. It maintains a
-/// compile-time tuple of visited containers to prevent infinite loops on
-/// recursive data structures, and recognizes `std.mem.Allocator` as an
-/// immediate capability. For bare function types, the check examines only the
-/// return type, without scanning parameter lists. This public recursive
-/// inspector differs from the narrower internal scanner used by
-/// allocator-backed shapes, which inspects only immediate field types and
-/// container allocator methods. The function does not inspect function bodies,
-/// detect global allocator variables, or track capabilities through type-erased
-/// pointers such as `*anyopaque`. It does not prove that runtime execution is
-/// free from allocation side effects.
 pub fn typeHasAllocatorCapability(comptime T: type) bool {
     @setEvalBranchQuota(1_000_000);
     return typeHasAllocatorCapabilitySeen(T, .{});
 }
 
-/// Shape validation uses this shallower predicate for allocator-backed owners
-/// to identify immediate allocator access in a type's inspected surface.
-/// Caller-provisioned shape validation selects the recursive predicate
-/// `typeHasAllocatorCapability` instead.
-///
-/// A type possesses immediate capability if it directly references
-/// `std.mem.Allocator`, including references wrapped in arrays, vectors,
-/// optional values, error union payloads, or pointer chains. For struct and
-/// union values, inspection examines both declarations and fields: a container
-/// qualifies if it declares a function named `allocator` returning an allocator
-/// reference, or if any field contains a direct allocator reference, provides
-/// an allocator factory directly or through a pointer, or exposes a function
-/// type with allocator capability. Inspecting a pointer to a container,
-/// however, checks only whether the pointee declares an `allocator` factory
-/// function, without traversing stored fields. For example, a pointer to an
-/// owner storing an allocator (`*BorrowedOwner`) evaluates to false because the
-/// pointee lacks an allocator factory declaration, whereas
-/// `std.heap.ArenaAllocator` evaluates to true because the arena declares an
-/// `allocator` method returning an allocator reference. Function types qualify
-/// when any typed parameter or return type contains an immediate allocator
-/// reference.
-///
-/// Inspection operates on type structure only: it does not analyze function
-/// bodies, detect global state, or inspect type-erased targets such as
-/// `*anyopaque`, and it provides no whole-program absence-of-allocation proof.
 pub fn typeHasImmediateAllocatorCapability(comptime T: type) bool {
     if (immediateAllocatorReference(T)) return true;
     const Base = immediateSurface(T);
@@ -112,7 +73,12 @@ fn containerDeclaresAllocatorCapability(
     comptime seen: anytype,
 ) bool {
     const declaration_names = switch (@typeInfo(Container)) {
-        .@"struct" => |structure| structure.decl_names,
+        .@"struct" => |structure| blk: {
+            if (structure.layout == .@"extern" and
+                structure.field_types.len == 1 and
+                Container == std.atomic.Value(structure.field_types[0])) return false;
+            break :blk structure.decl_names;
+        },
         .@"union" => |union_info| union_info.decl_names,
         .@"enum" => |enum_info| enum_info.decl_names,
         .@"opaque" => |opaque_info| opaque_info.decl_names,

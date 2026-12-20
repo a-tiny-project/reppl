@@ -1,10 +1,13 @@
 const std = @import("std");
-const choir = @import("../../../root.zig");
+const choir = struct {
+    pub const backends = @import("backends");
+    pub const product = @import("product");
+};
 const composition = @import("../../root.zig");
 const model = @import("../root.zig");
 const serialization = @import("root.zig");
 
-const artifact = choir.backends.artifact;
+const artifact = @import("choir_load").artifact;
 const product = choir.product;
 const source = composition.source;
 const Reader = serialization.format.Reader;
@@ -14,10 +17,11 @@ pub fn write(
     writer: *Writer,
     value: model.Fragment,
     manifests: *serialization.reference.Manifests,
+    pipelines: *const serialization.pipeline.Pipelines,
 ) serialization.SerializeError!void {
     try writer.writeInt(u64, value.id.value);
     try writer.writeInt(u64, value.partition.value);
-    try writer.writeTag(value.pipeline);
+    try serialization.pipeline.writeIndex(writer, pipelines, value.pipeline);
     try writeProduct(writer, value.pipeline_input, manifests);
     try writer.writeCount(value.artifacts.len);
     for (value.artifacts) |artifact_value| try writeArtifact(writer, artifact_value);
@@ -34,10 +38,11 @@ pub fn read(
     module: *model.CompositionModule,
     records: *product.revision.Store,
     manifests: *const serialization.reference.Manifests,
+    pipelines: *const serialization.pipeline.Pipelines,
 ) serialization.DeserializeError!void {
     const id = source.FragmentId{ .value = try reader.readInt(u64) };
     const partition = source.PartitionId{ .value = try reader.readInt(u64) };
-    const pipeline = try reader.readTag(source.Pipeline);
+    const pipeline = try serialization.pipeline.readIndex(reader, pipelines);
     const pipeline_input = try serialization.reference.readRecord(records, reader, manifests);
 
     const artifact_count = try reader.readCount();

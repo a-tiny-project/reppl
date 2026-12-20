@@ -1,15 +1,13 @@
 const builtin = @import("builtin");
-const ir = @import("../../core/root.zig");
+const ir = @import("core");
 const arith = @import("root.zig");
 const types = arith.types;
 const scalar = arith.scalar;
 const facts = ir.interfaces.effects;
 const admission = arith.admission;
 
-/// An operand's literal is the `value` of the `arith.constant` that defines it.
 pub const literal = facts.LiteralSource{ .operation = "arith.constant", .attribute = "value" };
 
-/// Tests read the declaration's own refusal here, because only core builds an `EffectSubject`.
 pub threadlocal var refusal_probe: ?*?admission.Refusal = null;
 
 pub fn entry(comptime operation: admission.Operation) ir.interfaces.InterfaceEntry {
@@ -24,10 +22,6 @@ pub fn entry(comptime operation: admission.Operation) ir.interfaces.InterfaceEnt
     });
 }
 
-/// A declaration is complete exactly when the dialect admits the shape. The facts below are the
-/// admitted shape's: the floating premise for a float kind and the value-dependent requirements
-/// of division, shifts and float to integer conversion. A lane-wise operation carries its
-/// scalar operation's facts, and a requirement on a vector operand holds in every lane.
 fn declare(
     subject: facts.EffectSubject,
     collector: *facts.Collector,
@@ -72,11 +66,11 @@ fn declare(
         .insert,
         .vector_compare,
         .shuffle,
+        .any,
         => if (types.scalarKindIsFloat(shape.element)) floatingEnvironment(subject, collector),
     }
 }
 
-/// Every floating declaration uses this one Context premise.
 fn floatingEnvironment(subject: facts.EffectSubject, collector: *facts.Collector) void {
     if (subject.arithmeticPolicy().permitsFloatingValues()) {
         collector.append(.{ .premise = .floating_environment });
@@ -105,9 +99,7 @@ fn failure(
     collector.append(.{ .event = .{ .kind = .failure, .failure_name = name } });
 }
 
-/// A literal operand discharges a requirement for a scalar only. Over lanes the requirement is
-/// always declared.
-fn division(
+pub fn division(
     subject: facts.EffectSubject,
     collector: *facts.Collector,
     shape: admission.Shape,
@@ -117,7 +109,7 @@ fn division(
     const rhs = if (shape.lanes == 1) subject.operandLiteralInt(1) else null;
     const nonzero = if (rhs) |value| scalar.maskToBits(value, bits) != 0 else false;
     if (!nonzero) failure(collector, .nonzero, 1, "DivisionByZero");
-    if (types.scalarKindIsUnsignedInteger(typ) or typ == .index) return;
+    if (types.scalarKindIsUnsignedInteger(typ)) return;
     const representable = if (rhs) |right|
         scalar.truncate(right, bits) != -1 or if (subject.operandLiteralInt(0)) |left|
             @as(i128, scalar.truncate(left, bits)) != scalar.intLimits(bits).min
@@ -150,7 +142,7 @@ fn floatConversion(
         break :admitted scalar.floatToInt(
             rounded,
             types.scalarBitWidth(result),
-            types.scalarKindIsSignedInteger(result) and result != .index,
+            types.scalarKindIsSignedInteger(result),
         ) != null;
     };
     if (!admitted) failure(collector, .conversion_representable, 0, "InvalidFloatToInteger");

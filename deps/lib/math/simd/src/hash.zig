@@ -2,7 +2,6 @@ const std = @import("std");
 const arithmetic = @import("arithmetic.zig");
 const random = @import("random.zig");
 const shift = @import("shift.zig");
-const tag = @import("tag.zig");
 
 pub fn lemireMod(input: u32, range: u32) u32 {
     std.debug.assert(range != 0);

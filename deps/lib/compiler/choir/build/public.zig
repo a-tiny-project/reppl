@@ -3,6 +3,7 @@ const build_api = @import("build_api");
 const module = @import("module.zig");
 const product = @import("product.zig");
 const runtime = @import("runtime.zig");
+const tests = @import("tests.zig");
 
 pub const Graph = struct {
     configuration: runtime.Configuration,
@@ -28,19 +29,29 @@ pub fn add(b: *std.Build) Graph {
 
 pub fn build(b: *std.Build) void {
     const graph = add(b);
-    // A release that strips its tests ships no test root, and so no test step.
-    // The configuration depends on the root's directory entries, which a
-    // missing root leaves trackable, unlike the root's own metadata.
+    const wasm_step = tests.addWasmCheck(b, graph.policy.optimize);
     b.dependOnDirectoryContents(b.path(std.fs.path.dirname(module.test_root).?));
     b.root.access(b.graph.io, module.test_root, .{}) catch return;
-    const unit = b.addTest(.{
-        .root_module = module.createTestModule(b, graph.policy, graph.inputs),
-        .filters = graph.configuration.test_filters,
-        .test_runner = if (graph.configuration.wasm_node_path.len != 0) .{
-            .path = b.path("build/qualification.zig"),
-            .mode = .simple,
-        } else null,
-    });
-    const run = b.addRunArtifact(unit);
-    b.step("test", "Run Choir unit tests").dependOn(&run.step);
+    const step = b.step("test", "Run Choir unit tests");
+    const suites = module.createTestSuites(b, graph.policy, graph.inputs);
+    const wasm_qualification = graph.configuration.wasm_node_path.len != 0;
+    for (suites.all()) |entry| {
+        const is_backends = std.mem.eql(u8, entry.name, "backends");
+        if (wasm_qualification and !is_backends) continue;
+        const unit = b.addTest(.{
+            .name = b.fmt("choir-{s}-test", .{entry.name}),
+            .root_module = entry.module,
+            .filters = graph.configuration.test_filters,
+            .test_runner = if (is_backends and wasm_qualification) .{
+                .path = b.path("build/qualification.zig"),
+                .mode = .simple,
+            } else null,
+        });
+        unit.step.max_rss = if (graph.policy.optimize == .debug) 3 * 1024 * 1024 * 1024 else 8 * 1024 * 1024 * 1024;
+        const run = b.addRunArtifact(unit);
+        step.dependOn(&run.step);
+    }
+    if (!wasm_qualification) {
+        step.dependOn(wasm_step);
+    }
 }

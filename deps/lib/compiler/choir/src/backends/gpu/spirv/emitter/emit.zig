@@ -1,7 +1,10 @@
 const std = @import("std");
-const choir = @import("../../../../root.zig");
+const choir = struct {
+    pub const ir = @import("core");
+};
 
 const ir = choir.ir;
+const Refusal = @import("gpu_abi").Refusal;
 const codegen = @import("codegen.zig");
 
 pub const Emitter = struct {
@@ -19,11 +22,15 @@ pub const Emitter = struct {
         self.codegen.float_controls = controls;
     }
 
-    pub fn emitModuleBytes(self: *Emitter, module: *ir.Operation) codegen.SpirvCodegenError![]u8 {
+    pub fn emitModuleBytes(self: *Emitter, module: *ir.Operation, refusal: ?*Refusal) codegen.SpirvCodegenError![]u8 {
+        if (refusal) |slot| slot.* = .{};
+        self.codegen.refusal = refusal;
         return self.codegen.emitModuleBytes(module);
     }
 
-    pub fn emitModuleWords(self: *Emitter, module: *ir.Operation) codegen.SpirvCodegenError![]u32 {
+    pub fn emitModuleWords(self: *Emitter, module: *ir.Operation, refusal: ?*Refusal) codegen.SpirvCodegenError![]u32 {
+        if (refusal) |slot| slot.* = .{};
+        self.codegen.refusal = refusal;
         return self.codegen.emitModuleWords(module);
     }
 };

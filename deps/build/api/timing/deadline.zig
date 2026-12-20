@@ -3,10 +3,11 @@ const builtin = @import("builtin");
 const sys = @import("timing_runner_sys");
 const Io = std.Io;
 
+const supported = @import("options.zig").deadlinesSupportedOn(builtin.os.tag);
 const guard_io: Io = sys.thread.ThreadedIo.global_single_threaded.io();
+const expiry_signal: sys.signal.RawSignal = .ALRM;
+var expiring: std.atomic.Value(?*const Guard) = .init(null);
 
-/// Fixed state shared only by the test thread and its process-lifetime watchdog.
-/// Clock samples and every transition are serialized by Guard.mutex.
 const State = struct {
     phase: enum { idle, armed, expired, stopping } = .idle,
     generation: u64 = 0,
@@ -53,22 +54,11 @@ const State = struct {
     }
 };
 
-/// The line that names a test whose deadline expired, and where it goes.
-///
-/// The kill must never wait on this line, so the write goes to a private description of
-/// the stderr FIFO, opened nonblocking: the flag lives on that description and leaves the
-/// shared stderr blocking. A FIFO takes a line of at most PIPE_BUF bytes whole or refuses
-/// it. Any other stderr, and any failure here, leaves the kill unnamed.
 const Report = struct {
-    /// The private description, or -1 for no report.
     descriptor: i32 = -1,
-    /// Set by the watchdog once SIGPIPE is blocked for its thread, so a write to a FIFO
-    /// with no reader cannot end the process before the deadline's own signal does.
-    armed: bool = false,
     line: [line_bytes]u8 = undefined,
     len: usize = 0,
 
-    /// POSIX's least PIPE_BUF is 512, and Linux's is 4096.
     const line_bytes = 512;
     const prefix = "\ntest deadline: ";
     const cut = "...";
@@ -97,10 +87,8 @@ const Report = struct {
         if (self.descriptor < 0) return;
         sys.fd.close(self.descriptor);
         self.descriptor = -1;
-        self.armed = false;
     }
 
-    /// Formats the line for the test about to run. A name too long for the line is cut.
     fn name(self: *Report, test_name: []const u8, duration_ns: u64) void {
         var suffix_storage: [48]u8 = undefined;
         const suffix = std.fmt.bufPrint(&suffix_storage, " exceeded {d} ms\n", .{
@@ -119,58 +107,44 @@ const Report = struct {
         self.len = writer.end;
     }
 
-    /// One write, never retried and never read back: the caller kills the process next
-    /// whatever happened here.
     fn emit(self: *const Report) void {
         self.emitWith(sys.tinyrt.writeRaw);
     }
 
     fn emitWith(self: *const Report, write: anytype) void {
-        if (!self.armed or self.descriptor < 0 or self.len == 0) return;
+        if (self.descriptor < 0 or self.len == 0) return;
         _ = write(self.descriptor, &self.line, self.len);
     }
 
-    /// Blocks SIGPIPE for the calling thread alone, for the rest of its life.
     fn blockBrokenPipe() bool {
         _ = sys.signal.BlockMask.begin(&.{.PIPE}) catch return false;
         return true;
     }
 };
 
-/// One test's own deadline, in place of the guard's. `test_index` is its position in
-/// `builtin.test_functions`.
 pub const Override = struct {
     test_index: usize,
     milliseconds: u64,
 };
 
-/// The most tests one guard gives their own deadline.
 pub const max_overrides = 8;
 
-/// Tests stay on their original thread. The guard owns one thread, its default
-/// virtual stack, and this fixed record, independently of std.testing lifetimes.
-/// Keep this record at a stable address from start through stop.
 pub const Guard = struct {
     owner_pid: sys.process.ProcessId = 0,
     duration_ns: u64 = 0,
     override_tests: [max_overrides]usize = undefined,
     override_ns: [max_overrides]u64 = undefined,
     override_count: usize = 0,
-    /// The name of the test at a position in `builtin.test_functions`. Null leaves every
-    /// kill unnamed.
     names: ?*const fn (test_index: usize) []const u8 = null,
     report: Report = .{},
-    /// Blocks SIGPIPE for the watchdog. A failure leaves the report off and the deadline on.
     block_broken_pipe: *const fn () bool = Report.blockBrokenPipe,
     state: State = .{},
     clock: sys.time.AwakeClock = .{},
-    mutex: sys.thread.Mutex = .{},
-    condition: sys.thread.Condition = .{},
-    thread: ?sys.thread.JoinHandle = null,
+    timer: ?sys.timer.Timer = null,
+    previous: sys.signal.SignalAction = undefined,
 
-    /// Every test gets `milliseconds`, except each test in `overrides`, which gets its own.
     pub fn start(self: *Guard, milliseconds: u64, overrides: []const Override) !void {
-        if (comptime builtin.os.tag != .linux) return error.UnsupportedDeadlineTarget;
+        if (!supported) return error.UnsupportedDeadlineTarget;
         if (milliseconds == 0) return error.DisabledDeadline;
         const duration = std.math.mul(u64, milliseconds, std.time.ns_per_ms) catch
             return error.DeadlineOverflow;
@@ -189,44 +163,50 @@ pub const Guard = struct {
         if (self.owner_pid <= 0) return error.InvalidProcessOwner;
         self.duration_ns = duration;
         self.state = .{ .last_ns = (try self.clock.now()).asNanoseconds() };
+        if (expiring.cmpxchgStrong(null, self, .acq_rel, .acquire) != null) return error.DeadlineGuardActive;
+        errdefer expiring.store(null, .release);
         if (self.names != null) self.report.open();
         errdefer self.report.close();
-        self.thread = try sys.thread.spawn(watch, .{self});
+        var action = sys.signal.handlerAction(expire, .{});
+        action.mask = std.posix.sigfillset();
+        try sys.signal.installAction(expiry_signal, &action, &self.previous);
+        errdefer sys.signal.installAction(expiry_signal, &self.previous, null) catch terminateCurrent();
+        try sys.signal.unblock(&.{expiry_signal});
+        self.timer = try sys.timer.Timer.createAwake(expiry_signal);
     }
 
     pub fn arm(self: *Guard, test_index: usize, repeat_index: usize) u64 {
         if (!self.owned()) terminateCurrent();
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        const timer = self.timer orelse terminateCurrent();
         const duration = self.bound(test_index);
         const generation = self.state.arm(self.now(), duration, test_index, repeat_index) catch
             terminateCurrent();
         if (self.names) |name_of| self.report.name(name_of(test_index), duration);
-        self.condition.signal();
+        timer.startOneShot(duration) catch terminateCurrent();
         return generation;
     }
 
     pub fn complete(self: *Guard, generation: u64) void {
         if (!self.owned()) return;
-        self.mutex.lock();
-        defer self.mutex.unlock();
-        self.state.complete(self.now(), generation) catch terminateCurrent();
-        self.condition.signal();
+        const timer = self.timer orelse terminateCurrent();
+        timer.stop() catch terminateCurrent();
+        self.state.complete(self.now(), generation) catch |err| switch (err) {
+            error.DeadlineExpired => self.expireOwned(),
+            else => terminateCurrent(),
+        };
     }
 
     pub fn stop(self: *Guard) void {
         if (!self.owned()) return;
-        const thread = self.thread orelse return;
-        self.mutex.lock();
+        var timer = self.timer orelse return;
         self.state.stop() catch terminateCurrent();
-        self.condition.signal();
-        self.mutex.unlock();
-        thread.join();
-        self.thread = null;
+        timer.close();
+        self.timer = null;
+        sys.signal.installAction(expiry_signal, &self.previous, null) catch terminateCurrent();
+        expiring.store(null, .release);
         self.report.close();
     }
 
-    /// The deadline `test_index` runs under: its own when it has one, the guard's otherwise.
     fn bound(self: *const Guard, test_index: usize) u64 {
         for (self.override_tests[0..self.override_count], self.override_ns[0..self.override_count]) |listed, ns| {
             if (listed == test_index) return ns;
@@ -243,36 +223,18 @@ pub const Guard = struct {
         return (self.clock.now() catch terminateCurrent()).asNanoseconds();
     }
 
-    fn watch(self: *Guard) void {
-        if (!self.owned()) terminateCurrent();
-        const pipe_blocked = self.block_broken_pipe();
-        self.mutex.lock();
-        defer self.mutex.unlock();
-        self.report.armed = pipe_blocked;
-        while (true) {
-            if (self.state.expired(self.now()) catch terminateCurrent()) {
-                self.report.emit();
-                terminateCurrent();
-            }
-            const timeout: Io.Timeout = switch (self.state.phase) {
-                .stopping => return,
-                .expired => unreachable,
-                .idle => .none,
-                .armed => .{ .deadline = .{
-                    .clock = .awake,
-                    .raw = Io.Timestamp.fromNanoseconds(@intCast(self.state.deadline_ns)),
-                } },
-            };
-            self.condition.raw.waitTimeout(guard_io, &self.mutex.raw, timeout) catch |err| switch (err) {
-                error.Timeout => {},
-                error.Canceled => terminateCurrent(),
-            };
-        }
+    fn expireOwned(self: *const Guard) noreturn {
+        if (self.block_broken_pipe()) self.report.emit();
+        terminateCurrent();
+    }
+
+    fn expire(_: sys.signal.RawSignal) callconv(.c) void {
+        const guard = expiring.load(.acquire) orelse return;
+        if (!guard.owned()) return;
+        guard.expireOwned();
     }
 };
 
-/// No stderr, allocator, exit-handler or test lock can delay the force signal.
-/// Never signal a remembered owner PID, a process group or the build parent.
 fn terminateCurrent() noreturn {
     const current = sys.process.currentProcessId() catch @trap();
     if (current <= 0) @trap();
@@ -283,7 +245,6 @@ fn terminateCurrent() noreturn {
 const WriteProbe = struct {
     var calls: usize = 0;
 
-    /// Answers as an interrupted write does.
     fn interrupted(_: c_int, _: [*]const u8, _: usize) usize {
         calls += 1;
         const eintr: isize = 4;
@@ -291,13 +252,10 @@ const WriteProbe = struct {
     }
 };
 
-/// A forked test process whose one test never returns, and what its parent saw of it.
 const Hang = struct {
     term: sys.process.Termination,
-    /// Everything the process wrote to a piped stderr.
     output: [64 * 1024]u8 = undefined,
     len: usize = 0,
-    /// Bytes a regular-file stderr holds afterwards.
     file_bytes: u64 = 0,
 
     const Stderr = enum { drained, full, unread, regular, device, contended, stopped, unmasked };
@@ -313,8 +271,6 @@ const Hang = struct {
         return false;
     }
 
-    /// Paced, so the pipe has room when the deadline expires: a writer that keeps the
-    /// pipe full is the full-pipe case.
     fn chatter() void {
         while (true) {
             _ = sys.tinyrt.writeRaw(2, noise, noise.len);
@@ -328,7 +284,6 @@ const Hang = struct {
         return sys.fd.openAtZ(sys.fd.cwd_descriptor, path, write_flags, 0o600);
     }
 
-    /// Runs in the child, which leaves only by a signal or an exit code.
     fn child(
         stderr: Stderr,
         source: sys.fd.Descriptor,
@@ -340,7 +295,6 @@ const Hang = struct {
         sys.fd.close(source);
         if (other >= 0) sys.fd.close(other);
         if (stderr == .full) {
-            // Fill the pipe through a description of our own, so stderr stays blocking.
             const filler = openWrite("/proc/self/fd/2", .{ .NONBLOCK = true }) catch sys.process.exit(22);
             const block: [4096]u8 = @splat('f');
             while (true) _ = sys.fd.write(filler, &block) catch break;
@@ -368,14 +322,10 @@ const Hang = struct {
             if (sys.fd.isOpen(private)) sys.process.exit(28);
             sys.process.exit(0);
         }
-        // The guard holds its description now. The parent arranges the reader's side, and
-        // only then does the deadline start.
         var signal: [1]u8 = .{0};
         if ((sys.fd.write(ready, &signal) catch 0) != 1) sys.process.exit(32);
         if ((sys.fd.read(go, &signal) catch 0) != 1) sys.process.exit(33);
         if (stderr == .contended) _ = sys.thread.spawn(chatter, .{}) catch sys.process.exit(29);
-        // Zig's startup ignores SIGPIPE. A test may restore the default action, and the
-        // watchdog's own mask is what then keeps the report's write from ending the process.
         if (stderr == .unread) sys.signal.restoreDefault(.PIPE);
         _ = guard.arm(0, 0);
         sys.time.sleepSeconds(60);
@@ -386,7 +336,6 @@ const Hang = struct {
         var pipe: [2]sys.fd.Descriptor = .{ -1, -1 };
         var file: sys.fd.Descriptor = -1;
         switch (stderr) {
-            // An unnamed file, gone when its last descriptor closes.
             .regular => file = try openWrite("/tmp", .{ .TMPFILE = true, .DIRECTORY = true }),
             .device => file = try openWrite("/dev/null", .{}),
             else => pipe = try sys.fd.pipe(.{}),
@@ -417,19 +366,13 @@ const Hang = struct {
                 sys.fd.close(ready[1]);
                 sys.fd.close(go[0]);
                 var hang: Hang = .{ .term = undefined };
-                // A child that failed its setup closes `ready` without a byte: its exit
-                // code is the result, and the caller's signal check refuses it.
                 var signal: [1]u8 = .{0};
                 const started = (try sys.fd.read(ready[0], &signal)) == 1;
-                // The child closed its copy before it opened its description, so this
-                // leaves the pipe with no reader, and the report's write gets EPIPE.
                 if (started and stderr == .unread) {
                     sys.fd.close(pipe[0]);
                     pipe[0] = -1;
                 }
                 if (started) _ = sys.fd.write(go[1], &signal) catch 0;
-                // A full pipe is read only after the process is gone, so it stays full
-                // through the deadline.
                 const wait_first = stderr == .full or pipe[0] < 0;
                 if (wait_first) hang.term = try sys.process.waitDirect(pid);
                 if (pipe[0] >= 0) while (hang.len < hang.output.len) {

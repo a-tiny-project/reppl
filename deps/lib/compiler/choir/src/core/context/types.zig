@@ -1,6 +1,4 @@
 const std = @import("std");
-const alloc_phase = @import("alloc_phase");
-const alloc_observe = @import("alloc_observe");
 const interfaces = @import("../root.zig").interfaces;
 const Operation = @import("../root.zig").Operation;
 const Type = @import("../root.zig").Type;

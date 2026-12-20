@@ -1,7 +1,6 @@
 const std = @import("std");
-const alloc_arena = @import("alloc_arena");
-const ir = @import("../core/root.zig");
-const interfaces = @import("../core/root.zig").interfaces;
+const ir = @import("core");
+const interfaces = @import("core").interfaces;
 
 pub const type_names = struct {
     pub const tile = "tile";

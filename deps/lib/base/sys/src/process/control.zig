@@ -1,17 +1,26 @@
 const std = @import("std");
 const builtin = @import("builtin");
-const sys = @import("../root.zig");
+const capabilities = @import("../rt/capabilities.zig");
+const fd = @import("../fs/fd.zig");
+const landlock = @import("landlock.zig");
+const namespace = @import("namespace.zig");
+const sys_cgroup = @import("../fs/cgroup.zig");
+const sys_inspect = @import("inspect/root.zig");
+const sys_memory = @import("../mem/memory.zig");
+const sys_thread = @import("../sync/thread.zig");
+const time = @import("../time/time.zig");
 
 const linux = std.os.linux;
 const posix = std.posix;
 const system = posix.system;
 const native_os = builtin.os.tag;
+const group_census_capacity: usize = 256;
 const is_darwin = switch (native_os) {
     .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => true,
     else => false,
 };
 
-pub const required_capabilities = sys.capabilities.host(
+pub const required_capabilities = capabilities.host(
     &.{ .process, .environment, .threads },
 );
 
@@ -21,12 +30,12 @@ pub const MinimalInit = std.process.Init.Minimal;
 pub const Args = std.process.Args;
 pub const Environ = std.process.Environ;
 pub const SpawnOptions = std.process.SpawnOptions;
-pub const SpawnError = std.process.SpawnError;
+pub const SpawnError = std.process.SpawnError || error{InvalidArgument};
 pub const Termination = Child.Term;
 pub const WaitError = Child.WaitError;
 pub const RunOptions = std.process.RunOptions;
 pub const RunResult = std.process.RunResult;
-pub const RunError = std.process.RunError;
+pub const RunError = std.process.RunError || error{InvalidArgument};
 pub const ExecutablePathAllocError = std.process.ExecutablePathAllocError;
 pub const ProcessId = linux.pid_t;
 pub const ThreadId = linux.pid_t;
@@ -36,6 +45,7 @@ pub const GroupId = linux.gid_t;
 pub const AuxiliaryKey = enum {
     hardware_capabilities,
     hardware_capabilities_2,
+    clock_ticks,
 };
 
 pub const AuxiliaryValueError = error{UnsupportedPlatform};
@@ -50,6 +60,7 @@ pub const KernelReleaseError = error{ UnsupportedPlatform, BufferTooSmall };
 
 pub const ResourceUsageSource = enum {
     getrusage_self,
+    getrusage_children,
     wait4_rusage,
 };
 
@@ -58,8 +69,12 @@ pub const ResourceUsage = struct {
     maxrss_kib: ?i64 = null,
     user_s: ?f64 = null,
     system_s: ?f64 = null,
+    user_us: ?u64 = null,
+    system_us: ?u64 = null,
     minor_page_faults: ?u64 = null,
     major_page_faults: ?u64 = null,
+    block_inputs: ?u64 = null,
+    block_outputs: ?u64 = null,
     voluntary_context_switches: ?u64 = null,
     involuntary_context_switches: ?u64 = null,
 };
@@ -140,6 +155,11 @@ pub const ExecDescriptorError = error{
     InvalidExecutable,
     ExecFailed,
 };
+pub const AddressRandomizationError = error{
+    UnsupportedPlatform,
+    PermissionDenied,
+    PersonaFailed,
+};
 pub const ExecUnderStackError = error{
     UnsupportedPlatform,
     InvalidLimit,
@@ -159,6 +179,7 @@ pub const WaitDirectError = error{
 pub const DetachPolicy = enum {
     unsupported,
     linux_cloexec_process_group,
+    darwin_cloexec_process_group,
 };
 
 pub const DetachOptions = struct {
@@ -175,59 +196,35 @@ pub const DescriptorIsolationError = error{
     UnsupportedPlatform,
     DescriptorIsolationFailed,
 };
-pub const ReapHandoffError = sys.thread.SpawnError || error{
+pub const ReapHandoffError = sys_thread.SpawnError || error{
     MissingChildId,
 };
 
 pub fn spawn(io: anytype, options: SpawnOptions) SpawnError!Child {
+    try refuseNulInRequest(options);
+    if (options.stdin == .ignore or options.stdout == .ignore or options.stderr == .ignore)
+        try keepNullCloseOnExec(io);
     return std.process.spawn(io, options);
 }
 
 pub const SpawnIntoError = SpawnError || error{
-    /// No child started the program: the kernel refused the group, setup
-    /// failed before any child existed, or the child was killed before its
-    /// exec by the handshake deadline. The caller may spawn it elsewhere.
     CgroupJoinRefused,
 };
 
 pub const SpawnWithinError = SpawnError || error{
-    /// The child neither exec'd nor reported a failure by the deadline. It
-    /// was killed before its exec, so the program never ran.
     StartTimedOut,
+    ConfinementSessionFailed,
+    ConfinementNetworkFailed,
+    ConfinementLandlockFailed,
 };
 
-/// How long a killed child that has not exec'd gets to be reaped. A child
-/// still unreaped then stays a zombie of the caller, whose next reap of its
-/// own descendants collects it.
+pub const Confinement = struct {
+    landlock: ?*const landlock.Plan = null,
+    networkless: bool = false,
+};
+
 pub const start_reap_ns: i128 = 100 * std.time.ns_per_ms;
 
-/// Starts a child the way `spawn` does on a `std.Io.Threaded`, except that the
-/// child is born in the control group `group` holds open, so its first
-/// instruction and every process it starts run there. `clone3` with
-/// `CLONE_INTO_CGROUP` takes the place of `fork`, and the kernel checks the
-/// group before any child exists, so any clone failure returns
-/// `CgroupJoinRefused` and leaves nothing to reap. Between the clone and the
-/// exec the child repeats std's setup in std's order: standard streams,
-/// working directory, process group, and an exec over the parent's `PATH`.
-/// It shares std's cached `/dev/null` descriptor and reports an exec failure
-/// through the same error pipe as the same error. The signal mask and ignored
-/// signals pass to the program unchanged, as they do through `spawn`. `io` must be a
-/// `std.Io.Threaded`, the implementation whose spawn this repeats. A progress
-/// node, a user or group change, a suspended start and argument expansion are
-/// outside this call. Linux only; every other host returns
-/// `CgroupJoinRefused`.
-///
-/// The child claims its exec, through a page it shares with the parent, just
-/// before its first `execve`; the `PATH` search after the claim is only
-/// `execve` attempts. A claimed launch is a started child. `deadline_ns`
-/// bounds only the unclaimed part: at the deadline the parent cancels an
-/// unclaimed start, kills and reaps the child within `start_reap_ns`, and
-/// returns `CgroupJoinRefused`, so the program never ran. A claimed child is
-/// returned like any spawned one, even if its group is frozen afterwards;
-/// pausing it then is the group owner's choice, as it is for a child that
-/// exec'd a moment earlier. A claimed child that stalls past the deadline in
-/// `execve` and whose exec then fails reports exit status 1 instead of the
-/// exec error, since the parent has stopped reading the error pipe.
 pub fn spawnInto(
     io: std.Io,
     allocator: std.mem.Allocator,
@@ -238,13 +235,6 @@ pub fn spawnInto(
     return spawnIntoPlaced(io, allocator, options, group, deadline_ns, null);
 }
 
-/// Makes Linux call `number`, one of 424 through 428, with all-ones and zero
-/// arguments, and returns its errno. On every architecture these are
-/// pidfd_send_signal, io_uring_setup, io_uring_enter, io_uring_register and
-/// open_tree, and none of them accepts those arguments, so the call never
-/// acts. A probe of the writer's seccomp filter reads which of them the
-/// filter answers. Other numbers are refused: with these arguments some
-/// would fork, pause or exit the caller. Linux only.
 pub fn refusal(number: usize) u16 {
     std.debug.assert(number >= 424 and number <= 428);
     if (comptime native_os != .linux) return @backingInt(linux.E.NOSYS);
@@ -253,16 +243,11 @@ pub fn refusal(number: usize) u16 {
     return @backingInt(linux.errno(result));
 }
 
-/// A descriptor the child holds at a fixed number across its exec. It is
-/// placed between clone and exec, so the parent's own descriptor at `target`,
-/// if any, is never touched. Any descriptor at `target`, the start's own
-/// included, is free to take. Linux only.
 pub const Placement = struct {
     source: posix.fd_t,
     target: posix.fd_t,
 };
 
-/// `spawnInto`, with `placement` applied in the child after its stdio.
 pub fn spawnIntoPlaced(
     io: std.Io,
     allocator: std.mem.Allocator,
@@ -273,19 +258,17 @@ pub fn spawnIntoPlaced(
 ) SpawnIntoError!Child {
     if (comptime native_os != .linux) return error.CgroupJoinRefused;
     if (placement) |placed| std.debug.assert(placed.target > posix.STDERR_FILENO);
-    // Every failure here comes before any child exists.
-    const started = startInto(io, allocator, options, group, placement) catch
-        return error.CgroupJoinRefused;
+    const started = startInto(io, allocator, options, group, placement, null) catch |err| switch (err) {
+        error.InvalidArgument => return error.InvalidArgument,
+        else => return error.CgroupJoinRefused,
+    };
     return finishStart(started, options, deadline_ns) catch |err| switch (err) {
         error.StartTimedOut => error.CgroupJoinRefused,
+        error.ConfinementSessionFailed, error.ConfinementNetworkFailed, error.ConfinementLandlockFailed => unreachable,
         else => |other| other,
     };
 }
 
-/// Starts a child as `spawn` does, except that the exec handshake ends at
-/// `deadline_ns` on the `sys.time.nanoTimestamp` clock. A child that has not
-/// reached its exec by then is killed, and the call returns `StartTimedOut`.
-/// Linux only; every other host calls `spawn`.
 pub fn spawnWithin(
     io: std.Io,
     allocator: std.mem.Allocator,
@@ -295,8 +278,6 @@ pub fn spawnWithin(
     return spawnWithinPlaced(io, allocator, options, deadline_ns, null);
 }
 
-/// `spawnWithin`, with `placement` applied in the child after its stdio. A
-/// placement never falls back to std's spawn, which cannot place it.
 pub fn spawnWithinPlaced(
     io: std.Io,
     allocator: std.mem.Allocator,
@@ -306,22 +287,65 @@ pub fn spawnWithinPlaced(
 ) SpawnWithinError!Child {
     if (comptime native_os != .linux) {
         std.debug.assert(placement == null);
-        return spawn(io, options);
+        return spawnWithAllocator(io, allocator, options);
     }
     if (placement) |placed| std.debug.assert(placed.target > posix.STDERR_FILENO);
-    const started = startInto(io, allocator, options, null, placement) catch |err| switch (err) {
-        // Only a group refuses a join.
+    const started = startInto(io, allocator, options, null, placement, null) catch |err| switch (err) {
         error.CgroupJoinRefused => unreachable,
         else => |other| return other,
     };
     return finishStart(started, options, deadline_ns);
 }
 
-/// Waits for the child's exec or its reported failure until `deadline_ns`.
-/// At the deadline the parent tries to cancel the child's claim on its exec.
-/// A child that has not claimed it is killed, so the program never ran. A
-/// child that has claimed it is starting the program and is returned as
-/// started. An exec failure it reports later reaches its caller as exit 1.
+pub fn spawnConfined(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    options: SpawnOptions,
+    deadline_ns: i128,
+    confinement: *const Confinement,
+) SpawnWithinError!Child {
+    if (comptime native_os != .linux) return error.ConfinementLandlockFailed;
+    std.debug.assert(options.pgid == null);
+    isolateChildDescriptors() catch return error.Unexpected;
+    const started = startInto(io, allocator, options, null, null, confinement) catch |err| switch (err) {
+        error.CgroupJoinRefused => unreachable,
+        else => |other| return other,
+    };
+    return finishStart(started, options, deadline_ns);
+}
+
+pub fn spawnWithAllocator(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    options: SpawnOptions,
+) SpawnError!Child {
+    try refuseNulInRequest(options);
+    const any_ignore = options.stdin == .ignore or options.stdout == .ignore or options.stderr == .ignore;
+    if (comptime native_os == .windows or native_os == .wasi or native_os == .freestanding) {
+        if (any_ignore) try keepNullCloseOnExec(io);
+        return std.process.spawn(io, options);
+    }
+    if (io.vtable != std.Io.Threaded.global_single_threaded.io().vtable or
+        options.progress_node.index != .none)
+    {
+        if (any_ignore) try keepNullCloseOnExec(io);
+        return std.process.spawn(io, options);
+    }
+    const threaded: *std.Io.Threaded = @ptrCast(@alignCast(io.userdata));
+    const dev_null: posix.fd_t = if (any_ignore) try threadedNull(threaded) else -1;
+    var local: std.Io.Threaded = .init_single_threaded;
+    local.allocator = allocator;
+    if (comptime @hasField(std.Io.Threaded.NullFile, "fd")) {
+        local.null_file.fd = dev_null;
+    }
+    std.Io.Threaded.mutexLockUncancelable(&threaded.mutex);
+    const process_environ = threaded.environ.process_environ;
+    std.Io.Threaded.mutexUnlock(&threaded.mutex);
+    local.environ = .{ .process_environ = process_environ };
+    local.environ_initialized = process_environ.block.isEmpty();
+    return std.process.spawn(local.io(), options);
+}
+
 fn finishStart(started: IntoStarted, options: SpawnOptions, deadline_ns: i128) SpawnWithinError!Child {
     defer _ = linux.close(started.failure);
     defer releaseClaim(started.claim);
@@ -330,9 +354,7 @@ fn finishStart(started: IntoStarted, options: SpawnOptions, deadline_ns: i128) S
         inline for (.{ started.stdin, started.stdout, started.stderr }) |stream| {
             if (stream) |file| _ = linux.close(file.handle);
         }
-        // The child has exited or is killed; std leaves a failed child for
-        // the caller's wait, and this reaps it within a bound instead.
-        _ = reapWithin(started.pid, sys.time.nanoTimestamp() + start_reap_ns);
+        _ = reapWithin(started.pid, time.nanoTimestamp() + start_reap_ns);
     }
     return switch (outcome) {
         .started => .{
@@ -356,7 +378,7 @@ const StartOutcome = union(enum) {
 
 fn awaitStart(started: IntoStarted, deadline_ns: i128) StartOutcome {
     while (true) {
-        const left = deadline_ns - sys.time.nanoTimestamp();
+        const left = deadline_ns - time.nanoTimestamp();
         if (left <= 0) break;
         var descriptors = [_]linux.pollfd{.{ .fd = started.failure, .events = linux.POLL.IN, .revents = 0 }};
         const wait_ms: i32 = @intCast(@min(@divFloor(left + std.time.ns_per_ms - 1, std.time.ns_per_ms), 1000));
@@ -364,11 +386,9 @@ fn awaitStart(started: IntoStarted, deadline_ns: i128) StartOutcome {
         switch (linux.errno(rc)) {
             .SUCCESS => if (rc == 1) return readStart(started.failure),
             .INTR => {},
-            // As in std, an unpollable pipe leaves the child treated as started.
             else => return .started,
         }
     }
-    // The pipe may have become ready as the deadline passed.
     var descriptors = [_]linux.pollfd{.{ .fd = started.failure, .events = linux.POLL.IN, .revents = 0 }};
     if (linux.poll(&descriptors, 1, 0) == 1) return readStart(started.failure);
     if (@cmpxchgStrong(u32, started.claim, claim_open, claim_cancelled, .seq_cst, .seq_cst) != null) {
@@ -382,20 +402,17 @@ fn readStart(descriptor: posix.fd_t) StartOutcome {
     return if (readIntoFailure(descriptor)) |code| .{ .failed = code } else .started;
 }
 
-/// Reaps `pid` if it exits by `deadline_ns`, and reports whether it did.
 fn reapWithin(pid: ProcessId, deadline_ns: i128) bool {
     while (true) {
         if (waitNoHang(pid) catch return false) |_| return true;
-        if (sys.time.nanoTimestamp() >= deadline_ns) return false;
-        sys.time.sleepNanoseconds(std.time.ns_per_ms);
+        if (time.nanoTimestamp() >= deadline_ns) return false;
+        time.sleepNanoseconds(std.time.ns_per_ms);
     }
 }
 
-/// Unmaps the page `startInto` mapped for a claim: one page, as
-/// `mapSharedAnonymous` rounds a `u32` up to one.
 fn releaseClaim(claim: *u32) void {
     const page: [*]align(std.heap.page_size_min) u8 = @ptrCast(@alignCast(claim));
-    sys.memory.unmap(page[0..sys.memory.pageSize()]);
+    sys_memory.unmap(page[0..sys_memory.pageSize()]);
 }
 
 const claim_open: u32 = 0;
@@ -405,9 +422,6 @@ const claim_cancelled: u32 = 2;
 const IntoStarted = struct {
     pid: ProcessId,
     failure: posix.fd_t,
-    /// A word shared with the child, which it moves from `claim_open` to
-    /// `claim_exec` before its first exec. The parent moves it to
-    /// `claim_cancelled` to stop an exec that has not begun.
     claim: *u32,
     stdin: ?std.Io.File,
     stdout: ?std.Io.File,
@@ -420,10 +434,12 @@ fn startInto(
     options: SpawnOptions,
     group: ?posix.fd_t,
     placement: ?Placement,
+    confinement: ?*const Confinement,
 ) SpawnIntoError!IntoStarted {
     std.debug.assert(options.progress_node.index == .none);
     std.debug.assert(options.uid == null and options.gid == null);
-    std.debug.assert(!options.start_suspended and options.expand_arg0 == .no_expand);
+    std.debug.assert(!options.start_suspended);
+    try refuseNulInRequest(options);
     const threaded: *std.Io.Threaded = @ptrCast(@alignCast(io.userdata));
 
     const stdin_pipe = if (options.stdin == .pipe) try intoPipe() else undefined;
@@ -436,7 +452,6 @@ fn startInto(
         options.stderr == .ignore;
     const dev_null = if (any_ignore) try threadedNull(threaded) else undefined;
 
-    // As in std, nothing is allocated between the clone and the exec.
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -450,17 +465,24 @@ fn startInto(
         .path => |path| (try arena.dupeSentinel(u8, path, 0)).ptr,
         else => null,
     };
+    const program: ?[*:0]const u8 = switch (options.exe) {
+        .explicit => |explicit| (try arena.dupeSentinel(u8, explicit.path, 0)).ptr,
+        .detect, .search, .path, .file => null,
+    };
+    if (placement) |placed| switch (options.exe) {
+        .detect, .search => {},
+        .path => |directory| std.debug.assert(directory.handle != placed.target),
+        .file => |executable| std.debug.assert(executable.handle != placed.target),
+        .explicit => |explicit| std.debug.assert(explicit.dir.handle != placed.target),
+    };
     const search = threadedPath(threaded) orelse std.Io.Threaded.default_PATH;
 
     var failure_pipe = try intoPipe();
     errdefer closeIntoPipe(failure_pipe);
-    // The child reports through this end until its exec, after the placement,
-    // so the end moves off the target. Every other descriptor the start opens
-    // is last read before the placement.
     if (placement) |placed| {
         if (failure_pipe[1] == placed.target) failure_pipe[1] = try intoMoveAbove(placed.target);
     }
-    const claim_page = sys.memory.mapSharedAnonymous(@sizeOf(u32), .{ .read = true, .write = true }) catch
+    const claim_page = sys_memory.mapSharedAnonymous(@sizeOf(u32), .{ .read = true, .write = true }) catch
         return error.SystemResources;
     const claim: *u32 = @ptrCast(claim_page.ptr);
     errdefer releaseClaim(claim);
@@ -472,8 +494,6 @@ fn startInto(
         arguments.cgroup = @intCast(descriptor);
     }
     const cloned = linux.syscall2(.clone3, @intFromPtr(&arguments), @sizeOf(CloneArguments));
-    // Every failure, EAGAIN from a full pids.max included, leaves no child, so
-    // the caller can still start the program outside the group.
     switch (linux.errno(cloned)) {
         .SUCCESS => {},
         .AGAIN, .NOMEM => return if (group == null) error.SystemResources else error.CgroupJoinRefused,
@@ -486,12 +506,14 @@ fn startInto(
         .stderr = if (options.stderr == .pipe) stderr_pipe[1] else -1,
         .dev_null = if (any_ignore) dev_null else -1,
         .cwd_path = cwd_path,
+        .program = program,
         .argv = argv.ptr,
         .environment = environment.slice.ptr,
         .search = search,
         .failure = failure_pipe[1],
         .claim = claim,
         .placement = placement,
+        .confinement = confinement,
     });
     errdefer comptime unreachable;
 
@@ -510,7 +532,6 @@ fn startInto(
     };
 }
 
-/// The kernel's `struct clone_args` through `cgroup`, its version-two size.
 const CloneArguments = extern struct {
     flags: u64,
     pidfd: u64,
@@ -534,24 +555,18 @@ const IntoChild = struct {
     stderr: posix.fd_t,
     dev_null: posix.fd_t,
     cwd_path: ?[*:0]const u8,
+    program: ?[*:0]const u8,
     argv: [*:null]?[*:0]const u8,
     environment: [*:null]const ?[*:0]const u8,
     search: []const u8,
     failure: posix.fd_t,
     claim: *u32,
     placement: ?Placement,
+    confinement: ?*const Confinement,
 };
 
-/// Runs in the cloned child and never returns. It makes raw system calls
-/// only, in the order of std's `spawnPosix`.
 fn intoChild(child: IntoChild) noreturn {
     const options = child.options;
-    intoStdio(options.stdin, child.stdin, posix.STDIN_FILENO, child.dev_null) catch |err|
-        intoFail(child.failure, err);
-    intoStdio(options.stdout, child.stdout, posix.STDOUT_FILENO, child.dev_null) catch |err|
-        intoFail(child.failure, err);
-    intoStdio(options.stderr, child.stderr, posix.STDERR_FILENO, child.dev_null) catch |err|
-        intoFail(child.failure, err);
     switch (options.cwd) {
         .inherit => {},
         .dir => |directory| if (directory.handle != posix.AT.FDCWD) {
@@ -576,6 +591,16 @@ fn intoChild(child: IntoChild) noreturn {
             else => intoFail(child.failure, error.Unexpected),
         },
     }
+    for (options.inherit_dirs) |directory|
+        intoInherit(directory.handle) catch |err| intoFail(child.failure, err);
+    for (options.inherit_files) |file|
+        intoInherit(file.handle) catch |err| intoFail(child.failure, err);
+    intoStdio(options.stdin, child.stdin, posix.STDIN_FILENO, child.dev_null) catch |err|
+        intoFail(child.failure, err);
+    intoStdio(options.stdout, child.stdout, posix.STDOUT_FILENO, child.dev_null) catch |err|
+        intoFail(child.failure, err);
+    intoStdio(options.stderr, child.stderr, posix.STDERR_FILENO, child.dev_null) catch |err|
+        intoFail(child.failure, err);
     if (options.pgid) |group_id| switch (linux.errno(linux.setpgid(0, group_id))) {
         .SUCCESS => {},
         .ACCES => intoFail(child.failure, error.ProcessAlreadyExec),
@@ -583,25 +608,36 @@ fn intoChild(child: IntoChild) noreturn {
         .PERM => intoFail(child.failure, error.PermissionDenied),
         else => intoFail(child.failure, error.Unexpected),
     };
-    // Last before the exec, so no descriptor the start still reads, such as
-    // a cwd handle at the target, is replaced first.
     if (child.placement) |placed| intoPlace(placed) catch |err| intoFail(child.failure, err);
-    // A parent that gave up before this point has killed or will kill this
-    // child, and must be able to tell that the program never ran.
+    if (child.confinement) |held| intoConfine(held) catch |err| intoFail(child.failure, err);
     if (@cmpxchgStrong(u32, child.claim, claim_open, claim_exec, .seq_cst, .seq_cst) != null) {
         linux.exit_group(1);
     }
-    intoFail(child.failure, intoExec(child.argv, child.environment, child.search));
+    intoFail(child.failure, intoExec(
+        options.exe,
+        options.expand_arg0,
+        child.program,
+        child.argv,
+        child.environment,
+        child.search,
+    ));
 }
 
-/// Puts `placed.source` at `placed.target` in the child, open across its exec.
+fn intoConfine(confinement: *const Confinement) error{ ConfinementSessionFailed, ConfinementNetworkFailed, ConfinementLandlockFailed }!void {
+    if (linux.errno(linux.setsid()) != .SUCCESS) return error.ConfinementSessionFailed;
+    if (confinement.networkless) namespace.leaveNetwork() catch return error.ConfinementNetworkFailed;
+    if (confinement.landlock) |plan| landlock.restrict(plan) catch return error.ConfinementLandlockFailed;
+}
+
+fn intoInherit(descriptor: posix.fd_t) error{Unexpected}!void {
+    return switch (linux.errno(linux.fcntl(descriptor, posix.F.SETFD, 0))) {
+        .SUCCESS => {},
+        else => error.Unexpected,
+    };
+}
+
 fn intoPlace(placed: Placement) error{ ProcessFdQuotaExceeded, Unexpected }!void {
-    if (placed.source == placed.target) {
-        return switch (linux.errno(linux.fcntl(placed.target, posix.F.SETFD, 0))) {
-            .SUCCESS => {},
-            else => error.Unexpected,
-        };
-    }
+    if (placed.source == placed.target) return intoInherit(placed.target);
     while (true) switch (linux.errno(linux.dup3(placed.source, placed.target, 0))) {
         .SUCCESS => return,
         .BUSY, .INTR => continue,
@@ -635,14 +671,26 @@ fn intoStdio(
     };
 }
 
-/// std's `posixExecv` over `PATH` without argument expansion.
 fn intoExec(
+    exe: std.process.ReplaceOptions.Exe,
+    expansion: std.process.ArgExpansion,
+    program: ?[*:0]const u8,
     argv: [*:null]?[*:0]const u8,
     environment: [*:null]const ?[*:0]const u8,
     search: []const u8,
 ) std.process.ReplaceError {
     const file = std.mem.sliceTo(argv[0].?, 0);
-    if (std.mem.indexOfScalar(u8, file, '/') != null) return intoExecPath(argv[0].?, argv, environment);
+    switch (exe) {
+        .detect => if (std.mem.indexOfScalar(u8, file, '/') != null) {
+            return intoExecPath(argv[0].?, argv, environment);
+        },
+        .search => if (std.fs.path.isAbsolutePosix(file)) {
+            return intoExecPath(argv[0].?, argv, environment);
+        },
+        .path => |directory| return intoExecAt(directory.handle, argv[0].?, argv, environment),
+        .file => |executable| return intoExecAt(executable.handle, null, argv, environment),
+        .explicit => |explicit| return intoExecAt(explicit.dir.handle, program.?, argv, environment),
+    }
     var path_storage: [posix.PATH_MAX]u8 = undefined;
     var directories = std.mem.tokenizeScalar(u8, search, ':');
     var seen_access = false;
@@ -654,6 +702,7 @@ fn intoExec(
         path_storage[directory.len] = '/';
         @memcpy(path_storage[directory.len + 1 ..][0..file.len], file);
         path_storage[length] = 0;
+        if (expansion == .expand) argv[0] = path_storage[0..length :0].ptr;
         result = intoExecPath(path_storage[0..length :0].ptr, argv, environment);
         switch (result) {
             error.AccessDenied => seen_access = true,
@@ -665,13 +714,31 @@ fn intoExec(
     return result;
 }
 
-/// std's `posixExecveat` error mapping, without its cancellation check.
+fn intoExecAt(
+    directory: posix.fd_t,
+    path: ?[*:0]const u8,
+    argv: [*:null]const ?[*:0]const u8,
+    environment: [*:null]const ?[*:0]const u8,
+) std.process.ReplaceError {
+    if (path) |name| {
+        if (directory == posix.AT.FDCWD or name[0] == '/') return intoExecPath(name, argv, environment);
+    }
+    return intoExecResult(linux.execveat(directory, path orelse "", argv, environment, .{
+        .SYMLINK_NOFOLLOW = false,
+        .EMPTY_PATH = path == null,
+    }));
+}
+
 fn intoExecPath(
     path: [*:0]const u8,
     argv: [*:null]const ?[*:0]const u8,
     environment: [*:null]const ?[*:0]const u8,
 ) std.process.ReplaceError {
-    return switch (linux.errno(linux.execve(path, argv, environment))) {
+    return intoExecResult(linux.execve(path, argv, environment));
+}
+
+fn intoExecResult(result: usize) std.process.ReplaceError {
+    return switch (linux.errno(result)) {
         .@"2BIG" => error.SystemResources,
         .MFILE => error.ProcessFdQuotaExceeded,
         .NAMETOOLONG => error.NameTooLong,
@@ -704,7 +771,6 @@ fn intoFail(failure: posix.fd_t, err: anyerror) noreturn {
     linux.exit_group(1);
 }
 
-/// Returns the error the child reported, or null once the exec closed the pipe.
 fn readIntoFailure(descriptor: posix.fd_t) ?IntoFailure {
     var bytes: [8]u8 = undefined;
     var count: usize = 0;
@@ -716,7 +782,6 @@ fn readIntoFailure(descriptor: posix.fd_t) ?IntoFailure {
                 count += rc;
             },
             .INTR => continue,
-            // As in std, an unreadable pipe leaves the child treated as started.
             else => return null,
         }
     }
@@ -734,10 +799,8 @@ fn intoPipe() SpawnError![2]posix.fd_t {
     };
 }
 
-/// Moves `descriptor` to the lowest free number above it, closed on exec.
-/// On failure `descriptor` stays open.
 fn intoMoveAbove(descriptor: posix.fd_t) SpawnError!posix.fd_t {
-    const moved = sys.fd.duplicateAtLeast(descriptor, descriptor + 1) catch |err|
+    const moved = fd.duplicateAtLeast(descriptor, descriptor + 1) catch |err|
         return switch (err) {
             error.ProcessFdQuotaExceeded => error.ProcessFdQuotaExceeded,
             error.SystemFdQuotaExceeded => error.SystemFdQuotaExceeded,
@@ -753,34 +816,42 @@ fn closeIntoPipe(descriptors: [2]posix.fd_t) void {
     _ = linux.close(descriptors[1]);
 }
 
-/// The `/dev/null` descriptor std's spawn caches on `threaded`, opened the same
-/// way when this call is the first to need it.
+fn keepNullCloseOnExec(io: std.Io) SpawnError!void {
+    if (comptime !@hasField(std.Io.Threaded.NullFile, "fd")) return;
+    if (io.vtable != std.Io.Threaded.global_single_threaded.io().vtable) return;
+    _ = try threadedNull(@ptrCast(@alignCast(io.userdata)));
+}
+
 fn threadedNull(threaded: *std.Io.Threaded) SpawnError!posix.fd_t {
     std.Io.Threaded.mutexLockUncancelable(&threaded.mutex);
     defer std.Io.Threaded.mutexUnlock(&threaded.mutex);
-    if (threaded.null_file.fd != -1) return threaded.null_file.fd;
-    while (true) {
-        const rc = linux.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
-        switch (linux.errno(rc)) {
-            .SUCCESS => {
-                threaded.null_file.fd = @intCast(rc);
-                return threaded.null_file.fd;
-            },
-            .INTR => continue,
-            .ACCES => return error.AccessDenied,
-            .MFILE => return error.ProcessFdQuotaExceeded,
-            .NFILE => return error.SystemFdQuotaExceeded,
-            .NODEV => return error.NoDevice,
-            .NOENT => return error.FileNotFound,
-            .NOMEM => return error.SystemResources,
-            .PERM => return error.PermissionDenied,
-            else => return error.Unexpected,
-        }
+    const cached = threaded.null_file.fd;
+    if (cached > posix.STDERR_FILENO) {
+        fd.setCloseOnExec(cached) catch return error.Unexpected;
+        return cached;
     }
+    if (cached != -1) return cached;
+    const opened = fd.openAt(
+        fd.cwd_descriptor,
+        "/dev/null",
+        .{ .ACCMODE = .RDWR, .CLOEXEC = true },
+        0,
+    ) catch |err| return switch (err) {
+        error.UnsupportedPlatform, error.WouldBlock => error.Unexpected,
+        else => |other| other,
+    };
+    const above = if (opened > posix.STDERR_FILENO) opened else moved: {
+        defer fd.close(opened);
+        break :moved fd.duplicateAtLeast(opened, posix.STDERR_FILENO + 1) catch |err| return switch (err) {
+            error.ProcessFdQuotaExceeded => error.ProcessFdQuotaExceeded,
+            error.SystemFdQuotaExceeded => error.SystemFdQuotaExceeded,
+            error.UnsupportedPlatform, error.DuplicateFailed => error.Unexpected,
+        };
+    };
+    threaded.null_file.fd = above;
+    return above;
 }
 
-/// The parent's `PATH` as std's environment scan records it: the last entry of
-/// the process environment wins.
 fn threadedPath(threaded: *std.Io.Threaded) ?[]const u8 {
     std.Io.Threaded.mutexLockUncancelable(&threaded.mutex);
     defer std.Io.Threaded.mutexUnlock(&threaded.mutex);
@@ -794,12 +865,55 @@ fn threadedPath(threaded: *std.Io.Threaded) ?[]const u8 {
 
 pub fn fork() ForkError!ForkResult {
     if (comptime native_os != .linux) return error.UnsupportedPlatform;
-    const result = linux.fork();
-    return switch (linux.errno(result)) {
+    if (std.debug.runtime_safety) {
+        if (threadCount()) |count| if (count != 1) std.debug.panic(
+            "fork from a process running {d} threads; the child could deadlock on a lock " ++
+                "another thread held",
+            .{count},
+        );
+    }
+    const result = system.fork();
+    return switch (posix.errno(result)) {
         .SUCCESS => if (result == 0) .child else .{ .parent = @intCast(result) },
         .AGAIN, .NOMEM => error.SystemResources,
         else => error.ForkFailed,
     };
+}
+
+const stat_bytes_max: usize = 4096;
+
+pub fn threadCount() ?u32 {
+    if (comptime native_os != .linux) return null;
+    const opened = linux.open("/proc/self/stat", .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+    if (linux.errno(opened) != .SUCCESS) return null;
+    const descriptor: linux.fd_t = @intCast(opened);
+    defer _ = linux.close(descriptor);
+    var buffer: [stat_bytes_max]u8 = undefined;
+    var used: usize = 0;
+    while (used < buffer.len) {
+        const count = linux.read(descriptor, buffer[used..].ptr, buffer.len - used);
+        if (linux.errno(count) != .SUCCESS) return null;
+        if (count == 0) break;
+        used += count;
+    }
+    if (used == buffer.len) return null;
+    return parseThreads(buffer[0..used]);
+}
+
+const stat_threads_field: usize = 20;
+const stat_first_field_after_command: usize = 3;
+
+fn parseThreads(stat: []const u8) ?u32 {
+    const command_end = std.mem.lastIndexOfScalar(u8, stat, ')') orelse return null;
+    var fields = std.mem.tokenizeAny(u8, stat[command_end + 1 ..], " \n");
+    var field = stat_first_field_after_command;
+    while (fields.next()) |text| : (field += 1) {
+        if (field == stat_threads_field) {
+            const count = std.fmt.parseUnsigned(u32, text, 10) catch return null;
+            return if (count == 0) null else count;
+        }
+    }
+    return null;
 }
 
 pub fn execDescriptor(
@@ -823,23 +937,20 @@ pub fn execDescriptor(
     };
 }
 
-/// The Linux persona value `ADDR_NO_RANDOMIZE`, set by exec under a stack
-/// limit, gives a process carrying it its initial stack at one address on every
-/// run.
 const persona_no_randomize: usize = 0x0040000;
 
-/// Caps this process at `stack_bytes` of stack and then hands it over to the
-/// program at `path`. The initial stack lands at the address the kernel picks
-/// when no randomization applies, so a harness that has to show a program stays
-/// inside a stack budget gets the same answer on every run. Linux otherwise
-/// shifts the initial stack pointer down by a random amount of up to eight
-/// kilobytes before the program executes an instruction, in `arch_align_stack`,
-/// which leaves a program at a fixed limit surviving one run and overflowing
-/// the next. The order runs persona, then the soft and hard limit in one call,
-/// and then the exec. A return means the exec failed, and both settings remain
-/// in force on the calling process, so a caller with work left to do makes this
-/// call inside a forked child. A zero limit fails with `InvalidLimit`, and a
-/// host other than Linux with `UnsupportedPlatform`.
+pub fn disableAddressRandomization() AddressRandomizationError!void {
+    if (comptime native_os != .linux) return error.UnsupportedPlatform;
+    const current = linux.syscall1(.personality, 0xffffffff);
+    if (linux.errno(current) != .SUCCESS) return error.PersonaFailed;
+    const wanted = (current & 0xffffffff) | persona_no_randomize;
+    return switch (linux.errno(linux.syscall1(.personality, wanted))) {
+        .SUCCESS => {},
+        .PERM => error.PermissionDenied,
+        else => error.PersonaFailed,
+    };
+}
+
 pub fn execUnderStack(
     path: [*:0]const u8,
     argv: [*:null]const ?[*:0]const u8,
@@ -866,10 +977,6 @@ pub fn execUnderStack(
     };
 }
 
-/// A child `spawnBound` starts: an absolute executable with its arguments, an absolute starting
-/// directory, an empty environment, and the caller's descriptor as standard input. Standard output
-/// and standard error come back as pipes. The null-terminated copies of the arguments and the
-/// directory are built in `scratch` and `pointers` before the fork, so the child allocates nothing.
 pub const BoundOptions = struct {
     argv: []const []const u8,
     directory: []const u8,
@@ -892,7 +999,6 @@ pub const BoundError = error{
     ExecFailed,
 };
 
-/// Codes the child writes on its error pipe before it exits. The exec closes the pipe on success.
 const BoundFailure = enum(u8) {
     setup = 1,
     binding = 2,
@@ -902,12 +1008,6 @@ const BoundFailure = enum(u8) {
     exec = 6,
 };
 
-/// Starts a child in its own process group that the kernel kills when its parent dies. Between the
-/// fork and the exec the child asks for `SIGKILL` on parent death, then reads its parent again and
-/// exits if the parent is already gone, which closes the race between the fork and the request.
-/// Linux delivers the signal when the *thread* that forked exits, so a caller spawns from a thread
-/// that lives as long as the process. The binding covers the direct child only: a descendant that
-/// the child starts is not bound. Linux only; every other host refuses with `UnsupportedPlatform`.
 pub fn spawnBound(options: BoundOptions) BoundError!Child {
     if (comptime native_os != .linux) return error.UnsupportedPlatform;
     if (options.argv.len == 0 or options.pointers.len < options.argv.len + 1)
@@ -921,7 +1021,6 @@ pub fn spawnBound(options: BoundOptions) BoundError!Child {
     const directory = try boundString(options.scratch, &used, options.directory);
     const environment = [_:null]?[*:0]const u8{};
 
-    // The parent closes each pipe by hand once the fork has happened.
     var forked_once = false;
     const stdout_pipe = try boundPipe();
     errdefer if (!forked_once) closeBoundPipe(stdout_pipe);
@@ -931,8 +1030,8 @@ pub fn spawnBound(options: BoundOptions) BoundError!Child {
     defer _ = linux.close(failure_pipe[0]);
 
     const parent = linux.getpid();
-    const forked = linux.fork();
-    switch (linux.errno(forked)) {
+    const forked = system.fork();
+    switch (posix.errno(forked)) {
         .SUCCESS => {},
         .AGAIN, .NOMEM => {
             _ = linux.close(failure_pipe[1]);
@@ -965,7 +1064,6 @@ pub fn spawnBound(options: BoundOptions) BoundError!Child {
         switch (linux.errno(rc)) {
             .SUCCESS => break rc,
             .INTR => continue,
-            // The child's state is unknown, so it is treated as started and left to the caller.
             else => break 0,
         }
     };
@@ -1003,7 +1101,6 @@ const BoundChild = struct {
     failure: posix.fd_t,
 };
 
-/// Runs in the forked child and never returns. It uses only raw system calls.
 fn boundChild(child: BoundChild) noreturn {
     if (linux.errno(linux.setpgid(0, 0)) != .SUCCESS) boundFail(child.failure, .setup);
     const death: usize = @backingInt(linux.SIG.KILL);
@@ -1035,7 +1132,7 @@ fn boundFail(failure: posix.fd_t, why: BoundFailure) noreturn {
 }
 
 fn boundString(scratch: []u8, used: *usize, bytes: []const u8) BoundError![*:0]const u8 {
-    if (std.mem.indexOfScalar(u8, bytes, 0) != null) return error.InvalidArgument;
+    try refuseNul(bytes);
     if (scratch.len - used.* < bytes.len + 1) return error.ScratchTooSmall;
     const start = used.*;
     @memcpy(scratch[start..][0..bytes.len], bytes);
@@ -1060,15 +1157,18 @@ fn closeBoundPipe(fds: [2]posix.fd_t) void {
 
 pub fn auxiliaryValue(key: AuxiliaryKey) AuxiliaryValueError!usize {
     if (comptime native_os != .linux) return error.UnsupportedPlatform;
-    return linux.getauxval(switch (key) {
+    return auxiliaryEntry(switch (key) {
         .hardware_capabilities => std.elf.AT.HWCAP,
         .hardware_capabilities_2 => std.elf.AT.HWCAP2,
+        .clock_ticks => std.elf.AT.CLKTCK,
     });
 }
 
-/// Returns the GNU build-id descriptor of the running executable, or null when its link wrote
-/// none. The kernel passes the program headers in auxv, so no file is read and no syscall runs.
-/// The slice borrows the mapped image for the life of the process.
+pub fn auxiliaryEntry(index: usize) usize {
+    if (comptime builtin.link_libc) return std.c.getauxval(index);
+    return linux.getauxval(index);
+}
+
 pub fn buildId() BuildIdError!?[]const u8 {
     if (comptime native_os != .linux) return error.UnsupportedPlatform;
     const headers = posix.getSelfPhdrs();
@@ -1087,8 +1187,6 @@ pub fn buildId() BuildIdError!?[]const u8 {
 
 pub const BuildIdError = error{ UnsupportedPlatform, ProgramHeaderMissing };
 
-/// Returns the descriptor of the first `GNU` note of `kind` in one note segment. Entries pad
-/// their name and descriptor to the segment's `alignment`. A truncated entry ends the walk.
 pub fn noteDescriptor(segment: []const u8, alignment: usize, kind: u32) ?[]const u8 {
     std.debug.assert(std.math.isPowerOfTwo(alignment));
     std.debug.assert(alignment <= 8);
@@ -1146,6 +1244,7 @@ pub fn kernelRelease(storage: []u8) KernelReleaseError![]const u8 {
 pub fn detachPolicy() DetachPolicy {
     return switch (comptime native_os) {
         .linux => .linux_cloexec_process_group,
+        .macos => .darwin_cloexec_process_group,
         else => .unsupported,
     };
 }
@@ -1165,11 +1264,6 @@ pub fn spawnDetached(io: anytype, options: DetachOptions) DetachError!Child {
     });
 }
 
-/// Forks a child that leaves the caller behind: it runs in its own session,
-/// holds no descriptor of the caller's, and has /dev/null as its standard
-/// streams. A caller's own caller, waiting for the end of the caller's
-/// output or for its locks, never waits on this child. A child that cannot
-/// detach exits 127 before returning. Linux only.
 pub fn forkDetached() ForkError!ForkResult {
     if (comptime native_os != .linux) return error.UnsupportedPlatform;
     const forked = try fork();
@@ -1195,7 +1289,7 @@ pub fn handoffReap(
 ) ReapHandoffError!void {
     const child_id = child.id orelse
         return error.MissingChildId;
-    const reaper = try sys.thread.spawn(
+    const reaper = try sys_thread.spawn(
         reapChildId,
         .{child_id},
     );
@@ -1344,19 +1438,11 @@ pub fn createOwnProcessGroup() ProcessGroupError!void {
     };
 }
 
-/// What `createOwnSession` found.
 pub const SessionOutcome = enum {
-    /// The caller now leads a new session and the process group within it.
     created,
-    /// The caller already led its process group, so it kept that group.
     already_leader,
 };
 
-/// Makes the calling process lead a new session and process group, so that a
-/// signal aimed at the group or session that started it no longer reaches it.
-/// It has no controlling terminal afterwards. setsid(2) refuses a caller that
-/// already leads its process group; that caller reports `already_leader`, and
-/// its group is already its own.
 pub fn createOwnSession() ProcessGroupError!SessionOutcome {
     const outcome = if (comptime native_os == .linux)
         linux.errno(linux.setsid())
@@ -1371,10 +1457,6 @@ pub fn createOwnSession() ProcessGroupError!SessionOutcome {
     };
 }
 
-/// Ensures a descendant whose parent died still reports its exit to the
-/// supervisor by making the calling process the Linux child subreaper, so
-/// descendants orphaned below it reparent to it and stay reapable. Other
-/// targets refuse with `UnsupportedPlatform`.
 pub fn becomeChildSubreaper() SubreaperError!void {
     if (comptime native_os != .linux) return error.UnsupportedPlatform;
     return switch (linux.errno(linux.prctl(
@@ -1414,7 +1496,7 @@ pub fn processGroupAlive(group_id: ProcessId) ProcessGroupError!bool {
 }
 
 fn processGroupIdInspected(process_id: ProcessId) ProcessGroupError!ProcessId {
-    return sys.process.inspect.group(process_id) catch |err| switch (err) {
+    return sys_inspect.group(process_id) catch |err| switch (err) {
         error.ProcessNotFound => error.ProcessNotFound,
         error.PermissionDenied => error.PermissionDenied,
         else => error.UnsupportedPlatform,
@@ -1476,26 +1558,14 @@ pub fn waitNoHang(child_id: Child.Id) !?WaitNoHangOutcome {
 
 pub const WaitAnyMode = enum { block, poll };
 
-/// One wait for any child. `running` comes only from a poll.
 pub const WaitAnyResult = union(enum) {
     reaped: WaitAnyNoHangOutcome,
-    /// Children remain, and none has ended.
     running,
-    /// The caller has no child left.
     none,
 };
 
-/// Linux `__WALL`: wait for every child whatever signal its exit raises, not
-/// only those whose exit raises SIGCHLD.
 const linux_wait_all: u32 = 0x40000000;
 
-/// Reaps the next child of the caller to end, including a descendant adopted
-/// by a child subreaper. `block` waits for one; `poll` returns `running`
-/// instead of waiting. An interrupted wait retries. On Linux the wait covers
-/// children whose exit raises a signal other than SIGCHLD, so `none` means
-/// that no child of any kind is left. The caller must own every child wait in
-/// this process; a child cloned with another exit signal is reaped here too,
-/// so its owner must not wait for it separately.
 pub fn waitAny(mode: WaitAnyMode) !WaitAnyResult {
     if (comptime native_os == .windows or
         native_os == .wasi or
@@ -1511,7 +1581,7 @@ pub fn waitAny(mode: WaitAnyMode) !WaitAnyResult {
     while (true) {
         var status: i32 = undefined;
         var child_usage: posix.rusage = undefined;
-        const rc = system.wait4(-1, &status, flags, &child_usage);
+        const rc = system.wait4(-1, &status, @intCast(flags), &child_usage);
         switch (posix.errno(rc)) {
             .SUCCESS => {
                 if (rc == 0) return .running;
@@ -1530,10 +1600,6 @@ pub fn waitAny(mode: WaitAnyMode) !WaitAnyResult {
     }
 }
 
-/// Reaps one exited child of the caller, including a descendant adopted by a
-/// child subreaper. The caller must own every child wait in this process and
-/// route a returned direct child's outcome to its owner. No ready child and
-/// no children both return null; an interrupted wait retries, as `waitAny`.
 pub fn waitAnyNoHang() !?WaitAnyNoHangOutcome {
     return switch (try waitAny(.poll)) {
         .reaped => |reaped| reaped,
@@ -1554,14 +1620,33 @@ pub fn currentResourceUsage() ResourceUsage {
     );
 }
 
+pub fn childrenResourceUsage() ResourceUsage {
+    if (comptime native_os == .windows or
+        native_os == .wasi or
+        native_os == .freestanding)
+    {
+        return .{};
+    }
+    const result = resourceUsage(
+        .getrusage_children,
+        posix.getrusage(posix.rusage.CHILDREN),
+    );
+    std.debug.assert(result.source == .getrusage_children);
+    return result;
+}
+
 fn resourceUsage(source: ResourceUsageSource, usage: posix.rusage) ResourceUsage {
     return .{
         .source = source,
         .maxrss_kib = normalizeMaxRss(usage.maxrss, is_darwin),
         .user_s = timevalSeconds(usage.utime),
         .system_s = timevalSeconds(usage.stime),
+        .user_us = timevalMicroseconds(usage.utime),
+        .system_us = timevalMicroseconds(usage.stime),
         .minor_page_faults = linuxResourceCount(usage.minflt),
         .major_page_faults = linuxResourceCount(usage.majflt),
+        .block_inputs = linuxResourceCount(usage.inblock),
+        .block_outputs = linuxResourceCount(usage.oublock),
         .voluntary_context_switches = linuxResourceCount(usage.nvcsw),
         .involuntary_context_switches = linuxResourceCount(usage.nivcsw),
     };
@@ -1644,7 +1729,26 @@ fn darwinTermination(code: c_int, status: u32) Termination {
 }
 
 pub fn run(allocator: std.mem.Allocator, io: anytype, options: RunOptions) RunError!RunResult {
+    try refuseNulInRequest(options);
+    try keepNullCloseOnExec(io);
     return std.process.run(allocator, io, options);
+}
+
+fn refuseNulInRequest(options: anytype) error{InvalidArgument}!void {
+    for (options.argv) |argument| try refuseNul(argument);
+    switch (options.cwd) {
+        .path => |path| try refuseNul(path),
+        .inherit, .dir => {},
+    }
+    switch (options.exe) {
+        .explicit => |explicit| try refuseNul(explicit.path),
+        .detect, .search, .path, .file => {},
+    }
+    if (options.environ_map) |map| for (map.values()) |value| try refuseNul(value);
+}
+
+fn refuseNul(bytes: []const u8) error{InvalidArgument}!void {
+    if (std.mem.indexOfScalar(u8, bytes, 0) != null) return error.InvalidArgument;
 }
 
 pub fn executableDirPathAlloc(allocator: std.mem.Allocator) ExecutablePathAllocError![]u8 {
@@ -1652,16 +1756,27 @@ pub fn executableDirPathAlloc(allocator: std.mem.Allocator) ExecutablePathAllocE
 }
 
 pub fn executablePathAlloc(allocator: std.mem.Allocator) ExecutablePathAllocError![:0]u8 {
+    if (comptime native_os == .wasi) return firstArgument(allocator);
     return std.process.executablePathAlloc(std.Options.debug_io, allocator);
+}
+
+fn firstArgument(allocator: std.mem.Allocator) ExecutablePathAllocError![:0]u8 {
+    const wasi = std.os.wasi;
+    var count: usize = 0;
+    var size: usize = 0;
+    if (wasi.args_sizes_get(&count, &size) != .SUCCESS or count == 0) return error.FileNotFound;
+    const pointers = try allocator.alloc([*:0]u8, count);
+    defer allocator.free(pointers);
+    const bytes = try allocator.alloc(u8, size);
+    defer allocator.free(bytes);
+    if (wasi.args_get(pointers.ptr, bytes.ptr) != .SUCCESS) return error.FileNotFound;
+    return allocator.dupeSentinel(u8, std.mem.span(pointers[0]), 0);
 }
 
 pub fn exit(code: u8) noreturn {
     std.process.exit(code);
 }
 
-/// Ends the calling thread alone, leaving the process's other threads to run.
-/// A thread-group leader that calls it stays a zombie until the last of them
-/// exits. Linux only.
 pub fn exitThread(code: u8) noreturn {
     if (comptime native_os != .linux) @compileError("exitThread is Linux only");
     linux.exit(code);
@@ -1707,7 +1822,19 @@ pub fn signalChildId(child_id: Child.Id, signal: ChildSignal) ChildSignalError!v
 pub fn signalChildGroup(child_id: Child.Id, signal: ChildSignal) ChildSignalError!void {
     return switch (comptime childSignalPolicy()) {
         .unsupported => error.UnsupportedPlatform,
-        .linux_syscall, .posix_host => signalChildId(-child_id, signal),
+        .linux_syscall => signalChildId(-child_id, signal),
+        .posix_host => signalChildGroupPosix(child_id, signal),
+    };
+}
+
+fn signalChildGroupPosix(child_id: Child.Id, signal: ChildSignal) ChildSignalError!void {
+    signalChildId(-child_id, signal) catch |err| switch (err) {
+        error.PermissionDenied => {
+            if (comptime native_os != .macos) return err;
+            var members: [group_census_capacity]ProcessId = undefined;
+            if (sys_inspect.groupRunning(child_id, &members) catch true) return err;
+        },
+        else => return err,
     };
 }
 
@@ -1850,6 +1977,11 @@ fn timevalSeconds(value: @TypeOf(@as(posix.rusage, undefined).utime)) f64 {
     return @as(f64, @floatFromInt(value.sec)) + @as(f64, @floatFromInt(value.usec)) / 1_000_000.0;
 }
 
+fn timevalMicroseconds(value: @TypeOf(@as(posix.rusage, undefined).utime)) ?u64 {
+    if (value.sec < 0 or value.usec < 0) return null;
+    return @as(u64, @intCast(value.sec)) * std.time.us_per_s + @as(u64, @intCast(value.usec));
+}
+
 fn linuxResourceCount(value: anytype) ?u64 {
     if (comptime native_os != .linux) return null;
     return if (value >= 0) @intCast(value) else null;
@@ -1898,10 +2030,6 @@ const DescriptorIsolationFixture = struct {
     }
 };
 
-/// Runs as the forked child: it starts in the test's group, as a process an
-/// SSH daemon starts without its own group does. It exits zero when the first
-/// call creates a session it leads, outside that group, and the second call
-/// reports `already_leader`, with a distinct code for each check that fails.
 fn sessionChild() noreturn {
     const pid: ProcessId = linux.getpid();
     const inherited: ProcessId = @intCast(linux.getpgid(0));
@@ -1915,11 +2043,67 @@ fn sessionChild() noreturn {
     linux.exit_group(0);
 }
 
-/// Runs as the child the test forks to prove both settings survive to the exec.
-/// The child hands the call a path no file occupies, which fails the exec at
-/// the last step and leaves the process alive with both settings applied, then
-/// reads both back from the kernel and exits zero when both hold, with a
-/// distinct code for each check that fails.
+const randomization_without_cat = 77;
+const persona_uname26: usize = 0x0020000;
+
+fn randomizationChild() noreturn {
+    const before = linux.syscall1(.personality, 0xffffffff);
+    if (linux.errno(linux.syscall1(.personality, (before & 0xffffffff) | persona_uname26)) != .SUCCESS) {
+        linux.exit_group(221);
+    }
+    disableAddressRandomization() catch linux.exit_group(222);
+    const persona = linux.syscall1(.personality, 0xffffffff);
+    if (persona & persona_no_randomize == 0 or persona & persona_uname26 == 0) linux.exit_group(223);
+    var stacks: [2]u64 = undefined;
+    for (&stacks) |*stack| {
+        var buffer: [4096]u8 = undefined;
+        const text = catPersonaAndStat(&buffer) orelse linux.exit_group(224);
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        const shown = std.fmt.parseUnsigned(usize, lines.next() orelse "", 16) catch linux.exit_group(225);
+        if (shown & persona_no_randomize == 0 or shown & persona_uname26 == 0) linux.exit_group(226);
+        const stat = lines.next() orelse linux.exit_group(227);
+        const close = std.mem.lastIndexOfScalar(u8, stat, ')') orelse linux.exit_group(227);
+        var fields = std.mem.tokenizeScalar(u8, stat[close + 1 ..], ' ');
+        for (0..25) |_| _ = fields.next() orelse linux.exit_group(227);
+        stack.* = std.fmt.parseUnsigned(u64, fields.next() orelse "", 10) catch linux.exit_group(227);
+    }
+    if (stacks[0] != stacks[1]) linux.exit_group(228);
+    linux.exit_group(0);
+}
+
+fn catPersonaAndStat(buffer: []u8) ?[]const u8 {
+    var pipe: [2]i32 = undefined;
+    if (linux.errno(linux.pipe2(&pipe, .{})) != .SUCCESS) return null;
+    const pid = system.fork();
+    if (posix.errno(pid) != .SUCCESS) return null;
+    if (pid == 0) {
+        _ = linux.dup2(pipe[1], 1);
+        _ = linux.close(pipe[0]);
+        const argv = [_:null]?[*:0]const u8{ "/bin/cat", "/proc/self/personality", "/proc/self/stat" };
+        const environment = [_:null]?[*:0]const u8{};
+        const result = linux.execve(argv[0].?, &argv, &environment);
+        linux.exit_group(if (linux.errno(result) == .NOENT) randomization_without_cat else 230);
+    }
+    _ = linux.close(pipe[1]);
+    var length: usize = 0;
+    while (length < buffer.len) {
+        const read = linux.read(pipe[0], buffer[length..].ptr, buffer.len - length);
+        if (linux.errno(read) == .INTR) continue;
+        if (linux.errno(read) != .SUCCESS or read == 0) break;
+        length += read;
+    }
+    _ = linux.close(pipe[0]);
+    var status: i32 = undefined;
+    while (linux.errno(linux.wait4(@intCast(pid), &status, 0, null)) == .INTR) {}
+    const decoded: u32 = @bitCast(status);
+    if (!linux.W.IFEXITED(decoded)) return null;
+    switch (linux.W.EXITSTATUS(decoded)) {
+        0 => return buffer[0..length],
+        randomization_without_cat => linux.exit_group(randomization_without_cat),
+        else => return null,
+    }
+}
+
 fn stackLimitChild() noreturn {
     const bytes: u64 = 16 * 1024;
     const argv = [_:null]?[*:0]const u8{"/nonexistent/stack-limit-probe"};
@@ -1938,8 +2122,39 @@ fn padding(offset: usize, alignment: usize) usize {
     return std.mem.alignForward(usize, offset, alignment) - offset;
 }
 
-/// Runs as the forked parent: it binds a child that blocks reading the held pipe, reports the
-/// child's pid, and exits without waiting for it.
+const inherited_null_script =
+    "for d in /proc/$$/fd/*; do n=${d##*/}; " ++
+    "[ \"$n\" -gt 2 ] && [ \"$(readlink \"$d\")\" = /dev/null ] && echo \"$n\"; done; exit 0";
+
+fn inheritedNulls(io: std.Io, child: *Child, storage: []u8) ![]const u8 {
+    defer killAndReap(child, io);
+    var buffer: [64]u8 = undefined;
+    var reader = child.stdout.?.readerStreaming(io, &buffer);
+    const length = try reader.interface.readSliceShort(storage);
+    return storage[0..length];
+}
+
+fn expectNulRefused(request: SpawnOptions) !void {
+    try std.testing.expectError(error.InvalidArgument, spawn(std.testing.io, request));
+    try std.testing.expectError(error.InvalidArgument, run(std.testing.allocator, std.testing.io, .{
+        .exe = request.exe,
+        .argv = request.argv,
+        .cwd = request.cwd,
+        .environ_map = request.environ_map,
+    }));
+    try std.testing.expectError(
+        error.InvalidArgument,
+        spawnWithin(std.testing.io, std.testing.allocator, request, testDeadline()),
+    );
+    if (comptime native_os != .linux) return;
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try std.testing.expectError(
+        error.InvalidArgument,
+        spawnInto(std.testing.io, std.testing.allocator, request, temporary.dir.handle, testDeadline()),
+    );
+}
+
 fn boundHost(stdin: posix.fd_t, report: posix.fd_t) noreturn {
     var scratch: [64]u8 = undefined;
     var pointers: [4]?[*:0]const u8 = undefined;
@@ -1958,53 +2173,45 @@ fn boundHost(stdin: posix.fd_t, report: posix.fd_t) noreturn {
 }
 
 fn testDeadline() i128 {
-    return sys.time.nanoTimestamp() + 5 * std.time.ns_per_s;
+    return time.nanoTimestamp() + 5 * std.time.ns_per_s;
 }
 
-/// Forks a child that stands in for one between its clone and its exec: it
-/// claims the exec when `claims` is set, then waits to be killed.
 fn stalledStart(claims: bool) !IntoStarted {
     const pipe = try intoPipe();
-    const claim_page = try sys.memory.mapSharedAnonymous(@sizeOf(u32), .{ .read = true, .write = true });
+    const claim_page = try sys_memory.mapSharedAnonymous(@sizeOf(u32), .{ .read = true, .write = true });
     const claim: *u32 = @ptrCast(claim_page.ptr);
     claim.* = claim_open;
-    const pid = linux.fork();
-    if (linux.errno(pid) != .SUCCESS) return error.ForkFailed;
+    const pid = system.fork();
+    if (posix.errno(pid) != .SUCCESS) return error.ForkFailed;
     if (pid == 0) {
         if (claims) _ = @cmpxchgStrong(u32, claim, claim_open, claim_exec, .seq_cst, .seq_cst);
         while (true) _ = linux.pause();
     }
     _ = linux.close(pipe[1]);
-    // The parent waits for the claim, as a real exec would follow it.
-    if (claims) while (@atomicLoad(u32, claim, .seq_cst) != claim_exec) sys.time.sleepNanoseconds(std.time.ns_per_ms);
+    if (claims) while (@atomicLoad(u32, claim, .seq_cst) != claim_exec) time.sleepNanoseconds(std.time.ns_per_ms);
     return .{ .pid = @intCast(pid), .failure = pipe[0], .claim = claim, .stdin = null, .stdout = null, .stderr = null };
 }
 
-/// Opens the test process's own control group, which accepts a child when the
-/// host runs the unified hierarchy and the group is a leaf. Null elsewhere.
-fn ownGroupForTest() ?sys.cgroup.Group {
-    var storage: [sys.cgroup.membership_bytes_max]u8 = undefined;
-    const path = switch (sys.cgroup.membership(&storage) catch return null) {
+fn ownGroupForTest() ?sys_cgroup.Group {
+    var storage: [sys_cgroup.membership_bytes_max]u8 = undefined;
+    const path = switch (sys_cgroup.membership(&storage) catch return null) {
         .unified => |value| value,
         .none => return null,
     };
     var joined: [std.fs.max_path_bytes]u8 = undefined;
-    const absolute = std.fmt.bufPrint(&joined, "{s}{s}", .{ sys.cgroup.mount_point, path }) catch
+    const absolute = std.fmt.bufPrint(&joined, "{s}{s}", .{ sys_cgroup.mount_point, path }) catch
         return null;
-    return sys.cgroup.Group.open(absolute) catch null;
+    return sys_cgroup.Group.open(absolute) catch null;
 }
 
-// dash clears its signal mask at startup and blocks every signal around each
-// vfork, so the mask is read by a direct exec of grep instead (see
-// `mask_probe`).
 const into_probe =
+    \\echo "arg0 $(/usr/bin/tr '\0' '\n' < /proc/$$/cmdline | /usr/bin/head -n 1)"
     \\echo "cwd $(pwd -P)"
     \\echo "pgid $(/usr/bin/cut -d' ' -f5 /proc/$$/stat) self $$"
     \\for f in /proc/$$/fd/*; do printf 'fd %s %s\n' "${f##*/}" "$(/usr/bin/readlink "$f" | /usr/bin/sed 's/:\[.*//')"; done
     \\/usr/bin/env | LC_ALL=C /usr/bin/sort
 ;
 
-/// grep leaves its signal mask and dispositions as exec left them.
 const mask_probe = [_][]const u8{ "/usr/bin/grep", "-E", "^(SigBlk|SigIgn|SigCgt):", "/proc/self/status" };
 
 const IntoOutcome = union(enum) {
@@ -2012,19 +2219,23 @@ const IntoOutcome = union(enum) {
     failure: anyerror,
 };
 
-/// Runs one spawn and returns its output. For the shell probe it first checks
-/// that the child leads its own process group, then blanks the child's pid,
-/// the one line two children cannot share.
+const IntoRoute = union(enum) {
+    spawn,
+    within,
+    into: posix.fd_t,
+};
+
 fn runIntoCase(
     io: std.Io,
-    group: ?posix.fd_t,
+    route: IntoRoute,
     options: SpawnOptions,
     storage: []u8,
 ) !IntoOutcome {
-    var child = (if (group) |descriptor|
-        spawnInto(io, std.testing.allocator, options, descriptor, testDeadline())
-    else
-        spawn(io, options)) catch |err| return .{ .failure = err };
+    var child = (switch (route) {
+        .spawn => spawn(io, options),
+        .within => spawnWithin(io, std.testing.allocator, options, testDeadline()),
+        .into => |group| spawnInto(io, std.testing.allocator, options, group, testDeadline()),
+    }) catch |err| return .{ .failure = err };
     defer killAndReap(&child, io);
     var count: usize = 0;
     while (true) {
@@ -2057,30 +2268,211 @@ fn runIntoCase(
 const IntoCase = struct {
     name: []const u8,
     argv: []const []const u8,
-    /// The parent's PATH, which resolves `argv[0]`.
     parent_path: [:0]const u8,
-    /// The child map's PATH, or no map at all: the child then gets the
-    /// parent's environment.
     child_path: ?[]const u8 = "/nonexistent-child-path",
     stdin: SpawnOptions.StdIo = .ignore,
-    /// The probe must fail with this error through both spawns.
+    exe: std.process.ReplaceOptions.Exe = .detect,
+    expand_arg0: std.process.ArgExpansion = .no_expand,
+    inherit_dirs: []const std.Io.Dir = &.{},
+    inherit_files: []const std.Io.File = &.{},
+    shows: []const []const u8 = &.{},
     expected: ?anyerror = null,
+    needs_execveat: bool = false,
 };
 
-/// Opens the cwd handle at the lowest free number from `minimum`, which must
-/// be `minimum` itself when `exact`, places a program there, and checks that
-/// the child entered the directory and reads the program at that number.
-fn placeOverCwd(minimum: posix.fd_t, exact: bool) !void {
+const spawn_execveat = native_os == .linux and (!builtin.link_libc or (builtin.target.isGnuLibC() and
+    builtin.target.os.version_range.linux.glibc.order(.{ .major = 2, .minor = 34, .patch = 0 }) != .lt));
+
+fn expectStartsAsSpawn(group: ?posix.fd_t) !void {
+    const route: IntoRoute = if (group) |descriptor| .{ .into = descriptor } else .within;
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try temporary.dir.createDirPath(std.testing.io, "tools");
+    {
+        var script = try temporary.dir.createFile(std.testing.io, "tools/probe", .{ .permissions = .fromMode(0o755) });
+        defer script.close(std.testing.io);
+        try script.writeStreamingAll(std.testing.io, "#!/bin/sh\n" ++ into_probe ++ "\n");
+        var plain = try temporary.dir.createFile(std.testing.io, "tools/plain", .{ .permissions = .fromMode(0o644) });
+        plain.close(std.testing.io);
+    }
+    var inherited = try temporary.dir.createFile(std.testing.io, "inherited", .{});
+    defer inherited.close(std.testing.io);
+    try fd.setInheritOnExec(inherited.handle);
+    var sealed = try temporary.dir.createFile(std.testing.io, "sealed", .{});
+    defer sealed.close(std.testing.io);
+    try std.testing.expect(try fd.closeOnExec(sealed.handle));
+    var tools = try temporary.dir.openDir(std.testing.io, "tools", .{});
+    defer tools.close(std.testing.io);
+    try std.testing.expect(try fd.closeOnExec(tools.handle));
+    var plain = try temporary.dir.openFile(std.testing.io, "tools/plain", .{});
+    defer plain.close(std.testing.io);
+    var bin = try std.Io.Dir.openDirAbsolute(std.testing.io, "/bin", .{});
+    defer bin.close(std.testing.io);
+    var shell = try std.Io.Dir.openFileAbsolute(std.testing.io, "/bin/sh", .{});
+    defer shell.close(std.testing.io);
+
+    var blocked = linux.sigemptyset();
+    linux.sigaddset(&blocked, linux.SIG.USR1);
+    var previous_mask: linux.sigset_t = undefined;
+    try std.testing.expectEqual(@as(usize, 0), linux.sigprocmask(linux.SIG.BLOCK, &blocked, &previous_mask));
+    defer _ = linux.sigprocmask(linux.SIG.SETMASK, &previous_mask, null);
+    const ignore: linux.Sigaction = .{ .handler = .{ .handler = linux.SIG.IGN }, .mask = linux.sigemptyset(), .flags = 0 };
+    var previous_action: linux.Sigaction = undefined;
+    try std.testing.expectEqual(@as(usize, 0), linux.sigaction(linux.SIG.USR2, &ignore, &previous_action));
+    defer _ = linux.sigaction(linux.SIG.USR2, &previous_action, null);
+
+    const probe = [_][]const u8{ "sh", "-c", into_probe };
+    const named = [_][]const u8{ "tiny-spawn-into-named", "-c", into_probe };
+    const cases = [_]IntoCase{
+        .{ .name = "PATH search uses the parent's PATH", .argv = &probe, .parent_path = "/usr/bin:/bin", .shows = &.{"arg0 sh\n"} },
+        .{ .name = "direct exec", .argv = &.{ "/bin/sh", "-c", into_probe }, .parent_path = "/nonexistent" },
+        .{ .name = "empty PATH components", .argv = &probe, .parent_path = "::/nonexistent::/usr/bin:/bin:" },
+        .{ .name = "relative PATH entry", .argv = &.{"probe"}, .parent_path = "tools" },
+        .{ .name = "closed stdin", .argv = &probe, .parent_path = "/usr/bin:/bin", .stdin = .close },
+        .{ .name = "parent environment", .argv = &probe, .parent_path = "/usr/bin:/bin", .child_path = null },
+        .{ .name = "absent program", .argv = &.{"tiny-spawn-into-absent"}, .parent_path = "/usr/bin:/bin", .expected = error.FileNotFound },
+        .{ .name = "absent path", .argv = &.{"/nonexistent/tiny-spawn-into"}, .parent_path = "/usr/bin", .expected = error.FileNotFound },
+        .{ .name = "file without execute permission", .argv = &.{"tools/plain"}, .parent_path = "/usr/bin", .expected = error.AccessDenied },
+        .{ .name = "PATH entry without execute permission", .argv = &.{"plain"}, .parent_path = "tools", .expected = error.AccessDenied },
+        .{ .name = "expansion names the program found along PATH", .argv = &probe, .parent_path = "/nonexistent:/bin", .expand_arg0 = .expand, .shows = &.{"arg0 /bin/sh\n"} },
+        .{ .name = "search follows PATH for a relative path", .argv = &.{"tools/probe"}, .parent_path = "/nonexistent:.", .exe = .search },
+        .{ .name = "search does not run a relative path PATH misses", .argv = &.{"tools/probe"}, .parent_path = "/nonexistent", .exe = .search, .expected = error.FileNotFound },
+        .{ .name = "search runs an absolute path", .argv = &.{ "/bin/sh", "-c", into_probe }, .parent_path = "/nonexistent", .exe = .search },
+        .{ .name = "a directory exe resolves argv[0] under it", .argv = &probe, .parent_path = "/nonexistent", .exe = .{ .path = bin } },
+        .{ .name = "an explicit exe runs whatever argv[0] names", .argv = &named, .parent_path = "/nonexistent", .exe = .{ .explicit = .{ .dir = bin, .path = "sh" } }, .shows = &.{"arg0 tiny-spawn-into-named\n"} },
+        .{ .name = "an explicit absolute exe ignores its directory", .argv = &named, .parent_path = "/nonexistent", .exe = .{ .explicit = .{ .dir = tools, .path = "/bin/sh" } } },
+        .{ .name = "an explicit exe that is absent", .argv = &named, .parent_path = "/usr/bin:/bin", .exe = .{ .explicit = .{ .dir = tools, .path = "absent" } }, .expected = error.FileNotFound },
+        .{ .name = "a script under a sealed directory is out of its interpreter's reach", .argv = &.{"probe"}, .parent_path = "/nonexistent", .exe = .{ .explicit = .{ .dir = tools, .path = "probe" } }, .expected = error.FileNotFound, .needs_execveat = true },
+        .{ .name = "a script under an inherited directory runs", .argv = &.{"probe"}, .parent_path = "/nonexistent", .exe = .{ .explicit = .{ .dir = tools, .path = "probe" } }, .inherit_dirs = &.{tools}, .shows = &.{"/tools\n"} },
+        .{ .name = "a file exe runs the open program", .argv = &named, .parent_path = "/nonexistent", .exe = .{ .file = shell }, .shows = &.{"arg0 tiny-spawn-into-named\n"} },
+        .{ .name = "a file exe without execute permission", .argv = &named, .parent_path = "/usr/bin:/bin", .exe = .{ .file = plain }, .expected = error.AccessDenied },
+        .{ .name = "an inherited file reaches the child", .argv = &probe, .parent_path = "/usr/bin:/bin", .inherit_files = &.{sealed}, .shows = &.{"/sealed\n"} },
+        .{ .name = "an inherited directory reaches the child", .argv = &probe, .parent_path = "/usr/bin:/bin", .inherit_dirs = &.{tools}, .shows = &.{"/tools\n"} },
+    };
+    const refused = for (cases) |case| {
+        errdefer std.debug.print("start case ({s}): {s}\n", .{ @tagName(route), case.name });
+        var path_storage: [256]u8 = undefined;
+        const path_entry = try std.fmt.bufPrintSentinel(&path_storage, "PATH={s}", .{case.parent_path}, 0);
+        const parent_entries = [_:null]?[*:0]const u8{ path_entry.ptr, "ZIG_PROGRESS=9", "TINY_SPAWN_INTO_PARENT=1" };
+        var threaded = std.Io.Threaded.init(std.testing.allocator, .{
+            .environ = .{ .block = .{ .slice = &parent_entries } },
+        });
+        defer threaded.deinit();
+        const io = threaded.io();
+        var environment = std.process.Environ.Map.init(std.testing.allocator);
+        defer environment.deinit();
+        if (case.child_path) |child_path| try environment.put("PATH", child_path);
+        try environment.put("TINY_SPAWN_INTO_PROBE", "1");
+        try environment.put("ZIG_PROGRESS", "9");
+        const options: SpawnOptions = .{
+            .exe = case.exe,
+            .argv = case.argv,
+            .cwd = .{ .dir = temporary.dir },
+            .environ_map = if (case.child_path == null) null else &environment,
+            .expand_arg0 = case.expand_arg0,
+            .stdin = case.stdin,
+            .stdout = .pipe,
+            .stderr = .inherit,
+            .inherit_dirs = case.inherit_dirs,
+            .inherit_files = case.inherit_files,
+            .pgid = 0,
+        };
+        var spawned_storage: [16 * 1024]u8 = undefined;
+        var started_storage: [16 * 1024]u8 = undefined;
+        const spawned = try runIntoCase(io, .spawn, options, &spawned_storage);
+        const started = try runIntoCase(io, route, options, &started_storage);
+        if (started == .failure and started.failure == error.CgroupJoinRefused) break true;
+        if (case.needs_execveat and !spawn_execveat) {
+            try std.testing.expectEqual(IntoOutcome{ .failure = case.expected.? }, started);
+            continue;
+        }
+        try std.testing.expectEqualDeep(spawned, started);
+        if (case.expected) |expected| {
+            try std.testing.expectEqual(IntoOutcome{ .failure = expected }, spawned);
+            continue;
+        }
+        try std.testing.expect(spawned == .output);
+        const text = spawned.output;
+        try std.testing.expect(std.mem.indexOf(u8, text, "ZIG_PROGRESS") == null);
+        try std.testing.expect(std.mem.indexOf(u8, text, "/inherited\n") != null);
+        if (case.inherit_files.len == 0) try std.testing.expect(std.mem.indexOf(u8, text, "/sealed\n") == null);
+        if (case.inherit_dirs.len == 0) try std.testing.expect(std.mem.indexOf(u8, text, "/tools\n") == null);
+        for (case.shows) |shown| try std.testing.expect(std.mem.indexOf(u8, text, shown) != null);
+        if (case.child_path) |child_path| {
+            try std.testing.expect(std.mem.indexOf(u8, text, "TINY_SPAWN_INTO_PROBE=1\n") != null);
+            var expected_storage: [256]u8 = undefined;
+            const expected = try std.fmt.bufPrint(&expected_storage, "\nPATH={s}\n", .{child_path});
+            try std.testing.expect(std.mem.indexOf(u8, text, expected) != null);
+        } else {
+            try std.testing.expect(std.mem.indexOf(u8, text, "TINY_SPAWN_INTO_PARENT=1\n") != null);
+        }
+    } else false;
+    if (refused) return error.SkipZigTest;
+    var status_storage: [16 * 1024]u8 = undefined;
+    const status = try readThreadStatus(&status_storage);
+    const blocked_line = try statusLine(status, "SigBlk");
+    const ignored_line = try statusLine(status, "SigIgn");
+    try std.testing.expect(try statusSet(blocked_line) & signalBit(linux.SIG.USR1) != 0);
+    try std.testing.expect(try statusSet(ignored_line) & signalBit(linux.SIG.USR2) != 0);
+    const mask_options: SpawnOptions = .{ .argv = &mask_probe, .stdin = .ignore, .stdout = .pipe, .pgid = 0 };
+    var spawned_storage: [4096]u8 = undefined;
+    var started_storage: [4096]u8 = undefined;
+    const spawned = try runIntoCase(std.testing.io, .spawn, mask_options, &spawned_storage);
+    const started = try runIntoCase(std.testing.io, route, mask_options, &started_storage);
+    try std.testing.expectEqualStrings(blocked_line, try statusLine(spawned.output, "SigBlk"));
+    try std.testing.expectEqualStrings(ignored_line, try statusLine(spawned.output, "SigIgn"));
+    try std.testing.expectEqualStrings(spawned.output, started.output);
+}
+
+fn readThreadStatus(storage: []u8) ![]const u8 {
+    const opened = linux.open("/proc/thread-self/status", .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+    if (linux.errno(opened) != .SUCCESS) return error.ProbeReadFailed;
+    const descriptor: linux.fd_t = @intCast(opened);
+    defer _ = linux.close(descriptor);
+    var count: usize = 0;
+    while (true) {
+        if (count == storage.len) return error.ProbeOutputTooLarge;
+        const rc = linux.read(descriptor, storage[count..].ptr, storage.len - count);
+        switch (linux.errno(rc)) {
+            .SUCCESS => if (rc == 0) break else {
+                count += rc;
+            },
+            .INTR => continue,
+            else => return error.ProbeReadFailed,
+        }
+    }
+    return storage[0..count];
+}
+
+fn statusLine(status: []const u8, comptime field: []const u8) ![]const u8 {
+    var lines = std.mem.splitScalar(u8, status, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.startsWith(u8, line, field ++ ":\t")) return line;
+    }
+    return error.ProbeShape;
+}
+
+fn statusSet(line: []const u8) !u64 {
+    const tab = std.mem.indexOfScalar(u8, line, '\t') orelse return error.ProbeShape;
+    return std.fmt.parseUnsigned(u64, line[tab + 1 ..], 16);
+}
+
+fn signalBit(signal: linux.SIG) u64 {
+    return @as(u64, 1) << @intCast(@backingInt(signal) - 1);
+}
+
+fn placeOverCwd(reserved: ?posix.fd_t) !void {
     var temporary = std.testing.tmpDir(.{});
     defer temporary.cleanup();
     var path_storage: [std.fs.max_path_bytes]u8 = undefined;
     const length = try temporary.dir.realPath(std.testing.io, &path_storage);
     const program = "placed program bytes";
-    const memory = try sys.fd.sealedMemory("placement-cwd-test", program);
-    defer sys.fd.close(memory);
-    const target = try sys.fd.duplicateAtLeast(temporary.dir.handle, minimum);
-    defer sys.fd.close(target);
-    if (exact) try std.testing.expectEqual(minimum, target);
+    const memory = try fd.sealedMemory("placement-cwd-test", program);
+    defer fd.close(memory);
+    if (reserved) |descriptor| fd.close(descriptor);
+    const target = try fd.duplicateAtLeast(temporary.dir.handle, reserved orelse 200);
+    defer fd.close(target);
+    if (reserved) |descriptor| try std.testing.expectEqual(descriptor, target);
     var number_storage: [16]u8 = undefined;
     const number = try std.fmt.bufPrint(&number_storage, "{d}", .{target});
     var child = try spawnWithinPlaced(std.testing.io, std.testing.allocator, .{
@@ -2105,8 +2497,6 @@ fn placeOverCwd(minimum: posix.fd_t, exact: bool) !void {
     try std.testing.expectEqualStrings(expected, storage[0..count]);
 }
 
-/// Starts `cat` on the descriptor `placement` puts in the child, and returns
-/// what it printed.
 fn placedOutput(placement: Placement, storage: []u8) ![]const u8 {
     var path_storage: [32]u8 = undefined;
     const path = try std.fmt.bufPrint(&path_storage, "/dev/fd/{d}", .{placement.target});
@@ -2125,12 +2515,11 @@ fn placedOutput(placement: Placement, storage: []u8) ![]const u8 {
     return storage[0..count];
 }
 
-/// The free descriptor number of `rank`, counting up from the lowest at zero.
 fn lowestFree(open: posix.fd_t, rank: usize) !posix.fd_t {
     var held: [8]posix.fd_t = undefined;
     std.debug.assert(rank < held.len);
     var count: usize = 0;
-    defer for (held[0..count]) |descriptor| sys.fd.close(descriptor);
-    while (count <= rank) : (count += 1) held[count] = try sys.fd.duplicate(open);
+    defer for (held[0..count]) |descriptor| fd.close(descriptor);
+    while (count <= rank) : (count += 1) held[count] = try fd.duplicate(open);
     return held[rank];
 }

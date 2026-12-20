@@ -1,11 +1,8 @@
-//! Per-process descriptor limits.
-
 const std = @import("std");
 const builtin = @import("builtin");
 const posix = std.posix;
 const control = @import("control.zig");
 
-/// Windows, WASI and freestanding targets have no per-process descriptor limit.
 const has_descriptor_limit = switch (builtin.os.tag) {
     .windows, .wasi, .freestanding => false,
     else => true,
@@ -19,10 +16,6 @@ const is_darwin = switch (builtin.os.tag) {
 pub const DescriptorLimits = struct {
     soft: u64,
     hard: u64,
-    /// The largest soft limit this process may set. Darwin refuses a soft limit
-    /// above `kern.maxfilesperproc`, so there it is the smaller of that and
-    /// `hard`. Root may go up to `kern.maxfiles`, so this bound is conservative
-    /// for root. Other platforms bound the soft limit by `hard` alone.
     ceiling: u64,
 };
 
@@ -44,8 +37,6 @@ pub fn descriptorLimits() DescriptorLimitError!DescriptorLimits {
     };
 }
 
-/// Sets the soft descriptor limit and keeps the hard limit. A soft limit at or
-/// below `ceiling` needs no privilege, and children inherit it.
 pub fn setDescriptorSoftLimit(soft: u64) DescriptorLimitError!void {
     if (comptime !has_descriptor_limit) return error.UnsupportedPlatform;
     const limits = try descriptorLimits();

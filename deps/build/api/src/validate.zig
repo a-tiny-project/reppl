@@ -1,45 +1,42 @@
 const std = @import("std");
 const module_support = @import("module.zig");
 const target_support = @import("target.zig");
+const own = @import("own.zig");
 
-pub fn graph(b: *std.Build) void {
-    var visited: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
-    var test_compiles: std.ArrayListUnmanaged(*std.Build.Step.Compile) = .empty;
-    for (b.top_level_steps.values()) |top_level| {
-        step(b, &visited, &test_compiles, &top_level.step);
-    }
-    step(b, &visited, &test_compiles, &b.install_tls.step);
-    step(b, &visited, &test_compiles, &b.uninstall_tls.step);
-    addTestRootGuards(b, test_compiles.items);
+pub const GuardSteps = struct {
+    compile: ?*std.Build.Step.Compile = null,
+    runs: []const *std.Build.Step.Run = &.{},
+};
+
+pub fn graph(b: *std.Build, declared: []const *std.Build.Step) ?*std.Build.Step.Compile {
+    return graphWithGuards(b, declared).compile;
 }
 
-fn step(
-    b: *std.Build,
-    visited: *std.AutoHashMapUnmanaged(*std.Build.Step, void),
-    test_compiles: *std.ArrayListUnmanaged(*std.Build.Step.Compile),
-    current: *std.Build.Step,
-) void {
-    const entry = visited.getOrPut(b.graph.arena, current) catch @panic("OOM");
-    if (entry.found_existing) return;
-    if (current.cast(std.Build.Step.Compile)) |compile| {
-        compileClosure(b, compile);
-        if (compile.step.owner == b and compile.kind.isTest()) {
-            test_compiles.append(b.graph.arena, compile) catch @panic("OOM");
+pub fn graphWithGuards(b: *std.Build, declared: []const *std.Build.Step) GuardSteps {
+    var tests: std.ArrayList(*std.Build.Step.Compile) = .empty;
+    var validated_roots: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
+    var seen_sources: RootSourceMap = .empty;
+    for (declared) |step| {
+        const compile = step.cast(std.Build.Step.Compile) orelse continue;
+        const root_entry = validated_roots.getOrPut(b.graph.arena, compile.root_module) catch @panic("OOM");
+        if (!root_entry.found_existing) {
+            compileClosure(b, compile, &seen_sources);
+        }
+        if (step.owner == b and compile.kind.isTest()) {
+            tests.append(b.graph.arena, compile) catch @panic("OOM");
         }
     }
-    for (current.dependencies.items) |dependency| {
-        step(b, visited, test_compiles, dependency);
-    }
+    if (tests.items.len == 0) return .{};
+    return addTestRootGuards(b, tests.items);
 }
 
 fn addTestRootGuards(
     b: *std.Build,
     test_compiles: []const *std.Build.Step.Compile,
-) void {
-    if (test_compiles.len == 0) return;
+) GuardSteps {
     const source = b.addWriteFiles().add(
         "tiny-test-root.zig",
-        @embedFile("testroot.zig"),
+        own.bytes(b, "src/testroot.zig"),
     );
     const options = module_support.ModuleOptions.host(b, .debug, "");
     const guard_module = b.createModule(options.createOptionsWithRoot(
@@ -50,10 +47,12 @@ fn addTestRootGuards(
         .name = "tiny-test-root-guard",
         .root_module = guard_module,
     });
+    executable.incremental = false;
     var runs: std.AutoHashMapUnmanaged(
         *std.Build.Module,
         *std.Build.Step.Run,
     ) = .empty;
+    var created: std.ArrayList(*std.Build.Step.Run) = .empty;
     for (test_compiles) |compile| {
         const entry = runs.getOrPut(
             b.graph.arena,
@@ -73,19 +72,71 @@ fn addTestRootGuards(
             run.addFileArg(root_source);
             _ = run.addOutputFileArg("validated");
             entry.value_ptr.* = run;
+            created.append(b.graph.arena, run) catch @panic("OOM");
         }
         compile.step.dependOn(&entry.value_ptr.*.step);
     }
+    return .{ .compile = executable, .runs = created.items };
 }
 
-fn compileClosure(b: *std.Build, compile: *std.Build.Step.Compile) void {
-    var visited: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
-    var modules: std.ArrayListUnmanaged(*std.Build.Module) = .empty;
-    collectModules(b.graph.arena, &visited, &modules, compile.root_module);
-    validateTargetRoles(b, compile, modules.items);
+const RootSourceContext = struct {
+    pub fn hash(_: RootSourceContext, path: std.Build.LazyPath) u64 {
+        var hasher = std.hash.Wyhash.init(0);
+        const tag: u8 = @backingInt(std.meta.activeTag(path));
+        hasher.update(&.{tag});
+        switch (path) {
+            .src_path => |source| {
+                hashSlice(&hasher, source.owner.pkg_hash);
+                hashSlice(&hasher, source.sub_path);
+            },
+            .generated => |generated| {
+                hasher.update(std.mem.asBytes(&generated.index));
+                hasher.update(std.mem.asBytes(&generated.up));
+                hashSlice(&hasher, generated.sub_path);
+            },
+            .cwd_relative => |relative| {
+                hashSlice(&hasher, relative);
+            },
+            .relative => |relative| {
+                const base = @backingInt(relative.base);
+                hasher.update(std.mem.asBytes(&base));
+                hashSlice(&hasher, relative.sub_path);
+            },
+            .dependency => |dependency| {
+                hashSlice(&hasher, dependency.dependency.builder.pkg_hash);
+                hashSlice(&hasher, dependency.sub_path);
+            },
+        }
+        return hasher.final();
+    }
+
+    pub fn eql(_: RootSourceContext, left: std.Build.LazyPath, right: std.Build.LazyPath) bool {
+        return sameLazyPath(left, right);
+    }
+
+    fn hashSlice(hasher: *std.hash.Wyhash, bytes: []const u8) void {
+        hasher.update(std.mem.asBytes(&bytes.len));
+        hasher.update(bytes);
+    }
+};
+
+const RootSourceMap = std.HashMapUnmanaged(
+    std.Build.LazyPath,
+    *std.Build.Module,
+    RootSourceContext,
+    std.hash_map.default_max_load_percentage,
+);
+
+fn compileClosure(
+    b: *std.Build,
+    compile: *std.Build.Step.Compile,
+    seen_sources: *RootSourceMap,
+) void {
+    const modules = compile.root_module.getGraph().modules;
+    validateTargetRoles(b, compile, modules);
     var expected_optimize: ?std.builtin.OptimizeMode = null;
     var expected_optimize_module: ?*std.Build.Module = null;
-    for (modules.items) |module| {
+    for (modules) |module| {
         const actual = module.optimize orelse continue;
         if (expected_optimize == null) {
             expected_optimize = actual;
@@ -109,26 +160,44 @@ fn compileClosure(b: *std.Build, compile: *std.Build.Step.Compile) void {
             );
         }
     }
-    for (modules.items, 0..) |left, left_index| {
-        for (modules.items[left_index + 1 ..]) |right| {
-            if (left == right) continue;
-            if (sameRootSource(left, right)) {
-                std.debug.panic(
-                    "compile step '{s}' contains duplicate modules: source={f}, left={s} ({s}) through {s}, right={s} ({s}) through {s}",
-                    .{
-                        compile.step.name,
-                        left.root_source_file.?,
-                        left.owner.dep_prefix,
-                        optionSummary(b, left.owner),
-                        importPath(b, compile.root_module, left),
-                        right.owner.dep_prefix,
-                        optionSummary(b, right.owner),
-                        importPath(b, compile.root_module, right),
-                    },
-                );
-            }
-        }
+    if (duplicateRootSource(b.graph.arena, seen_sources, modules)) |duplicate| {
+        std.debug.panic(
+            "compile step '{s}' contains duplicate modules: source={f}, left={s} ({s}) through {s}, right={s} ({s}) through {s}",
+            .{
+                compile.step.name,
+                duplicate.left.root_source_file.?,
+                duplicate.left.owner.dep_prefix,
+                optionSummary(b, duplicate.left.owner),
+                importPath(b, compile.root_module, duplicate.left),
+                duplicate.right.owner.dep_prefix,
+                optionSummary(b, duplicate.right.owner),
+                importPath(b, compile.root_module, duplicate.right),
+            },
+        );
     }
+}
+
+const DuplicateModule = struct {
+    left: *std.Build.Module,
+    right: *std.Build.Module,
+};
+
+fn duplicateRootSource(
+    allocator: std.mem.Allocator,
+    seen_sources: *RootSourceMap,
+    modules: []const *std.Build.Module,
+) ?DuplicateModule {
+    seen_sources.clearRetainingCapacity();
+    for (modules) |module| {
+        const root_source = module.root_source_file orelse continue;
+        const entry = seen_sources.getOrPut(allocator, root_source) catch @panic("OOM");
+        if (entry.found_existing) {
+            if (entry.value_ptr.* == module) continue;
+            return .{ .left = entry.value_ptr.*, .right = module };
+        }
+        entry.value_ptr.* = module;
+    }
+    return null;
 }
 
 const TargetMismatch = struct {
@@ -270,12 +339,10 @@ fn sameTarget(
     return target_support.eql(left, right);
 }
 
-fn sameRootSource(
-    left: *std.Build.Module,
-    right: *std.Build.Module,
+fn sameLazyPath(
+    left_path: std.Build.LazyPath,
+    right_path: std.Build.LazyPath,
 ) bool {
-    const left_path = left.root_source_file orelse return false;
-    const right_path = right.root_source_file orelse return false;
     if (std.meta.activeTag(left_path) != right_path) return false;
     return switch (left_path) {
         .src_path => |left_source| blk: {
@@ -311,6 +378,15 @@ fn sameRootSource(
             );
         },
     };
+}
+
+fn sameRootSource(
+    left: *std.Build.Module,
+    right: *std.Build.Module,
+) bool {
+    const left_path = left.root_source_file orelse return false;
+    const right_path = right.root_source_file orelse return false;
+    return sameLazyPath(left_path, right_path);
 }
 
 fn packageEqual(left: *std.Build, right: *std.Build) bool {

@@ -1,0 +1,21 @@
+.{
+    .name = .gpu_host,
+    .version = "26.11.0",
+    .fingerprint = 0x5cabae690dde7e60,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .build_api = .{ .path = "../../../build/api" },
+        .gpu_abi = .{ .path = "../abi" },
+        .gpu_cache = .{ .path = "../cache" },
+        .gpu_core = .{ .path = "../core" },
+        .gpu_driver = .{ .path = "../driver" },
+        .pretty_core = .{ .path = "../../base/pretty/core" },
+        .sys = .{ .path = "../../base/sys" },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "build",
+        "src",
+    },
+}

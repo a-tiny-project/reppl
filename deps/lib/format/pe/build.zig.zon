@@ -1,0 +1,15 @@
+.{
+    .name = .pe,
+    .version = "26.11.0",
+    .fingerprint = 0x533efede7448cc81,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .build_api = .{ .path = "../../../build/api" },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "build",
+        "src",
+    },
+}

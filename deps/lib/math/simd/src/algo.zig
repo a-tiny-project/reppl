@@ -122,6 +122,53 @@ pub fn findIf(comptime D: type, input: []const D.Lane, predicate: anytype) usize
     return input.len;
 }
 
+pub fn findLast(comptime D: type, input: []const D.Lane, value: D.Lane) usize {
+    const broadcast: D.Vector = @splat(value);
+    var end = input.len;
+    while (end >= D.lane_count) : (end -= D.lane_count) {
+        const start = end - D.lane_count;
+        const position = compare.findLastTrue(D, memory.load(D, input[start..]) == broadcast);
+        if (position >= 0) return start + @as(usize, @intCast(position));
+    }
+    if (end != 0) {
+        const matches = (memory.loadN(D, input, end) == broadcast) & construct.firstN(D, end);
+        const position = compare.findLastTrue(D, matches);
+        if (position >= 0) return @intCast(position);
+    }
+    return input.len;
+}
+
+pub fn findLastIf(comptime D: type, input: []const D.Lane, predicate: anytype) usize {
+    var end = input.len;
+    while (end >= D.lane_count) : (end -= D.lane_count) {
+        const start = end - D.lane_count;
+        const value = memory.load(D, input[start..]);
+        const position = compare.findLastTrue(D, predicate.call(D, value));
+        if (position >= 0) return start + @as(usize, @intCast(position));
+    }
+    if (end != 0) {
+        const value = memory.loadN(D, input, end);
+        const matches = predicate.call(D, value) & construct.firstN(D, end);
+        const position = compare.findLastTrue(D, matches);
+        if (position >= 0) return @intCast(position);
+    }
+    return input.len;
+}
+
+pub fn AnyOf(comptime Lane: type, comptime values: []const Lane) type {
+    if (values.len == 0) @compileError("AnyOf needs at least one value");
+    return struct {
+        pub fn call(_: @This(), comptime D: type, value: D.Vector) D.Mask {
+            if (D.Lane != Lane) @compileError("AnyOf lane type differs from the tag's");
+            var matches = value == @as(D.Vector, @splat(values[0]));
+            inline for (values[1..]) |candidate| {
+                matches = matches | (value == @as(D.Vector, @splat(candidate)));
+            }
+            return matches;
+        }
+    };
+}
+
 pub fn equal(comptime D: type, left: []const D.Lane, right: []const D.Lane) bool {
     requireInteger(D.Lane, "equal");
     if (left.len != right.len) return false;
@@ -141,10 +188,6 @@ pub fn equal(comptime D: type, left: []const D.Lane, right: []const D.Lane) bool
     return !@reduce(.Or, first != second);
 }
 
-/// Returns whether every lane of `input` equals `value`, as
-/// `std.mem.allEqual` does. Whole vectors compare with the broadcast value,
-/// and the last vector overlaps lanes already compared. A span shorter than
-/// a vector compares lane by lane.
 pub fn allEqual(comptime D: type, input: []const D.Lane, value: D.Lane) bool {
     if (input.len < D.lane_count) {
         for (input) |lane| {
@@ -165,10 +208,6 @@ pub fn allEqual(comptime D: type, input: []const D.Lane, value: D.Lane) bool {
     return !@reduce(.Or, lanes != broadcast);
 }
 
-/// Returns the index of the first lane where two equal-length spans differ,
-/// or their length when every lane agrees. Whole vectors compare first, and
-/// the last vector overlaps lanes already known equal. A byte span shorter
-/// than a vector compares eight bytes at a time the same way.
 pub fn mismatch(comptime D: type, left: []const D.Lane, right: []const D.Lane) usize {
     requireInteger(D.Lane, "mismatch");
     std.debug.assert(left.len == right.len);
@@ -180,12 +219,6 @@ pub fn mismatch(comptime D: type, left: []const D.Lane, right: []const D.Lane) u
     return left.len;
 }
 
-/// Orders two spans of integer lanes lexicographically, as `std.mem.order`
-/// orders slices. The first differing lane decides, and a span that is a
-/// prefix of the other orders first. Byte spans that share less than a
-/// vector compare as big-endian words, which order as their bytes do. Longer
-/// spans compare vectors out of line, so ordering a short key reserves no
-/// registers for the vector loop.
 pub fn order(comptime D: type, left: []const D.Lane, right: []const D.Lane) std.math.Order {
     requireInteger(D.Lane, "order");
     const shared = @min(left.len, right.len);
@@ -199,8 +232,6 @@ pub fn order(comptime D: type, left: []const D.Lane, right: []const D.Lane) std.
 
 const word_bytes = 8;
 
-/// Orders spans that share at least one vector by their first differing
-/// lane, or by length when one is a prefix of the other.
 noinline fn vectorOrder(
     comptime D: type,
     left: []const D.Lane,
@@ -212,8 +243,6 @@ noinline fn vectorOrder(
     return std.math.order(left.len, right.len);
 }
 
-/// Returns the first differing lane of equal-length spans of at least one
-/// vector, or their length when they agree.
 fn vectorMismatch(comptime D: type, left: []const D.Lane, right: []const D.Lane) usize {
     std.debug.assert(left.len == right.len);
     std.debug.assert(left.len >= D.lane_count);
@@ -226,9 +255,6 @@ fn vectorMismatch(comptime D: type, left: []const D.Lane, right: []const D.Lane)
     return vectorDifference(D, left, right, last) orelse left.len;
 }
 
-/// Returns the first differing lane of the vectors at `start`, or null when
-/// they agree. An or-reduction tests each vector, and only a vector that
-/// differs pays to locate its first differing lane.
 inline fn vectorDifference(
     comptime D: type,
     left: []const D.Lane,
@@ -242,10 +268,6 @@ inline fn vectorDifference(
     return start + compare.findKnownFirstTrue(D, differs);
 }
 
-/// Returns the first differing byte of equal-length spans of at least one
-/// word, or their length when they agree. A little-endian load puts the
-/// first byte in the low bits, so the lowest set bit of a difference names
-/// it.
 fn wordMismatch(left: []const u8, right: []const u8) usize {
     std.debug.assert(left.len == right.len);
     std.debug.assert(left.len >= word_bytes);
@@ -260,9 +282,6 @@ fn wordMismatch(left: []const u8, right: []const u8) usize {
     return left.len;
 }
 
-/// Orders byte spans that share at least one word. A big-endian load puts
-/// the first byte in the high bits, so the first differing word orders the
-/// spans as their first differing byte does.
 fn wordOrder(left: []const u8, right: []const u8) std.math.Order {
     const shared = @min(left.len, right.len);
     std.debug.assert(shared >= word_bytes);
@@ -634,9 +653,6 @@ fn verifySpanOrder(comptime D: type) !void {
     }
 }
 
-/// Makes `right` differ from `left` at `position` by `flip` and order the
-/// other way in every later lane that can. A comparison that lets a later
-/// lane outweigh the first differing one then reports the wrong order.
 fn reverseAfter(
     comptime Lane: type,
     left: []const Lane,

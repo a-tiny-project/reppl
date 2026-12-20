@@ -1,8 +1,9 @@
-const sys = @import("../root.zig");
+const capabilities = @import("../rt/capabilities.zig");
 const types = @import("types.zig");
-const backend = @import("poll.zig");
+const backend = @import("loop.zig");
 
-pub const required_capabilities = sys.capabilities.host(&.{ .descriptors, .event_loop, .networking, .time });
+pub const poll = @import("poll.zig");
+pub const required_capabilities = capabilities.host(&.{ .descriptors, .event_loop, .networking, .time });
 
 pub const AcceptError = types.AcceptError;
 pub const CallbackAction = types.CallbackAction;
@@ -23,6 +24,8 @@ pub const Async = backend.Async;
 pub const Completion = backend.Completion;
 pub const File = backend.File;
 pub const Loop = backend.Loop;
+pub const Shared = @import("shared.zig").Shared;
+pub const Signal = @import("signal.zig").Signal;
 pub const TCP = backend.TCP;
 pub const Timer = backend.Timer;
 pub const UDP = backend.UDP;

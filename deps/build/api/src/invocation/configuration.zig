@@ -1,8 +1,6 @@
 const std = @import("std");
 const invocation = @import("root.zig");
 
-/// Every root build declares the launcher's options through the shared
-/// registration, so a launch that passes them never meets an unknown option.
 pub fn declare(b: *std.Build) void {
     std.debug.assert(b.isRoot());
     _ = b.option(
@@ -17,13 +15,6 @@ pub fn declare(b: *std.Build) void {
     );
 }
 
-/// The configuration cache keys on the record digest the launcher passes, so a
-/// cached graph built from one record never answers for another, and a raw
-/// build, which passes none, never inherits a qualified graph. A digest whose
-/// record is absent, or names other bytes, is a confused launch and fails. A
-/// record this configure cannot qualify, such as one a bootstrap compiler
-/// outside its binding runs, configures unqualified: publication is
-/// withheld, and Zig is never blocked.
 pub fn observe(b: *std.Build) !?invocation.Record {
     std.debug.assert(b.isRoot());
     std.debug.assert(b.available_options_map.contains(invocation.record.option));
@@ -55,10 +46,6 @@ pub fn observe(b: *std.Build) !?invocation.Record {
     };
 }
 
-/// Takes the membership a launcher derived and named in the root's option.
-/// The option keys the configuration cache and the file's name is its digest,
-/// so validation loaders in every package read it without poisoning. A file
-/// that is gone or malformed is passed over, and loaders derive it themselves.
 pub fn adopt(b: *std.Build) void {
     std.debug.assert(b.isRoot());
     std.debug.assert(b.available_options_map.contains(invocation.membership.option));
@@ -75,9 +62,6 @@ pub fn adopt(b: *std.Build) void {
     _ = created.add("membership", loaded.paths);
 }
 
-/// The first generated file anchors one Build owner for this graph, as it does
-/// for the compiler-binding registry, so loaders in every package find the
-/// membership one root holds.
 pub fn membershipOwner(b: *std.Build) *std.Build {
     return if (b.graph.generated_files.items.len == 0)
         b

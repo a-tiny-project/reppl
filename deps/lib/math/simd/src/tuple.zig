@@ -1,5 +1,3 @@
-const std = @import("std");
-
 pub fn create2(comptime D: type, v0: D.Vector, v1: D.Vector) [2]D.Vector {
     return .{ v0, v1 };
 }

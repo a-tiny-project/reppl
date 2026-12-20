@@ -1,9 +1,13 @@
 const std = @import("std");
-const choir = @import("../../../../root.zig");
+const choir = struct {
+    pub const dialects = @import("dialects");
+    pub const ir = @import("core");
+};
 
 const ir = choir.ir;
 const dialects = choir.dialects;
 const binary = @import("module.zig");
+const subgroup = @import("../../subgroup.zig");
 const spirv_ops = @import("ops.zig");
 
 const arith = dialects.arith;
@@ -24,6 +28,8 @@ pub const GLSLstd450 = struct {
     pub const Pow: u32 = 26;
     pub const Exp: u32 = 27;
     pub const Log: u32 = 28;
+    pub const Exp2: u32 = 29;
+    pub const Log2: u32 = 30;
     pub const Sqrt: u32 = 31;
     pub const Fma: u32 = 50;
     pub const FMin: u32 = 37;
@@ -68,7 +74,7 @@ pub fn kindFromName(name: []const u8) ?Kind {
         .bf16 => null,
         .f32 => .f32,
         .f64 => .f64,
-        .index => .u32,
+        .index => @field(Kind, @tagName(@import("../dialect.zig").index_kind)),
     };
 }
 
@@ -108,8 +114,6 @@ pub fn emitConstant(self: anytype, op: *ir.Operation) !void {
 
 pub const BinaryKind = enum { add, sub, mul, div, rem };
 
-/// The opcode for `op_kind` on `kind`, for every pair but a signed `rem`,
-/// which `emitBinaryIds` writes as three instructions.
 fn binaryOpcode(kind: Kind, op_kind: BinaryKind) error{UnsupportedType}!u16 {
     return switch (kind) {
         .f16, .f32, .f64 => switch (op_kind) {
@@ -137,15 +141,6 @@ fn binaryOpcode(kind: Kind, op_kind: BinaryKind) error{UnsupportedType}!u16 {
     };
 }
 
-/// Writes `op_kind` on `kind` and returns the result id. Integer `div` and
-/// `rem` truncate toward zero, as arith folds them. An unsigned `rem`,
-/// `index` included, is OpUMod. A signed `rem` is `a - (a / b) * b` through
-/// OpSDiv, because the Vulkan environment leaves OpSRem and OpSMod undefined
-/// when an operand is negative unless VK_KHR_maintenance8 is enabled, and
-/// the RTX 4090 driver then returns the unsigned remainder. The divisor
-/// obligation belongs to the front end: SPIR-V leaves a zero divisor and
-/// signed MIN / -1 undefined, and arith states both as requirements this
-/// emitter assumes discharged. A float `rem` is refused.
 fn emitBinaryIds(
     self: anytype,
     type_id: u32,
@@ -178,6 +173,7 @@ fn emitOpcode(self: anytype, opcode: u16, type_id: u32, lhs_id: u32, rhs_id: u32
 }
 
 pub fn emitBinaryArith(self: anytype, op: *ir.Operation, kind: BinaryKind) !void {
+    if (kind == .rem) try @import("../../root.zig").requirements.expansion(op, .spirv_signed_rem);
     if (op.operands.items.len != 2) return error.UnsupportedOperation;
     const lhs = op.operands.items[0].value;
     const rhs = op.operands.items[1].value;
@@ -317,22 +313,47 @@ pub fn emitRoundArith(self: anytype, op: *ir.Operation) !void {
     });
     try self.builder.emitNoContraction(abs_id);
 
-    const half_id = try self.getFloatConstant(float_type_id, kind, 0.5);
-    const shifted_id = self.builder.newId();
-    try self.builder.emit(&self.builder.functions, SpirvOp.FAdd, &.{
-        float_type_id,
-        shifted_id,
-        abs_id,
-        half_id,
-    });
-
-    const rounded_abs_id = self.builder.newId();
+    const truncated_id = self.builder.newId();
     try self.builder.emit(&self.builder.functions, SpirvOp.ExtInst, &.{
         float_type_id,
-        rounded_abs_id,
+        truncated_id,
         set_id,
-        GLSLstd450.Floor,
-        shifted_id,
+        GLSLstd450.Trunc,
+        abs_id,
+    });
+    const fraction_id = self.builder.newId();
+    try self.builder.emit(&self.builder.functions, SpirvOp.FSub, &.{
+        float_type_id,
+        fraction_id,
+        abs_id,
+        truncated_id,
+    });
+    try self.builder.emitNoContraction(fraction_id);
+    const half_id = try self.getFloatConstant(float_type_id, kind, 0.5);
+    const bool_type_id = try self.getScalarType(.bool);
+    const carries_id = self.builder.newId();
+    try self.builder.emit(&self.builder.functions, SpirvOp.FOrdGreaterThanEqual, &.{
+        bool_type_id,
+        carries_id,
+        fraction_id,
+        half_id,
+    });
+    const one_id = try self.getFloatConstant(float_type_id, kind, 1.0);
+    const zero_id = try self.getFloatConstant(float_type_id, kind, 0.0);
+    const carry_id = self.builder.newId();
+    try self.builder.emit(&self.builder.functions, SpirvOp.Select, &.{
+        float_type_id,
+        carry_id,
+        carries_id,
+        one_id,
+        zero_id,
+    });
+    const rounded_abs_id = self.builder.newId();
+    try self.builder.emit(&self.builder.functions, SpirvOp.FAdd, &.{
+        float_type_id,
+        rounded_abs_id,
+        truncated_id,
+        carry_id,
     });
     try self.builder.emitNoContraction(rounded_abs_id);
 
@@ -617,6 +638,47 @@ pub fn emitShiftArith(
     try self.bindValue(result, result_id);
 }
 
+fn unsignedKind(kind: Kind) Kind {
+    return switch (kind) {
+        .i8, .u8 => .u8,
+        .i16, .u16 => .u16,
+        .i32, .u32 => .u32,
+        .i64, .u64 => .u64,
+        else => unreachable,
+    };
+}
+
+fn integerCast(self: anytype, value: u32, from: Kind, to: Kind) !u32 {
+    if (from == to) return value;
+    const target = try self.getScalarType(to);
+    if (bitWidth(from) == bitWidth(to)) return emitUnary(self, SpirvOp.Bitcast, target, value);
+    if (isSignedInt(from)) return emitUnary(self, SpirvOp.SConvert, target, value);
+    const unsigned = try self.getScalarType(unsignedKind(to));
+    const converted = try emitUnary(self, SpirvOp.UConvert, unsigned, value);
+    if (unsigned == target) return converted;
+    return emitUnary(self, SpirvOp.Bitcast, target, converted);
+}
+
+pub fn emitPopCount(self: anytype, op: *ir.Operation) !void {
+    if (op.operands.items.len != 1) return error.UnsupportedOperation;
+    const input = op.operands.items[0].value;
+    const result = op.getResult(0) orelse return error.UnsupportedOperation;
+    const kind = kindFromType(result.type) orelse return error.UnsupportedType;
+    if (!isInt(kind) or kindFromType(input.type) != kind) return error.UnsupportedType;
+    const unsigned = unsignedKind(kind);
+    const bits = try integerCast(self, try self.getValue(input), kind, unsigned);
+    const word = try self.getScalarType(.u32);
+    const lo = try integerCast(self, bits, unsigned, .u32);
+    var count = try emitUnary(self, SpirvOp.BitCount, word, lo);
+    if (unsigned == .u64) {
+        const shift = try self.getIntConstant(word, .u32, 32);
+        const upper = try emitBinary(self, SpirvOp.ShiftRightLogical, try self.getScalarType(.u64), bits, shift);
+        const hi = try integerCast(self, upper, .u64, .u32);
+        count = try emitBinary(self, SpirvOp.IAdd, word, count, try emitUnary(self, SpirvOp.BitCount, word, hi));
+    }
+    try self.bindValue(result, try integerCast(self, count, .u32, kind));
+}
+
 pub fn emitUmulhi(self: anytype, op: *ir.Operation) !void {
     if (op.operands.items.len != 2) return error.UnsupportedOperation;
     const lhs = op.operands.items[0].value;
@@ -629,9 +691,16 @@ pub fn emitUmulhi(self: anytype, op: *ir.Operation) !void {
     if (result_kind != lhs_kind or result_kind != rhs_kind) return error.UnsupportedType;
     if (!isInt(result_kind)) return error.UnsupportedType;
 
-    const lhs_id = try self.getValue(lhs);
-    const rhs_id = try self.getValue(rhs);
-    const result_type_id = try self.getTypeForValue(result);
+    const declared = arith.scalarKindFromType(result.type) orelse return error.UnsupportedType;
+    if (arith.scalarBitWidth(declared) >= 2 * bitWidth(result_kind)) {
+        const typ = try self.getScalarType(result_kind);
+        return self.bindValue(result, try self.getIntConstant(typ, result_kind, 0));
+    }
+
+    const unsigned = unsignedKind(result_kind);
+    const lhs_id = try integerCast(self, try self.getValue(lhs), lhs_kind, unsigned);
+    const rhs_id = try integerCast(self, try self.getValue(rhs), rhs_kind, unsigned);
+    const result_type_id = try self.getScalarType(unsigned);
     const pair_type_id = try self.getPairStructType(result_type_id);
 
     const pair_id = self.builder.newId();
@@ -649,7 +718,7 @@ pub fn emitUmulhi(self: anytype, op: *ir.Operation) !void {
         pair_id,
         1,
     });
-    try self.bindValue(result, result_id);
+    try self.bindValue(result, try integerCast(self, result_id, unsigned, result_kind));
 }
 
 pub const MinMaxKind = enum { max, min };
@@ -669,12 +738,11 @@ pub fn emitMinMaxArith(
     const result_type_id = try self.getTypeForValue(result);
 
     const scalar_kind = kindFromType(result.type) orelse return error.UnsupportedType;
-    const ext_opcode: u32 = if (isFloat(scalar_kind))
-        switch (kind_op) {
-            .max => GLSLstd450.NMax,
-            .min => GLSLstd450.NMin,
-        }
-    else if (isSignedInt(scalar_kind))
+    if (isFloat(scalar_kind)) {
+        try self.bindValue(result, try emitFloatMinMaxIds(self, scalar_kind, kind_op, lhs_id, rhs_id));
+        return;
+    }
+    const ext_opcode: u32 = if (isSignedInt(scalar_kind))
         switch (kind_op) {
             .max => GLSLstd450.SMax,
             .min => GLSLstd450.SMin,
@@ -697,8 +765,106 @@ pub fn emitMinMaxArith(
         lhs_id,
         rhs_id,
     });
-    if (isFloat(scalar_kind)) try self.builder.emitNoContraction(result_id);
     try self.bindValue(result, result_id);
+}
+
+pub fn emitFloatMinMaxIds(
+    self: anytype,
+    kind: Kind,
+    kind_op: MinMaxKind,
+    lhs_id: u32,
+    rhs_id: u32,
+) !u32 {
+    const layout = floatBitsLayout(kind) orelse return error.UnsupportedType;
+    const float_type = try self.getScalarType(kind);
+    const bits_type = try self.getScalarType(layout.bits);
+    const bool_type = try self.getScalarType(.bool);
+    const shift = try self.getIntConstant(bits_type, layout.bits, layout.width - 1);
+    const sign = try self.getIntConstant(bits_type, layout.bits, layout.sign);
+    const magnitude = try self.getIntConstant(bits_type, layout.bits, layout.magnitude);
+    const inf = try self.getIntConstant(bits_type, layout.bits, layout.inf);
+    const nan = try self.getIntConstant(bits_type, layout.bits, layout.nan);
+
+    const lhs = try emitUnary(self, SpirvOp.Bitcast, bits_type, lhs_id);
+    const rhs = try emitUnary(self, SpirvOp.Bitcast, bits_type, rhs_id);
+    const lhs_key = try emitOrderKey(self, bits_type, lhs, shift, sign);
+    const rhs_key = try emitOrderKey(self, bits_type, rhs, shift, sign);
+    const lhs_first = try emitBinary(self, SpirvOp.ULessThanEqual, bool_type, lhs_key, rhs_key);
+    const ordered = switch (kind_op) {
+        .min => try emitSelectIds(self, bits_type, lhs_first, lhs, rhs),
+        .max => try emitSelectIds(self, bits_type, lhs_first, rhs, lhs),
+    };
+    const lhs_nan = try emitIsNanBits(self, bits_type, bool_type, lhs, magnitude, inf);
+    const rhs_nan = try emitIsNanBits(self, bits_type, bool_type, rhs, magnitude, inf);
+    const rhs_fixed = try emitSelectIds(self, bits_type, rhs_nan, lhs, ordered);
+    const lhs_fixed = try emitSelectIds(self, bits_type, lhs_nan, rhs, rhs_fixed);
+    const both_nan = try emitBinary(self, SpirvOp.LogicalAnd, bool_type, lhs_nan, rhs_nan);
+    const bits = try emitSelectIds(self, bits_type, both_nan, nan, lhs_fixed);
+    return emitUnary(self, SpirvOp.Bitcast, float_type, bits);
+}
+
+const FloatBitsLayout = struct {
+    bits: Kind,
+    width: i64,
+    sign: i64,
+    magnitude: i64,
+    inf: i64,
+    nan: i64,
+};
+
+fn floatBitsLayout(kind: Kind) ?FloatBitsLayout {
+    const format: subgroup.FloatFormat, const scalar: dialects.arith.ScalarKind = switch (kind) {
+        .f16 => .{ .f16, .f16 },
+        .f32 => .{ .f32, .f32 },
+        .f64 => .{ .f64, .f64 },
+        else => return null,
+    };
+    const nan: u64 = dialects.arith.canonicalNanBits(scalar);
+    const minus_inf: u64 = subgroup.floatIdentityBits(.max, format).?;
+    const sign: u64 = subgroup.floatIdentityBits(.add, format).?;
+    const inf: u64 = subgroup.floatIdentityBits(.min, format).?;
+    std.debug.assert(minus_inf == sign | inf);
+    return .{
+        .bits = switch (kind) {
+            .f16 => .u16,
+            .f32 => .u32,
+            else => .i64,
+        },
+        .width = bitWidth(kind),
+        .sign = @bitCast(sign),
+        .magnitude = @bitCast(subgroup.magnitudeBits(format)),
+        .inf = @intCast(inf),
+        .nan = @intCast(nan),
+    };
+}
+
+fn emitOrderKey(self: anytype, bits_type: u32, bits: u32, shift: u32, sign: u32) !u32 {
+    const spread = try emitBinary(self, SpirvOp.ShiftRightArithmetic, bits_type, bits, shift);
+    const flip = try emitBinary(self, SpirvOp.BitwiseOr, bits_type, spread, sign);
+    return emitBinary(self, SpirvOp.BitwiseXor, bits_type, bits, flip);
+}
+
+fn emitIsNanBits(self: anytype, bits_type: u32, bool_type: u32, bits: u32, magnitude: u32, inf: u32) !u32 {
+    const abs = try emitBinary(self, SpirvOp.BitwiseAnd, bits_type, bits, magnitude);
+    return emitBinary(self, SpirvOp.UGreaterThan, bool_type, abs, inf);
+}
+
+fn emitUnary(self: anytype, opcode: u16, type_id: u32, operand: u32) !u32 {
+    const id = self.builder.newId();
+    try self.builder.emit(&self.builder.functions, opcode, &.{ type_id, id, operand });
+    return id;
+}
+
+fn emitBinary(self: anytype, opcode: u16, type_id: u32, lhs: u32, rhs: u32) !u32 {
+    const id = self.builder.newId();
+    try self.builder.emit(&self.builder.functions, opcode, &.{ type_id, id, lhs, rhs });
+    return id;
+}
+
+pub fn emitSelectIds(self: anytype, type_id: u32, condition: u32, then_id: u32, else_id: u32) !u32 {
+    const id = self.builder.newId();
+    try self.builder.emit(&self.builder.functions, SpirvOp.Select, &.{ type_id, id, condition, then_id, else_id });
+    return id;
 }
 
 pub fn emitCast(self: anytype, op: *ir.Operation) !void {
@@ -748,7 +914,6 @@ pub fn emitCast(self: anytype, op: *ir.Operation) !void {
         const bool_type_id = try self.getScalarType(.bool);
         const result_id = self.builder.newId();
         if (isFloat(input_kind)) {
-            // Unordered, so a NaN reads true, as a CPU's `x != 0` does.
             const zero = try self.getFloatConstant(try self.getScalarType(input_kind), input_kind, 0.0);
             try self.builder.emit(&self.builder.functions, SpirvOp.FUnordNotEqual, &.{
                 bool_type_id,
@@ -769,12 +934,10 @@ pub fn emitCast(self: anytype, op: *ir.Operation) !void {
         return;
     }
 
-    const opcode: u16 = if (isInt(input_kind) and isInt(result_kind)) blk: {
-        if (bitWidth(input_kind) == bitWidth(result_kind)) {
-            break :blk SpirvOp.Bitcast;
-        }
-        break :blk if (isSignedInt(input_kind)) SpirvOp.SConvert else SpirvOp.UConvert;
-    } else if (isFloat(input_kind) and isFloat(result_kind)) blk: {
+    if (isInt(input_kind) and isInt(result_kind)) {
+        return self.bindValue(result, try integerCast(self, input_id, input_kind, result_kind));
+    }
+    const opcode: u16 = if (isFloat(input_kind) and isFloat(result_kind)) blk: {
         break :blk SpirvOp.FConvert;
     } else if (isInt(input_kind) and isFloat(result_kind)) blk: {
         break :blk if (isSignedInt(input_kind)) SpirvOp.ConvertSToF else SpirvOp.ConvertUToF;
@@ -838,8 +1001,6 @@ pub fn emitCmp(self: anytype, op: *ir.Operation) !void {
 
     const opcode: u16 = if (isFloat(kind)) switch (pred) {
         .eq => SpirvOp.FOrdEqual,
-        // IEEE's `!=` is the one unordered comparison: true when either
-        // operand is a NaN.
         .ne => SpirvOp.FUnordNotEqual,
         .lt, .slt, .ult => SpirvOp.FOrdLessThan,
         .le, .sle, .ule => SpirvOp.FOrdLessThanEqual,
@@ -1008,14 +1169,8 @@ pub const FloatBits = struct {
 
 pub fn floatConstantBits(kind: Kind, value: f64) ?FloatBits {
     switch (kind) {
-        .f16 => {
-            const bits: u16 = @bitCast(@as(f16, @floatCast(value)));
-            return .{ .word0 = @as(u32, bits), .word1 = 0, .word_count = 1 };
-        },
-        .f32 => {
-            const bits: u32 = @bitCast(@as(f32, @floatCast(value)));
-            return .{ .word0 = bits, .word1 = 0, .word_count = 1 };
-        },
+        .f16 => return .{ .word0 = dialects.arith.scalar.float16Bits(value), .word1 = 0, .word_count = 1 },
+        .f32 => return .{ .word0 = dialects.arith.scalar.float32Bits(value), .word1 = 0, .word_count = 1 },
         .f64 => {
             const bits: u64 = @bitCast(value);
             return .{ .word0 = @intCast(bits & 0xffffffff), .word1 = @intCast(bits >> 32), .word_count = 2 };

@@ -1,6 +1,6 @@
 const std = @import("std");
 const alloc_arena = @import("alloc_arena");
-const ir = @import("../core/root.zig");
+const ir = @import("core");
 const effects = ir.interfaces.effects;
 
 pub const attr_names = struct {
@@ -85,6 +85,8 @@ pub const FuncDialect = struct {
         .getEntryBlock = getFunctionEntryBlock,
         .getArgumentCount = getFunctionArgumentCount,
         .getResultCount = getFunctionResultCount,
+        .getArgumentType = getFunctionArgumentType,
+        .getResultType = getFunctionResultType,
     };
 
     const call_vtable = ir.interfaces.CallOpInterface.VTable{
@@ -275,6 +277,7 @@ pub const FuncDialect = struct {
             .interfaces = &.{
                 ir.interfaces.CallOpInterface.entry(&call_vtable),
                 effects.EffectOpInterface.entryFor(.{
+                    .callee_only_incomplete = true,
                     .facts = &.{.{ .requirement = .{
                         .kind = .callee_contract,
                         .subject = .operation,
@@ -331,23 +334,9 @@ pub const FuncDialect = struct {
         }
     };
 
-    /// Crosses into the kernel and answers the one value the kernel returns.
-    ///
-    /// The op belongs to `func` because `func` owns the call boundary. `func.call` names a
-    /// callee the module can see and `func.syscall` names one it cannot, but both carry the
-    /// same shape: arguments in operand order, a register convention the target supplies, and
-    /// a result the callee decides. Nothing here is x86-64. Every Linux port spells this same
-    /// boundary over a number and at most six arguments, so a target dialect would have been
-    /// the wrong home for the operand order and the right home only for the instruction.
-    ///
-    /// Operand 0 is the number and operands 1 through 6 are the kernel's arguments in the
-    /// kernel's order. The effect record is deliberately incomplete: what the kernel reads and
-    /// writes follows from the number, which is an SSA value, so no pass may read the
-    /// enumerated facts as the whole truth.
     pub const SyscallOp = struct {
         op: *ir.Operation,
 
-        /// The kernel reads at most six arguments, so seven operands is the whole shape.
         pub const max_arguments: usize = 6;
 
         const leaf = op_templates.explicitLeaf(@This(), .{
@@ -481,10 +470,7 @@ pub const FuncDialect = struct {
 
         for (input_types, 0..) |typ, index| {
             if (index != 0) try input_type_text.append(allocator, ',');
-            const rendered = try std.fmt.allocPrint(allocator, "{f}", .{typ});
-            errdefer allocator.free(rendered);
-            try input_type_text.appendSlice(allocator, rendered);
-            allocator.free(rendered);
+            try input_type_text.print(allocator, "{f}", .{typ});
         }
 
         try op.setAttr(op_attr_names.input_types_text, try ctx.getStringAttr(input_type_text.items));
@@ -536,8 +522,6 @@ pub const FuncDialect = struct {
         }
     }
 
-    /// The declared shape bounds the operand count, so the verifier only states the two facts
-    /// the shape cannot: a number is present and the kernel's one return value is taken.
     fn verifySyscallOp(op_ptr: *const anyopaque) anyerror!void {
         const op: *ir.Operation = @ptrCast(@alignCast(@constCast(op_ptr)));
         const operand_count = op.operands.items.len;
@@ -547,9 +531,6 @@ pub const FuncDialect = struct {
         if (op.results.items.len != 1) return FuncVerifyError.SyscallMissingResult;
     }
 
-    /// Every backend lowers a `func.return` as the return of its nearest enclosing `func.func`,
-    /// so its operands must be that function's results in count and type. A return with no
-    /// enclosing function has no signature to answer to and is left to the parent's own rules.
     fn verifyReturnOp(op_ptr: *const anyopaque) anyerror!void {
         const op: *const ir.Operation = @ptrCast(@alignCast(op_ptr));
         var parent = op.getParentOp();
@@ -647,6 +628,17 @@ pub const FuncDialect = struct {
         const op: *ir.Operation = @ptrCast(@alignCast(@constCast(op_ptr)));
         return (FuncOp{ .op = op }).getNumResults();
     }
+
+    fn getFunctionArgumentType(op_ptr: *const anyopaque, index: usize) ?ir.Type {
+        const op: *ir.Operation = @ptrCast(@alignCast(@constCast(op_ptr)));
+        return (FuncOp{ .op = op }).getInputType(index);
+    }
+
+    fn getFunctionResultType(op_ptr: *const anyopaque, index: usize) ?ir.Type {
+        const op: *ir.Operation = @ptrCast(@alignCast(@constCast(op_ptr)));
+        const types = op.getResultTypes();
+        return if (index < types.len) types[index] else null;
+    }
 };
 
 const ResourceCounts = struct {
@@ -699,12 +691,9 @@ fn checkFuncConstructorAllocationFailures(allocator: std.mem.Allocator) !void {
     try baseline.expectEqual(&ctx);
 }
 
-/// Verifies a module holding `@answer() -> i64` whose return carries constants of the
-/// `returned` types, and checks that a refusal is blamed on the return.
 fn verifyAnswerReturning(returned: []const @import("arith/root.zig").ScalarKind) !void {
     const arith = @import("arith/root.zig");
     const builtin = @import("builtin.zig");
-    const engine = @import("../diagnostics/engine.zig");
 
     var arena = alloc_arena.Arena.init(std.testing.allocator);
     defer arena.deinit();
@@ -733,7 +722,8 @@ fn verifyAnswerReturning(returned: []const @import("arith/root.zig").ScalarKind)
     try entry.addOperation(ret.op);
 
     ir.verifyOperation(module.op, ir.verify.default_options) catch |err| {
-        try std.testing.expectEqual(ret.op, engine.findFailureOp(module.op, ir.verify.default_options).?);
+        const failure_op = ir.diagnostics.findFailureOp(module.op, ir.verify.default_options);
+        try std.testing.expectEqual(ret.op, failure_op.?);
         return err;
     };
 }

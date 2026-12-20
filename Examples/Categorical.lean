@@ -1,0 +1,39 @@
+module
+
+import RePPL.Inference.Derive
+public import RePPL.Ch.Surface
+meta import RePPL.Inference.Derive
+
+/-! One three-category model. Categories are the reals 0, 1 and 2, the prior
+weighs them 1/4, 1/4 and 1/2, and the likelihood 1, 2 and 3.
+`Tests/Examples/Categorical/Requests.lean` asks every exact request of it. -/
+
+set_option reppl.derive.production true
+
+@[expose] public section
+
+namespace Examples.Categorical
+
+open RePPL.Ch
+
+/-- Three categories from one uniform draw. -/
+ch def prior : Prob ℝ := do
+  let draw ← uniform
+  return if draw < 1/4 then 0 else if draw < 1/2 then 1 else 2
+
+/-- How well each category explains the observation. -/
+ch def likelihood (category : ℝ) : ℝ≥0 :=
+  if category < 1 then 1
+  else if category < 2 then 2
+  else 3
+
+/-- The prior, scored. -/
+ch def model : Measure ℝ := do
+  let category ← prior
+  score (likelihood category)
+  return category
+
+/-- The categories' law given the observation. -/
+ch def posterior : Prob ℝ := promote (normalizeOk model)
+
+end Examples.Categorical

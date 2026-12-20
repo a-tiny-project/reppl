@@ -1,11 +1,15 @@
 const std = @import("std");
-const choir = @import("../../root.zig");
+const choir = struct {
+    pub const backends = @import("backends");
+    pub const bytecode = @import("bytecode");
+    pub const product = @import("product");
+};
 const composition = @import("../root.zig");
 const model = @import("root.zig");
 const verification = @import("verification/root.zig");
 
 const Allocator = std.mem.Allocator;
-const Artifact = choir.backends.artifact.Artifact;
+const Artifact = @import("choir_load").artifact.Artifact;
 const backends = choir.backends;
 const bytecode = choir.bytecode;
 const product = choir.product;
@@ -24,13 +28,12 @@ pub const DiagnosticPath = struct {
     artifact: *const Artifact,
 };
 
-/// Owns the serializable whole-program product: source contracts, fragments, and variants.
-/// `init` clones its source module so the result has one independent lifetime.
 pub const CompositionModule = struct {
     allocator: Allocator,
     source_module: source.PartitionedModule,
     fragments: std.ArrayList(model.Fragment) = .empty,
     variants: std.ArrayList(model.CompositionVariant) = .empty,
+    linkage: ?model.Linkage = null,
 
     pub fn init(allocator: Allocator, partitioned: *const source.PartitionedModule) Allocator.Error!CompositionModule {
         return .{
@@ -40,6 +43,7 @@ pub const CompositionModule = struct {
     }
 
     pub fn deinit(self: *CompositionModule) void {
+        if (self.linkage) |*value| value.deinit();
         var variant_index = self.variants.items.len;
         while (variant_index != 0) {
             variant_index -= 1;
@@ -59,7 +63,7 @@ pub const CompositionModule = struct {
     pub fn addFragment(self: *CompositionModule, spec: model.FragmentSpec) (Allocator.Error || VerificationError)!void {
         if (self.fragment(spec.id) != null) return error.DuplicateFragment;
         const partition_value = self.source_module.partition(spec.partition) orelse return error.MissingPartition;
-        if (partition_value.pipeline != spec.pipeline) return error.PipelineMismatch;
+        if (!partition_value.pipeline.eql(spec.pipeline)) return error.PipelineMismatch;
         if (!partition_value.product.eql(spec.pipeline_input.ref)) return error.ProductIdentityMismatch;
         try verification.verifyFragmentSpec(spec);
         var fragment_value = try model.Fragment.init(self.allocator, spec);
@@ -76,6 +80,14 @@ pub const CompositionModule = struct {
 
     pub fn verify(self: *const CompositionModule) VerificationError!void {
         try verification.verifyModule(self);
+    }
+
+    pub fn setLinkage(self: *CompositionModule, spec: model.linkage.Spec) VerificationError!void {
+        var value = try model.Linkage.init(self.allocator, spec);
+        errdefer value.deinit();
+        try value.verify(&self.source_module);
+        if (self.linkage) |*old| old.deinit();
+        self.linkage = value;
     }
 
     pub fn fragment(self: *const CompositionModule, id: source.FragmentId) ?*const model.Fragment {

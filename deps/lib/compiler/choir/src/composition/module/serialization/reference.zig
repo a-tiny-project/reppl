@@ -1,11 +1,8 @@
 const std = @import("std");
-const product = @import("../../../product/root.zig");
+const product = @import("product");
 const serialization = @import("root.zig");
 const format = serialization.format;
 
-/// Distinct compiler manifests in order of first use. A record names one by
-/// index, so a stream carries each manifest once and mirrors the interning the
-/// import store performs, instead of repeating those bytes per record.
 pub const Manifests = struct {
     values: [format.max_compiler_manifests][]const u8 = undefined,
     count: usize = 0,
@@ -83,8 +80,6 @@ pub fn readAddress(reader: *format.Reader) serialization.DeserializeError!produc
     return address;
 }
 
-/// The result borrows metadata from the store. Deserialization cannot recreate
-/// a sealed revision or the in-process entitlement attached to its receipt.
 pub fn readRecord(
     owner: *product.revision.Store,
     reader: *format.Reader,

@@ -1,5 +1,6 @@
 const std = @import("std");
 const build_api = @import("build_api");
+const sys_build = @import("sys");
 
 pub fn build(b: *std.Build) void {
     const target = build_api.standardTargets(b).product;
@@ -17,7 +18,7 @@ pub fn build(b: *std.Build) void {
         .target = module_options.target,
         .optimize = module_options.optimize,
     });
-    const sys_mod = sysModule(sys_dep, module_options.target.result);
+    const sys_mod = sys_build.module(sys_dep, module_options.target.result);
 
     const simd_mod = b.addModule(
         "simd",
@@ -50,17 +51,6 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&browserish_identity_check.step);
 }
 
-fn sysModule(
-    dependency: *std.Build.Dependency,
-    target: std.Target,
-) *std.Build.Module {
-    return dependency.module(if (target.cpu.arch.isWasm() and
-        target.os.tag == .freestanding)
-        "sys_no_libc"
-    else
-        "sys");
-}
-
 fn addBrowserishIdentityCheck(
     b: *std.Build,
 ) *std.Build.Step.Compile {
@@ -80,7 +70,7 @@ fn addBrowserishIdentityCheck(
         .target = target,
         .optimize = options.optimize,
     });
-    const sys = sysModule(sys_dependency, target.result);
+    const sys = sys_build.module(sys_dependency, target.result);
     const simd = b.createModule(options.createOptions(b, "src/root.zig", &.{
         .{ .name = "alloc_phase", .module = alloc_phase },
         .{ .name = "sys", .module = sys },

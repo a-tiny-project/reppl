@@ -45,7 +45,7 @@ pub const TraitIds = struct {
     ) InsertError!void {
         if (self.contains(id)) return error.DuplicateTrait;
         try self.storage.append(allocator, id);
-        std.mem.sort(TraitId, self.storage.valuesMut(), {}, lessThan);
+        std.mem.sortUnstable(TraitId, self.storage.valuesMut(), {}, lessThan);
     }
 
     pub fn values(self: *const TraitIds) []const TraitId {
@@ -91,9 +91,8 @@ pub const TraitRegistry = struct {
         allocator: std.mem.Allocator,
         entry: TraitEntry,
     ) RegisterError!void {
-        const gop = try self.traits.getOrPut(allocator, entry.id);
-        if (gop.found_existing) return error.DuplicateTrait;
-        gop.value_ptr.* = entry.vtable;
+        if (self.traits.contains(entry.id)) return error.DuplicateTrait;
+        try self.traits.putNoClobber(allocator, entry.id, entry.vtable);
     }
 
     pub fn lookup(self: *const TraitRegistry, id: TraitId) ?*const TraitVTable {

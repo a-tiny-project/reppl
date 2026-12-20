@@ -1,8 +1,6 @@
 const std = @import("std");
-const alloc_observe = @import("alloc_observe");
 const alloc_phase = @import("alloc_phase");
-const ir = @import("../../core/root.zig");
-const dialects = @import("../../dialects/root.zig");
+const ir = @import("core");
 
 const Allocator = std.mem.Allocator;
 const effects = ir.interfaces.effects;
@@ -505,7 +503,7 @@ pub fn hasCandidateShape(op: *ir.Operation) bool {
 }
 
 const testing = std.testing;
-const test_dialect = @import("../../dialects/fixture/root.zig");
+const test_dialect = @import("dialects_fixture");
 
 fn buildTestContext(allocator: Allocator) !ir.Context {
     var ctx = try ir.Context.init(allocator, ir.Context.Limits.testing);

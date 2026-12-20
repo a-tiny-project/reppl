@@ -41,13 +41,18 @@ pub fn linkNativeWindowing(module: *std.Build.Module, target: std.Target) void {
             module.linkFramework("Foundation", .{});
             module.linkFramework("CoreGraphics", .{});
             module.linkFramework("QuartzCore", .{});
+            module.linkFramework("IOSurface", .{});
         },
         else => {},
     }
 }
 
+fn appleFrameworksAvailable(module: *std.Build.Module) bool {
+    return module.owner.graph.host.result.os.tag == .macos or module.owner.graph.search_prefixes.items.len > 0;
+}
+
 pub fn linkAppleMetal(module: *std.Build.Module, target: std.Target) void {
-    if (target.os.tag != .macos) return;
+    if (target.os.tag != .macos or !appleFrameworksAvailable(module)) return;
     module.linkFramework("Metal", .{});
     module.linkFramework("Foundation", .{});
     module.linkFramework("QuartzCore", .{});
@@ -57,6 +62,12 @@ pub fn linkAppleAudio(module: *std.Build.Module, target: std.Target) void {
     if (target.os.tag != .macos) return;
     module.linkFramework("AudioToolbox", .{});
     module.linkFramework("CoreAudio", .{});
+}
+
+pub fn linkAppleMidi(module: *std.Build.Module, target: std.Target) void {
+    if (target.os.tag != .macos) return;
+    module.linkFramework("CoreMIDI", .{});
+    module.linkFramework("CoreFoundation", .{});
 }
 
 pub fn linkAppleGameController(module: *std.Build.Module, target: std.Target) void {
@@ -87,6 +98,10 @@ pub fn addThreadLocalPointer(
         \\
         \\pub inline fn store(new_value: ?*anyopaque) void {
         \\    value = new_value;
+        \\}
+        \\
+        \\pub inline fn address() *?*anyopaque {
+        \\    return &value;
         \\}
         \\
     );

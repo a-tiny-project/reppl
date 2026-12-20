@@ -64,14 +64,6 @@ pub fn parseStartToken(value: []const u8) ?Start {
 pub const Info = struct {
     parent_pid: ProcessId,
     start: Start,
-    /// Whether any thread of the process still runs. A process whose leader
-    /// thread exited while others run is alive; one whose last thread exited
-    /// is not, though its parent has yet to reap it.
     alive: bool,
-    /// Resident memory that belongs to this process alone, or null when the
-    /// platform does not report it. Pages that processes share, such as a
-    /// memory-mapped file, are left out: a sum of resident sets over a process
-    /// tree counts each shared page once per process that maps it, and the
-    /// kernel can reclaim clean file pages under pressure.
     private_bytes: ?u64,
 };

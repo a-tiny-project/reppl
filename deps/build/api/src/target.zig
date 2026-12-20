@@ -4,6 +4,11 @@ pub const Targets = struct {
     product: std.Build.ResolvedTarget,
     host: std.Build.ResolvedTarget,
 
+    pub fn sameOsAndArch(targets: Targets) bool {
+        return targets.product.result.os.tag == targets.host.result.os.tag and
+            targets.product.result.cpu.arch == targets.host.result.cpu.arch;
+    }
+
     pub fn rolesCoincide(targets: Targets) bool {
         return eql(targets.product, targets.host);
     }

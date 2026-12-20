@@ -1,19 +1,24 @@
 const std = @import("std");
-const choir = @import("../../../root.zig");
+const choir = struct {
+    pub const backends = @import("../../root.zig");
+    pub const dialects = @import("dialects");
+    pub const ir = @import("core");
+    pub const passes = @import("passes");
+};
 
 const ir = choir.ir;
 const rewrite = ir.rewrite;
 const passes = choir.passes;
 const dialects = choir.dialects;
 const backends = choir.backends;
-const gpu = @import("../../../dialects/gpu/root.zig");
+const gpu = @import("dialects").gpu;
+const lowering = @import("../lowering.zig");
 const nvptx = @import("dialect.zig");
 
 const Pass = passes.Pass;
 const PassContext = passes.PassContext;
 const PassResult = passes.PassResult;
 
-const ConversionTarget = passes.ConversionTarget;
 const RewritePatternSet = rewrite.RewritePatternSet;
 const RewritePattern = rewrite.RewritePattern;
 const PatternRewriter = rewrite.PatternRewriter;
@@ -29,12 +34,9 @@ const Scope = gpu.Scope;
 pub const gpu_to_nvptx_pass_name = "gpu-to-nvptx";
 pub const gpu_to_nvptx_pass_description = "Lower GPU + memref ops to NVPTX dialect";
 
-fn conversionPatternSpec(root_op_name: []const u8) rewrite.RewritePatternSpec {
-    return .{
-        .name = root_op_name,
-        .root_op_name = root_op_name,
-    };
-}
+const conversionPatternSpec = lowering.conversionPatternSpec;
+const getDimensionAttr = lowering.getDimensionAttr;
+const getScopeAttr = lowering.getScopeAttr;
 
 pub const illegal_ops = [_][]const u8{
     GpuDialect.ThreadIdxOp.operation_name,
@@ -54,12 +56,16 @@ pub const illegal_ops = [_][]const u8{
     GpuDialect.WarpReduceOp.operation_name,
     GpuDialect.WarpScanOp.operation_name,
     GpuDialect.MmaSyncOp.operation_name,
+    GpuDialect.ClockOp.operation_name,
+    GpuDialect.GlobalTimerOp.operation_name,
     GpuDialect.FenceOp.operation_name,
     GpuDialect.CpAsyncSharedOp.operation_name,
     GpuDialect.CpAsyncCommitOp.operation_name,
     GpuDialect.CpAsyncWaitOp.operation_name,
     MemrefDialect.LoadOp.operation_name,
     MemrefDialect.StoreOp.operation_name,
+    MemrefDialect.AtomicLoadOp.operation_name,
+    MemrefDialect.AtomicStoreOp.operation_name,
     MemrefDialect.AtomicRmwOp.operation_name,
     MemrefDialect.AtomicCasOp.operation_name,
 };
@@ -92,27 +98,21 @@ pub const conversion_pattern_entries = [_]backends.ConversionPatternEntry{
     .{ .spec = conversionPatternSpec(GpuDialect.WarpReduceOp.operation_name), .rewrite = rewriteWarpReduce },
     .{ .spec = conversionPatternSpec(GpuDialect.WarpScanOp.operation_name), .rewrite = rewriteWarpScan },
     .{ .spec = conversionPatternSpec(GpuDialect.MmaSyncOp.operation_name), .rewrite = rewriteMmaSync },
+    .{ .spec = conversionPatternSpec(GpuDialect.ClockOp.operation_name), .rewrite = rewriteClock },
+    .{ .spec = conversionPatternSpec(GpuDialect.GlobalTimerOp.operation_name), .rewrite = rewriteGlobalTimer },
     .{ .spec = conversionPatternSpec(GpuDialect.FenceOp.operation_name), .rewrite = rewriteFence },
     .{ .spec = conversionPatternSpec(GpuDialect.CpAsyncSharedOp.operation_name), .rewrite = rewriteCpAsyncShared },
     .{ .spec = conversionPatternSpec(GpuDialect.CpAsyncCommitOp.operation_name), .rewrite = rewriteCpAsyncCommit },
     .{ .spec = conversionPatternSpec(GpuDialect.CpAsyncWaitOp.operation_name), .rewrite = rewriteCpAsyncWait },
     .{ .spec = conversionPatternSpec(MemrefDialect.LoadOp.operation_name), .rewrite = rewriteMemrefLoad },
     .{ .spec = conversionPatternSpec(MemrefDialect.StoreOp.operation_name), .rewrite = rewriteMemrefStore },
+    .{ .spec = conversionPatternSpec(MemrefDialect.AtomicLoadOp.operation_name), .rewrite = rewriteMemrefAtomicLoad },
+    .{ .spec = conversionPatternSpec(MemrefDialect.AtomicStoreOp.operation_name), .rewrite = rewriteMemrefAtomicStore },
     .{ .spec = conversionPatternSpec(MemrefDialect.AtomicRmwOp.operation_name), .rewrite = rewriteMemrefAtomicRmw },
     .{ .spec = conversionPatternSpec(MemrefDialect.AtomicCasOp.operation_name), .rewrite = rewriteMemrefAtomicCas },
 };
 
-fn conversionPatternSpecs() [conversion_pattern_entries.len]rewrite.RewritePatternSpec {
-    comptime {
-        var specs: [conversion_pattern_entries.len]rewrite.RewritePatternSpec = undefined;
-        for (conversion_pattern_entries, 0..) |entry, index| {
-            specs[index] = entry.spec;
-        }
-        return specs;
-    }
-}
-
-pub const conversion_patterns = conversionPatternSpecs();
+pub const conversion_patterns = lowering.conversionPatternSpecs(conversion_pattern_entries);
 
 pub const target_spec = backends.TargetSpec{
     .name = "nvptx",
@@ -129,7 +129,7 @@ pub const target_spec = backends.TargetSpec{
 
 pub fn createGpuToNvptxPass() Pass {
     return .{
-        .name = gpu_to_nvptx_pass_name,
+        .name = .of(gpu_to_nvptx_pass_name),
         .description = gpu_to_nvptx_pass_description,
         .run_fn = runGpuToNvptx,
         .mutation_scope = .isolated,
@@ -144,56 +144,20 @@ pub const pass_registration = passes.PassRegistration{
 };
 
 fn runGpuToNvptx(ctx: *PassContext) PassResult {
-    ir.dialects.loadDialectSpec(ctx.ir_ctx, NvptxDialect.spec) catch return .failure;
-
-    var target = ConversionTarget.init(ctx.allocator);
-    defer target.deinit();
-    target_spec.applyLegality(&target) catch return .failure;
-
-    const had_illegal_ops = containsIllegalOps(ctx.op, &target);
-
-    var patterns = RewritePatternSet.init(ctx.allocator);
-    defer patterns.deinit();
-
-    for (conversion_pattern_entries) |entry| {
-        patterns.add(RewritePattern.init(entry.spec, entry.rewrite)) catch return .failure;
-    }
-
-    const result = passes.conversion.applyFullConversion(ctx.allocator, ctx.ir_ctx, ctx.op, &target, &patterns);
-    if (result == .failure) return .failure;
-
-    if (had_illegal_ops) ctx.markModified();
-    return .success;
-}
-
-fn containsIllegalOps(op: *ir.Operation, target: *const ConversionTarget) bool {
-    if (target.isIllegal(op)) return true;
-    for (op.regions.items) |*region| {
-        var block_iter = region.getBlocks();
-        while (block_iter.next()) |block| {
-            var current: ?*ir.Operation = @ptrCast(@alignCast(block.operations.head));
-            while (current) |child| {
-                if (containsIllegalOps(child, target)) return true;
-                current = child.next_op;
-            }
-        }
-    }
-    return false;
+    return lowering.runTargetConversion(
+        ctx,
+        NvptxDialect.spec,
+        target_spec,
+        &conversion_pattern_entries,
+        "loading the nvptx dialect",
+        "declaring the nvptx conversion's legality",
+        "adding the nvptx conversion's patterns",
+    );
 }
 
 fn setDialectAttr(rewriter: *PatternRewriter, op: *ir.Operation, name: []const u8, dialect: []const u8, payload: []const u8) !void {
     const attr = try rewriter.ir_ctx.getDialectAttr(dialect, payload);
     try rewriter.setAttr(op, name, attr);
-}
-
-fn getDimensionAttr(op: *const ir.Operation) ?Dimension {
-    const dialect_attr = op.getAttrAs(ir.Attribute.DialectAttr, "dim") orelse return null;
-    return Dimension.fromString(dialect_attr.payload);
-}
-
-fn getScopeAttr(op: *const ir.Operation) ?Scope {
-    const dialect_attr = op.getAttrAs(ir.Attribute.DialectAttr, "scope") orelse return null;
-    return Scope.fromString(dialect_attr.payload);
 }
 
 fn rewriteThreadIdx(op: *ir.Operation, rewriter: *PatternRewriter) rewrite.PatternResult {
@@ -388,29 +352,55 @@ fn rewriteWarpScan(op: *ir.Operation, rewriter: *PatternRewriter) rewrite.Patter
 fn rewriteMmaSync(op: *ir.Operation, rewriter: *PatternRewriter) rewrite.PatternResult {
     const mma = GpuDialect.MmaSyncOp{ .op = op };
     const shape = mma.getShape() orelse return .failure;
-    if (op.operands.items.len != 10 or op.getNumResults() != 4) return .failure;
+    const precision = mma.getPrecision() orelse return .failure;
+    const acc = precision.accCount();
+    if (op.operands.items.len != 6 + acc or op.getNumResults() != acc) return .failure;
     var state = ir.Operation.State.initStatic(NvptxDialect.MmaSyncOp.operation_name, op.location);
-    state.addOperands(&.{
-        mma.getA(0), mma.getA(1), mma.getA(2), mma.getA(3),
-        mma.getB(0), mma.getB(1), mma.getC(0), mma.getC(1),
-        mma.getC(2), mma.getC(3),
-    });
-    state.addTypes(&.{
-        op.getResult(0).?.type,
-        op.getResult(1).?.type,
-        op.getResult(2).?.type,
-        op.getResult(3).?.type,
-    });
+    var operand_buf: [10]*ir.Value = undefined;
+    var type_buf: [4]ir.Type = undefined;
+    for (0..4) |i| operand_buf[i] = mma.getA(i);
+    for (0..2) |i| operand_buf[4 + i] = mma.getB(i);
+    for (0..acc) |i| {
+        operand_buf[6 + i] = mma.getC(i);
+        type_buf[i] = op.getResult(i).?.type;
+    }
+    state.addOperands(operand_buf[0 .. 6 + acc]);
+    state.addTypes(type_buf[0..acc]);
     var shape_buf: [32]u8 = undefined;
     const shape_str = shape.toString(shape_buf[0..]) catch return .failure;
     const shape_attr = rewriter.ir_ctx.getDialectAttr("nvptx.mma_shape", shape_str) catch return .failure;
-    state.addAttributes(&.{.{ .name = "shape", .value = shape_attr }});
+    if (precision != .tf32_f32) {
+        const prec_attr = rewriter.ir_ctx.getDialectAttr("nvptx.mma_precision", precision.toString()) catch return .failure;
+        state.addAttributes(&.{
+            .{ .name = "shape", .value = shape_attr },
+            .{ .name = "precision", .value = prec_attr },
+        });
+    } else {
+        state.addAttributes(&.{.{ .name = "shape", .value = shape_attr }});
+    }
     _ = rewriter.replaceOpWithNewOp(op, state) catch return .failure;
     return .success;
 }
 
+fn rewriteClock(op: *ir.Operation, rewriter: *PatternRewriter) rewrite.PatternResult {
+    return rewriteGpuRegister(op, rewriter, NvptxDialect.ClockOp.operation_name);
+}
+
+fn rewriteGlobalTimer(op: *ir.Operation, rewriter: *PatternRewriter) rewrite.PatternResult {
+    return rewriteGpuRegister(op, rewriter, NvptxDialect.GlobalTimerOp.operation_name);
+}
+
 fn rewriteFence(op: *ir.Operation, rewriter: *PatternRewriter) rewrite.PatternResult {
-    const state = ir.Operation.State.initStatic(NvptxDialect.FenceDeviceOp.operation_name, op.location);
+    const fence = GpuDialect.FenceOp{ .op = op };
+    var state = ir.Operation.State.initStatic(NvptxDialect.FenceDeviceOp.operation_name, op.location);
+    if (fence.getScope()) |scope| {
+        const attr = rewriter.ir_ctx.getDialectAttr("nvptx.scope", scope.toString()) catch return .failure;
+        state.addAttributes(&.{.{ .name = "scope", .value = attr }});
+    }
+    if (fence.getOrdering()) |ordering| {
+        const attr = rewriter.ir_ctx.getDialectAttr("nvptx.ordering", ordering.toString()) catch return .failure;
+        state.addAttributes(&.{.{ .name = "ordering", .value = attr }});
+    }
     _ = rewriter.replaceOpWithNewOp(op, state) catch return .failure;
     return .success;
 }
@@ -456,6 +446,12 @@ fn rewriteMemrefLoad(op: *ir.Operation, rewriter: *PatternRewriter) rewrite.Patt
     var state = ir.Operation.State.init(op_name, op.location);
     state.addOperands(&.{ memref, load.getIndex() });
     state.addTypes(&.{result.type});
+    if (addr_space != .local and addr_space != .shared) {
+        if (load.getCacheOperation()) |cache| {
+            const cache_attr = rewriter.ir_ctx.getDialectAttr("nvptx.cache", cache.toString()) catch return .failure;
+            state.addAttributes(&.{.{ .name = "cache", .value = cache_attr }});
+        }
+    }
     _ = rewriter.replaceOpWithNewOp(op, state) catch return .failure;
     return .success;
 }
@@ -472,6 +468,12 @@ fn rewriteMemrefStore(op: *ir.Operation, rewriter: *PatternRewriter) rewrite.Pat
 
     var state = ir.Operation.State.init(op_name, op.location);
     state.addOperands(&.{ store.getValue(), memref, store.getIndex() });
+    if (addr_space != .local and addr_space != .shared) {
+        if (store.getCacheOperation()) |cache| {
+            const cache_attr = rewriter.ir_ctx.getDialectAttr("nvptx.cache", cache.toString()) catch return .failure;
+            state.addAttributes(&.{.{ .name = "cache", .value = cache_attr }});
+        }
+    }
     _ = rewriter.replaceOpWithNewOp(op, state) catch return .failure;
     return .success;
 }
@@ -497,6 +499,38 @@ fn rewriteMemrefAtomicRmw(op: *ir.Operation, rewriter: *PatternRewriter) rewrite
     return .success;
 }
 
+fn rewriteMemrefAtomicLoad(op: *ir.Operation, rewriter: *PatternRewriter) rewrite.PatternResult {
+    const load = MemrefDialect.AtomicLoadOp{ .op = op };
+    const result = op.getResult(0) orelse return .failure;
+    const ordering = load.getOrdering() orelse return .failure;
+    const memref = load.getMemref();
+    const addr_space = memrefAddressSpace(memref.type) orelse return .failure;
+    if (addr_space == .local or addr_space == .shared) return .failure;
+
+    var state = ir.Operation.State.init(NvptxDialect.LoadGlobalOp.operation_name, op.location);
+    state.addOperands(&.{ memref, load.getIndex() });
+    state.addTypes(&.{result.type});
+    const ord_attr = rewriter.ir_ctx.getDialectAttr("nvptx.ordering", ordering.toString()) catch return .failure;
+    state.addAttributes(&.{.{ .name = "ordering", .value = ord_attr }});
+    _ = rewriter.replaceOpWithNewOp(op, state) catch return .failure;
+    return .success;
+}
+
+fn rewriteMemrefAtomicStore(op: *ir.Operation, rewriter: *PatternRewriter) rewrite.PatternResult {
+    const store = MemrefDialect.AtomicStoreOp{ .op = op };
+    const ordering = store.getOrdering() orelse return .failure;
+    const memref = store.getMemref();
+    const addr_space = memrefAddressSpace(memref.type) orelse return .failure;
+    if (addr_space == .local or addr_space == .shared) return .failure;
+
+    var state = ir.Operation.State.init(NvptxDialect.StoreGlobalOp.operation_name, op.location);
+    state.addOperands(&.{ store.getValue(), memref, store.getIndex() });
+    const ord_attr = rewriter.ir_ctx.getDialectAttr("nvptx.ordering", ordering.toString()) catch return .failure;
+    state.addAttributes(&.{.{ .name = "ordering", .value = ord_attr }});
+    _ = rewriter.replaceOpWithNewOp(op, state) catch return .failure;
+    return .success;
+}
+
 fn rewriteMemrefAtomicCas(op: *ir.Operation, rewriter: *PatternRewriter) rewrite.PatternResult {
     const atomic = MemrefDialect.AtomicCasOp{ .op = op };
     const result = op.getResult(0) orelse return .failure;
@@ -504,13 +538,15 @@ fn rewriteMemrefAtomicCas(op: *ir.Operation, rewriter: *PatternRewriter) rewrite
     const addr_space = memrefAddressSpace(memref.type) orelse return .failure;
     const op_name = switch (addr_space) {
         .shared => NvptxDialect.AtomicCasSharedOp.operation_name,
-        .local => return .failure,
+        .local, .constant => return .failure,
         else => NvptxDialect.AtomicCasGlobalOp.operation_name,
     };
 
     var state = ir.Operation.State.init(op_name, op.location);
     state.addOperands(&.{ atomic.getExpected(), atomic.getDesired(), memref, atomic.getIndex() });
     state.addTypes(&.{result.type});
+    const ord_attr = rewriter.ir_ctx.getDialectAttr("nvptx.ordering", atomic.getOrdering().toString()) catch return .failure;
+    state.addAttributes(&.{.{ .name = "ordering", .value = ord_attr }});
     _ = rewriter.replaceOpWithNewOp(op, state) catch return .failure;
     return .success;
 }

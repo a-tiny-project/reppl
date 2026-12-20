@@ -5,6 +5,7 @@ const graph = @import("build/root.zig");
 pub const StackSwitchArchitecture = graph.StackSwitchArchitecture;
 pub const ThreadLocalPointer = graph.ThreadLocalPointer;
 pub const NoLibcArtifactPolicy = graph.NoLibcArtifactPolicy;
+pub const NoLibcNeededAttachment = graph.NoLibcNeededAttachment;
 pub const NoLibcNeededCheck = graph.NoLibcNeededCheck;
 pub fn build(b: *std.Build) void {
     build_api.package(b, graph.build);
@@ -16,7 +17,10 @@ pub const supportsStackfulPrompts = graph.supportsStackfulPrompts;
 pub const linkNativeWindowing = graph.linkNativeWindowing;
 pub const linkAppleMetal = graph.linkAppleMetal;
 pub const linkAppleAudio = graph.linkAppleAudio;
+pub const linkAppleMidi = graph.linkAppleMidi;
 pub const linkAppleGameController = graph.linkAppleGameController;
 pub const addThreadLocalPointer = graph.addThreadLocalPointer;
 pub const addNoLibcNeededCheck = graph.addNoLibcNeededCheck;
+pub const attachNoLibcNeededCheck = graph.attachNoLibcNeededCheck;
 pub const linkLibc = graph.linkLibc;
+pub const module = graph.module;

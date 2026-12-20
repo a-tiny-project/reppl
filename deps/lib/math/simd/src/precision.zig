@@ -1,5 +1,3 @@
-const std = @import("std");
-
 pub fn twoSumScalar(comptime T: type, a: T, b: T, err: *T) T {
     requireFloat(T);
     const sum = a + b;

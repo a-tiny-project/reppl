@@ -6,16 +6,11 @@ pub const maximum_bindings = 64;
 pub const maximum_registry_paths = 4096;
 pub const maximum_record_bytes = 32 * 1024;
 pub const maximum_invocation_bytes = 64 * 1024;
-/// The emit binary's make-time mode, which verifies the live invocation
-/// against the record a qualified configuration embedded.
 pub const verify_invocation_command = "verify-invocation";
 pub const maximum_manifest_bytes = native.maximum_manifest_bytes;
 pub const maximum_compilation_bytes = 4 * 1024 * 1024;
 pub const maximum_path_bytes = 4096;
 pub const maximum_name_bytes = 256;
-/// Bound streamed artifact I/O, using the fixed 64 KiB buffer below. Native Debug ELF
-/// files contain linker growth space and stale placements beyond their live sections;
-/// allow that layout without claiming an allocation proportional to the file bound.
 pub const maximum_binary_bytes: u64 = 2 * 1024 * 1024 * 1024;
 pub const stream_bytes = 64 * 1024;
 pub const scratch_bytes = 32 * 1024 * 1024;
@@ -74,8 +69,6 @@ pub fn compiler(value: Compiler) !void {
     return error.InvalidCompilerBindingKind;
 }
 
-/// Validate the exact raw owner bytes against their entries in the native
-/// manifest. Parsing borrows the bounded input bytes where possible.
 pub fn validate(allocator: std.mem.Allocator, expected: Compiler, payload: Payload) !void {
     try compiler(expected);
     if (payload.manifest.len > maximum_manifest_bytes or
@@ -116,8 +109,6 @@ pub fn validate(allocator: std.mem.Allocator, expected: Compiler, payload: Paylo
     return error.CompilerBindingToolchainMissing;
 }
 
-/// Historical v1 keeps its genuine root record. v2 has a dense producing DAG;
-/// a version label never substitutes one shape for the other.
 fn compilation(allocator: std.mem.Allocator, expected: Compiler, bytes: []const u8, entries: []const native.Entry) !void {
     const Node = struct {
         id: u32,
@@ -253,15 +244,7 @@ fn matches(entries: []const native.Entry, name: []const u8, bytes: []const u8) !
 }
 
 pub const exposure_schema = "tiny.compiled-binding-exposure/v1";
-/// The most exposures one graph registers. It is a capacity, not a census:
-/// the count sizes only the locator set, `locatorSetBytesMax`, which the
-/// exposure tests hold under 4 MiB. One exposure costs one run step at
-/// configure time and one locator of at most `locatorBytesMax` bytes,
-/// 17,216, so 243 would fit. 128 takes 2,203,648 bytes and equals the
-/// tuples of two roles over every ordinal. Chic's complete graph registers
-/// 68 at 42ec53f3c5. Past 112, derive the bound again before raising it.
 pub const maximum_exposures = 128;
-/// Keep the existing ordinal namespace independent of the number of roles.
 pub const maximum_exposure_ordinals = maximum_bindings;
 pub const maximum_role_bytes = 32;
 pub const maximum_exposure_step_bytes = 128;
@@ -288,8 +271,6 @@ pub const Locator = struct {
     exposure_step: []const u8,
 };
 
-/// Two absolute paths with at most two JSON bytes per admitted path byte,
-/// escaped role/step strings and fixed schema, keys, hashes and integer framing.
 pub fn locatorBytesMax() usize {
     return 4 * maximum_path_bytes + 2 * maximum_role_bytes + 2 * maximum_exposure_step_bytes + 512;
 }

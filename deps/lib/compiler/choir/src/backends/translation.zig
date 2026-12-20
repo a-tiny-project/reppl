@@ -1,6 +1,6 @@
 const std = @import("std");
-const ir = @import("../core/root.zig");
-const artifact_mod = @import("root.zig").artifact;
+const ir = @import("core");
+const artifact_mod = @import("choir_load").artifact;
 
 const Allocator = std.mem.Allocator;
 

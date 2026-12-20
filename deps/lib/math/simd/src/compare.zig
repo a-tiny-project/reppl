@@ -161,10 +161,6 @@ pub fn countTrue(comptime D: type, mask: D.Mask) usize {
     return count;
 }
 
-/// Returns the lowest true lane, or -1 when no lane is true. The mask selects
-/// lane indices and a minimum reduction picks the first, which compiles to a
-/// few vector instructions. Walking the lanes of an array copy, or bitcasting
-/// the mask to an integer, scalarizes under the pinned compiler.
 pub fn findFirstTrue(comptime D: type, mask: D.Mask) isize {
     const index = std.simd.firstTrue(mask) orelse return -1;
     return @intCast(index);
@@ -175,8 +171,6 @@ pub fn findKnownFirstTrue(comptime D: type, mask: D.Mask) usize {
     return @intCast(findFirstTrue(D, mask));
 }
 
-/// Returns the highest true lane, or -1 when no lane is true, by a maximum
-/// reduction over the selected lane indices.
 pub fn findLastTrue(comptime D: type, mask: D.Mask) isize {
     const index = std.simd.lastTrue(mask) orelse return -1;
     return @intCast(index);

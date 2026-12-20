@@ -2,58 +2,39 @@ const std = @import("std");
 const command = @import("command.zig");
 const Io = std.Io;
 
-/// The most declared run-time inputs one test binary may copy into its tree.
 pub const inputs_max = 64;
 
 const root_name = "root";
 
 pub const Input = struct {
-    /// Repository-relative path the tests open through their working directory.
     path: []const u8,
-    /// Build-resolved file whose bytes the build hashed into the run's cache key.
     source: []const u8,
 };
 
-/// Where a run's tree lives. `disk` is the cached output directory, on the checkout's
-/// filesystem, where each forced write waits for the device. `memory` asks for a
-/// memory-backed directory, where a force returns at once.
 pub const Store = enum { disk, memory };
 
-/// Why a run's tree is on disk.
 pub const DiskReason = enum {
-    /// Neither the build nor the environment asked for memory.
     not_requested,
-    /// The override variable says `disk`.
     forced,
     unsupported_system,
     mount_absent,
     filesystem_unknown,
-    /// The mount point exists on a filesystem that is not memory-backed.
     filesystem_not_memory,
     space_unknown,
     space_below_bound,
     directory_unavailable,
-    /// The user's directory exists and is not a directory this user owns with mode 0700.
     directory_untrusted,
 };
 
-/// The free bytes a memory-backed filesystem must report before a run puts its tree there.
-/// It is a floor on what is left when the run starts, not a cap on what the run writes.
 pub const memory_free_bytes_min: u64 = 1024 * 1024 * 1024;
-/// The type `statfs` reports for tmpfs, the one memory-backed filesystem a tree may use.
 pub const tmpfs_type: u64 = 0x01021994;
-/// The mode of the directory that holds one user's trees, and of each tree in it.
 pub const memory_directory_mode: u32 = 0o700;
 
-/// The store a run asks for, or the reason it stays on disk before any mount is read.
 pub const Request = union(enum) {
     memory,
     disk: DiskReason,
 };
 
-/// Resolves a run's request from its build's store and the override variable's value.
-/// `disk` forces the disk and `memory` asks for memory whatever the build asked. Any other
-/// value leaves the build's request standing.
 pub fn request(build: Store, override: ?[]const u8) Request {
     if (override) |named| {
         if (std.mem.eql(u8, named, "disk")) return .{ .disk = .forced };
@@ -62,21 +43,16 @@ pub fn request(build: Store, override: ?[]const u8) Request {
     return if (build == .memory) .memory else .{ .disk = .not_requested };
 }
 
-/// Reports whether a run writes its tree line: its build asked for memory, or the override
-/// variable is set. Every other run's output stays as it was.
 pub fn reports(build: ?Store, override: ?[]const u8) bool {
     if (override != null) return true;
     return if (build) |store| store == .memory else false;
 }
 
-/// What the opened mount point reported. Null fields are values the system did not give.
 pub const Mount = struct {
     filesystem_type: ?u64,
     available_bytes: ?u64,
 };
 
-/// Decides whether a mount point may hold a tree, before anything is created or removed
-/// there. A null `mount` is a mount point that could not be opened.
 pub fn mountRefusal(mount: ?Mount) ?DiskReason {
     const observed = mount orelse return .mount_absent;
     const filesystem_type = observed.filesystem_type orelse return .filesystem_unknown;
@@ -86,15 +62,11 @@ pub fn mountRefusal(mount: ?Mount) ?DiskReason {
     return null;
 }
 
-/// What the opened user directory reported about itself.
 pub const Directory = struct {
     owner: u64,
     mode: u32,
 };
 
-/// Decides whether the user's directory may be used and swept. The mount is world-writable,
-/// so a directory found there counts only when `user` owns it and its mode is exactly
-/// `memory_directory_mode`. A null `found` is a name that could not be read as a directory.
 pub fn directoryRefusal(found: ?Directory, user: u64) ?DiskReason {
     const observed = found orelse return .directory_untrusted;
     if (observed.owner != user) return .directory_untrusted;
@@ -102,7 +74,6 @@ pub fn directoryRefusal(found: ?Directory, user: u64) ?DiskReason {
     return null;
 }
 
-/// Names a filesystem type as `statfs` reports it. An unlisted type prints as its number.
 pub fn filesystemName(filesystem_type: ?u64, storage: *[24]u8) []const u8 {
     return switch (filesystem_type orelse return "unknown") {
         tmpfs_type => "tmpfs",
@@ -116,8 +87,6 @@ pub fn filesystemName(filesystem_type: ?u64, storage: *[24]u8) []const u8 {
     };
 }
 
-/// Removes each entry of `shared` whose name is the identifier of a process `alive` reports
-/// gone. A live process's tree and any entry that is not a process identifier stay.
 pub fn removeDeadTrees(
     io: Io,
     shared: Io.Dir,
@@ -132,11 +101,9 @@ pub fn removeDeadTrees(
     }
 }
 
-/// A private working tree that holds only the declared inputs of one cached test run.
 pub const Plan = struct {
     output: []const u8,
     cwd: []const u8,
-    /// The store the build asked for. The runner's environment can override it.
     store: Store = .disk,
     inputs: [inputs_max]Input = undefined,
     input_count: usize = 0,
@@ -160,7 +127,6 @@ pub const PlanError = error{
     DuplicateInput,
 };
 
-/// Reads the tree flags. A run without `--test-tree` keeps the caller's working directory.
 pub fn plan(iterator: anytype) PlanError!?Plan {
     var output: ?[]const u8 = null;
     var cwd: ?[]const u8 = null;
@@ -209,7 +175,6 @@ fn value(argument: []const u8, flag: []const u8, iterator: anytype) ?[]const u8 
     return null;
 }
 
-/// Accepts a nonempty relative path whose every component names an entry below its base.
 pub fn relative(path: []const u8) bool {
     if (path.len == 0 or path.len >= std.fs.max_path_bytes or path[0] == '/') return false;
     var components = std.mem.splitScalar(u8, path, '/');
@@ -220,21 +185,15 @@ pub fn relative(path: []const u8) bool {
     return true;
 }
 
-/// A directory on a memory-backed filesystem that holds one run's tree in place of the
-/// cached output directory. A forced write returns there without waiting for a device.
 pub const Memory = struct {
-    /// The directory every run's tree shares.
     shared: Io.Dir,
-    /// This run's entry in `shared`, which the caller created.
     name: []const u8,
 };
 
-/// The prepared tree. Passing runs remove it so the cached output keeps only the report.
 pub const Workspace = struct {
     output: Io.Dir,
     memory: ?Memory = null,
 
-    /// Leaves the tree and deletes it with everything the tests wrote under it.
     pub fn finish(self: Workspace, io: Io) !void {
         try std.process.setCurrentDir(io, self.output);
         try self.output.deleteTree(io, root_name);
@@ -246,10 +205,6 @@ pub const Workspace = struct {
     }
 };
 
-/// Copies each declared input to its repository-relative path under the tree, then makes
-/// the tree's copy of `cwd` the working directory. Input sources resolve against the
-/// working directory the build gave the run, before the change. With `memory`, the tree
-/// lives in that directory and the cached output directory stays empty.
 pub fn prepare(io: Io, selected: *const Plan, memory: ?Memory) !Workspace {
     const invoked = Io.Dir.cwd();
     var output = if (memory) |chosen|

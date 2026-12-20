@@ -1,18 +1,19 @@
 const std = @import("std");
 const simd = @import("simd");
 const alloc_arena = @import("alloc_arena");
-const ir = @import("../core/root.zig");
+const ir = @import("core");
+const vocabulary = @import("work");
 const entity = @import("root.zig").entity;
 const revision = @import("root.zig").revision;
 const recipe = @import("root.zig").recipe;
 const compiler = @import("root.zig").compiler;
-const bytecode = @import("../bytecode/root.zig");
+const bytecode = @import("bytecode");
 const alloc_fixed = @import("alloc_fixed");
 
 const Bytes = simd.ScalableTag(u8);
 
 pub const image_version: u32 = 1;
-pub const schema_identity = revision.record.Version{
+pub const schema_identity = vocabulary.Version{
     .name = "choir-operation-schema",
     .version = 1,
 };
@@ -20,7 +21,7 @@ pub const schema_identity = revision.record.Version{
 pub const Configuration = struct {
     context: ir.Context.Limits,
     register: *const fn (*ir.Context) anyerror!void,
-    registration: revision.record.Version,
+    registration: vocabulary.Version,
     codec: bytecode.qualification.Limits,
     image: bytecode.image.Limits,
     roots: u32,
@@ -33,12 +34,11 @@ pub const Source = struct {
     resources: []const bytecode.Resource = &.{},
 };
 
-/// The trusted composition entry fixes the complete IR gate before freezing its store.
 pub fn registerKind(
     allocator: std.mem.Allocator,
     store: *revision.Store,
     comptime configuration: Configuration,
-    identity: revision.record.Version,
+    identity: vocabulary.Version,
     gates: []const revision.store.Gate,
 ) !*const revision.Kind {
     comptime classifyConfiguration();
@@ -87,7 +87,7 @@ pub fn registerKind(
     });
 }
 
-fn boundedFailure(work: *revision.AccountingV1, err: anyerror) anyerror {
+fn boundedFailure(work: *vocabulary.AccountingV1, err: anyerror) anyerror {
     if (err == error.OutOfMemory) {
         work.fail(.exhausted);
         return error.WorkExhausted;
@@ -96,7 +96,7 @@ fn boundedFailure(work: *revision.AccountingV1, err: anyerror) anyerror {
 }
 
 fn requireCompilerManifest(bytes: []const u8) !void {
-    if (!simd.equal(Bytes, bytes, try compiler.manifest())) {
+    if (!simd.algo.equal(Bytes, bytes, try compiler.manifest())) {
         return error.UnrecordedCompilerBuild;
     }
 }
@@ -107,9 +107,10 @@ fn classifyConfiguration() void {
         "context", "register", "registration", "codec", "image", "roots", "gate_scratch", "verify",
     });
     fields(ir.Context.Limits, &.{
-        "maximum_alignment", "configuration", "types", "attributes", "operations", "diagnostics",
-        "transient_bytes",
+        "resource_schemas", "maximum_alignment", "configuration",   "types", "attributes",
+        "operations",       "diagnostics",       "transient_bytes",
     });
+    fields(@import("schema").Limits, &.{ "entries", "name_bytes" });
     fields(ir.Context.Limits.Configuration, &.{
         "table_bytes", "name_bytes", "interface_bytes", "transaction_bytes",
     });
@@ -133,7 +134,6 @@ fn requireGenericVerification(options: ir.VerifyOptions) !void {
     }
 }
 
-/// Exclusive job capture copies only qualified bytecode; no source pointer is retained.
 pub fn capture(
     builder: *revision.Builder,
     sources: []const Source,
@@ -180,7 +180,7 @@ pub fn capture(
 
 fn verifySources(
     sources: []const Source,
-    work: *revision.AccountingV1,
+    work: *vocabulary.AccountingV1,
     comptime configuration: Configuration,
 ) !void {
     const token = try work.begin(.verification, .{
@@ -341,30 +341,24 @@ pub const Product = struct {
     }
 };
 
-/// A single mutable writer decoded from a retained image into an independent Context.
-/// Analyses belong to the new job; no predecessor cache or live IR crosses this boundary.
 pub const Job = opaque {
     pub fn destroy(self: *Job) void {
         jobData(self).destroy();
     }
 
-    /// All mutable job allocations consume its pre-reserved producer region.
     pub fn allocator(self: *Job) std.mem.Allocator {
         std.debug.assert(!jobData(self).capturing);
         return jobData(self).allocator;
     }
 
-    /// Borrowed until job destruction; any refused producer allocation is terminal.
     pub fn storageExhaustion(self: *Job) *const bool {
         return &jobData(self).fixed.exhausted;
     }
 
-    /// Physical producer capacity reserved before decoding or executing the successor.
     pub fn storageCapacity(self: *Job) usize {
         return jobData(self).lease.bytes().len;
     }
 
-    /// Refusal in either the outer region or a Context segment exhausts this job.
     pub fn exhausted(self: *Job) bool {
         const state = jobData(self);
         return state.fixed.exhausted or state.context.exhaustedSegment() != null;
@@ -380,6 +374,13 @@ pub const Job = opaque {
         std.debug.assert(!state.capturing);
         if (ordinal >= state.roots.len) return null;
         return state.roots[ordinal].module;
+    }
+
+    pub fn resources(self: *Job, ordinal: u32) ?[]const bytecode.Resource {
+        const state = jobData(self);
+        std.debug.assert(!state.capturing);
+        if (ordinal >= state.roots.len) return null;
+        return state.roots[ordinal].resources;
     }
 
     pub fn parent(self: *const Job) *const revision.Revision {
@@ -426,7 +427,7 @@ const JobData = struct {
     roots: []bytecode.DecodedModule,
     capturing: bool = false,
 
-    fn sourceDescriptors(self: *JobData, work: *revision.AccountingV1) ![]Source {
+    fn sourceDescriptors(self: *JobData, work: *vocabulary.AccountingV1) ![]Source {
         const bytes = std.math.mul(usize, self.roots.len, @sizeOf(Source)) catch {
             return error.RecordOverflow;
         };
@@ -502,13 +503,15 @@ fn jobData(job: *Job) *JobData {
 }
 
 fn registerPublicationTest(context: *ir.Context) !void {
+    try @import("dialects").registerChoirDialect(context);
+    try @import("dialects_fixture").registerTestDialect(context);
     try context.allowUnregistered();
 }
 
 const publication_test_configuration = Configuration{
     .context = ir.Context.Limits.testing,
     .register = registerPublicationTest,
-    .registration = .{ .name = "unregistered-test-context", .version = 1 },
+    .registration = .{ .name = "product-fixture-context", .version = 1 },
     .codec = .{ .operations = 100, .entities = 1000, .fields = 1000, .depth = 32 },
     .image = .{ .bytes = 65536, .entities = 1024, .depth = 32 },
     .roots = 4,
@@ -540,7 +543,7 @@ fn publishTestTree(
     defer context.deinit(arena.allocator());
     context.arithmetic_policy = arithmetic;
     try registerPublicationTest(&context);
-    const tree = try makeTestTree(&context, "product.child");
+    const tree = try makeTestTree(&context, "test.product_child");
     try tree.child.setAttr("threshold", try context.getI64Attr(threshold));
     const options = [_]u8{threshold};
     const policy = try recipe.encode(allocator, .{ .arithmetic = arithmetic, .policy = "strict" });
@@ -556,7 +559,7 @@ fn publishTestTree(
             .policy = policy,
         },
     }, .{
-        .allowance = revision.WorkVector.uniform(1024 * 1024 * 1024),
+        .allowance = vocabulary.WorkVector.uniform(1024 * 1024 * 1024),
         .workspace = 128 * 1024 * 1024,
         .events = 32,
     });
@@ -600,7 +603,7 @@ fn beginTestSuccessor(
         .parent = parent.revision,
         .dependencies = &.{.{ .role = "source", .revision = parent.revision }},
     }, .{
-        .allowance = revision.WorkVector.uniform(1024 * 1024 * 1024),
+        .allowance = vocabulary.WorkVector.uniform(1024 * 1024 * 1024),
         .workspace = workspace,
         .events = 32,
     });
@@ -623,7 +626,7 @@ fn allocationPublication(allocator: std.mem.Allocator) !void {
     defer published.release();
     const view = try published.open(allocator, publication_test_configuration.image);
     defer view.destroy();
-    try std.testing.expectEqualStrings("product.root", view.root(0).?.operations[0].name);
+    try std.testing.expectEqualStrings("test.product_root", view.root(0).?.operations[0].name);
 }
 
 const TestTree = struct {
@@ -637,7 +640,7 @@ const TestTree = struct {
 };
 
 fn makeTestTree(context: *ir.Context, name: []const u8) !TestTree {
-    const test_dialect = @import("../dialects/fixture/root.zig");
+    const test_dialect = @import("dialects_fixture");
     const location = ir.Location.getUnknown();
     const integer_type = try test_dialect.TestDialect.getI64Type(context);
     var region = ir.context.initRegion(context);
@@ -649,7 +652,7 @@ fn makeTestTree(context: *ir.Context, name: []const u8) !TestTree {
     child_state.addTypes(&.{integer_type});
     const child = try context.createOperation(child_state);
     try block.addOperation(child);
-    var root_state = ir.Operation.State.init("product.root", location);
+    var root_state = ir.Operation.State.init("test.product_root", location);
     root_state.addRegionBodies(&.{&region});
     const root = try context.createOperation(root_state);
     const leaf = try context.getStringAttr("entity");

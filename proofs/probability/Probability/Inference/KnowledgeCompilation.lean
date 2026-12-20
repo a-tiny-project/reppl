@@ -1,0 +1,8 @@
+module
+
+public import Probability.Inference.KnowledgeCompilation.Circuit
+public import Probability.Inference.KnowledgeCompilation.Diagram
+public import Probability.Inference.KnowledgeCompilation.Certificate
+public import Probability.Inference.KnowledgeCompilation.Tables
+public import Probability.Inference.KnowledgeCompilation.Count
+public import Probability.Inference.KnowledgeCompilation.Measure

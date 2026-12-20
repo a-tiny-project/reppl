@@ -1,5 +1,5 @@
 const std = @import("std");
-const ir = @import("../../core/root.zig");
+const ir = @import("core");
 const format = ir.format;
 const types = @import("types.zig");
 const fold_mod = @import("folds.zig");
@@ -15,9 +15,6 @@ pub const ArithDialect = struct {
     const op_specs = ir.dialects.opSpec.dialect(@This());
     const op_templates = ir.dialects.operationTemplate.dialect(@This());
     const folds = fold_mod.Folds(@This());
-    const spec = ir.dialects.dialectSpec(@This(), .{
-        .types = types.registeredTypeSpecs(),
-    });
 
     pub const ScalarTypeKind: type = types.ScalarKind;
 
@@ -38,7 +35,10 @@ pub const ArithDialect = struct {
             var builder = ir.OperationBuilder.init(ctx);
             var state = op_specs.state(@This(), loc);
             state.addTypes(&.{result_type});
-            const value_attr = try getIntAttr(ctx, value);
+            const value_attr = if (isBoolType(result_type))
+                try getBoolAttr(ctx, value != 0)
+            else
+                try getIntAttr(ctx, canonicalFor(result_type, value));
             const uses_properties = try state.setPropertiesAttrIfRegistered(ctx, value_attr);
 
             const op = try builder.create(state);
@@ -104,9 +104,6 @@ pub const ArithDialect = struct {
 
     pub const UmulhiOp: type = op_templates.binarySameType("umulhi", effectOptions(.umulhi, commutativeSameTypeOptions()));
 
-    /// Overflow arithmetic returns the exact result modulo 2^64, then whether the exact
-    /// mathematical result is unrepresentable in the operand type. Only i64 is admitted today.
-    /// These operations neither trap nor inherit the single-result operations' folds.
     pub const AddoOp = overflowOp("addo", .addo);
     pub const SuboOp = overflowOp("subo", .subo);
     pub const MuloOp = overflowOp("mulo", .mulo);
@@ -212,6 +209,10 @@ pub const ArithDialect = struct {
 
     pub const Expm1Op: type = op_templates.unarySameType("expm1", effectOptions(.expm1, sameTypeOptions(.{})));
 
+    pub const Exp2Op: type = op_templates.unarySameType("exp2", effectOptions(.exp2, sameTypeOptions(.{})));
+
+    pub const Log2Op: type = op_templates.unarySameType("log2", effectOptions(.log2, sameTypeOptions(.{})));
+
     pub const TanhOp: type = op_templates.unarySameType("tanh", effectOptions(.tanh, sameTypeOptions(.{})));
 
     pub const SinOp: type = op_templates.unarySameType("sin", effectOptions(.sin, sameTypeOptions(.{})));
@@ -222,15 +223,21 @@ pub const ArithDialect = struct {
 
     pub const FloorOp: type = op_templates.unarySameType("floor", effectOptions(.floor, sameTypeOptions(.{})));
 
-    pub const RoundOp: type = op_templates.unarySameType("round", effectOptions(.round, sameTypeOptions(.{})));
+    pub const RoundOp: type = op_templates.unarySameType(
+        "round",
+        effectOptions(.round, sameTypeOptions(.{})),
+    );
 
-    pub const TruncOp: type = op_templates.unarySameType("trunc", effectOptions(.trunc, sameTypeOptions(.{})));
+    pub const TruncOp: type = op_templates.unarySameType(
+        "trunc",
+        effectOptions(.trunc, sameTypeOptions(.{})),
+    );
 
     pub const Tf32RoundOp: type = op_templates.unarySameType("tf32_round", sameTypeOptions(.{}));
 
     pub const PowOp: type = op_templates.binarySameType("pow", effectOptions(.pow, sameTypeOptions(.{})));
 
-    pub const Atan2Op: type = op_templates.binarySameType("atan2", sameTypeOptions(.{}));
+    pub const Atan2Op: type = op_templates.binarySameType("atan2", effectOptions(.atan2, sameTypeOptions(.{})));
 
     pub const AndOp: type = op_templates.binarySameTypeFold(
         "and",
@@ -286,6 +293,8 @@ pub const ArithDialect = struct {
     );
 
     pub const SplatOp: type = op_templates.unaryExplicitType("splat", effectOptions(.splat, .{}));
+
+    pub const AnyOp: type = op_templates.unaryExplicitType("any", effectOptions(.any, .{}));
 
     pub const ExtractOp = struct {
         op: *ir.Operation,
@@ -538,7 +547,7 @@ pub const ArithDialect = struct {
             var builder = ir.OperationBuilder.init(ctx);
             var state = op_specs.state(@This(), loc);
             state.addTypes(&.{result_type});
-            const value_attr = try getIntAttr(ctx, value);
+            const value_attr = try getIntAttr(ctx, canonicalFor(result_type, value));
             const uses_properties = try state.setPropertiesAttrIfRegistered(ctx, value_attr);
 
             const op = try builder.create(state);
@@ -621,7 +630,7 @@ pub const ArithDialect = struct {
     }
 
     fn loadSpec(ctx: *ir.Context) !void {
-        try ir.dialects.loadDialectSpec(ctx, spec);
+        try ir.dialects.loadDialectSpec(ctx, @import("root.zig").spec);
     }
 
     fn sameTypeOptions(comptime traits: ir.OperationTraits) ir.dialects.opSpec.Options {
@@ -717,6 +726,21 @@ pub const ArithDialect = struct {
     pub fn getVec8xI32Type(ctx: *ir.Context) !ir.Type {
         try loadSpec(ctx);
         return ctx.getDialectTypeFromName(types.type_names.vec8xi32);
+    }
+
+    fn isBoolType(result_type: ir.Type) bool {
+        const type_name = result_type.getDialectTypeName() orelse return false;
+        return types.scalarKindFromTypeName(type_name) == .bool;
+    }
+
+    fn canonicalFor(result_type: ir.Type, value: i64) i64 {
+        const type_name = result_type.getDialectTypeName() orelse return value;
+        const kind = types.scalarKindFromTypeName(type_name) orelse element: {
+            const info = types.parseVectorTypeName(type_name) orelse return value;
+            break :element types.scalarKindFromTypeName(info.elem_type_name) orelse return value;
+        };
+        if (!types.scalarKindIsInteger(kind)) return value;
+        return admission.canonicalInteger(value, kind);
     }
 
     pub fn getIntAttr(ctx: *ir.Context, value: i64) !ir.Attribute {

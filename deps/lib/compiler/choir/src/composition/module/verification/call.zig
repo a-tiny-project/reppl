@@ -20,14 +20,15 @@ pub fn verifySpec(module: *const model.CompositionModule, spec: model.CallSiteSp
     {
         return error.SemanticCallSiteMismatch;
     }
-    if (!source.boundaryIdsEqual(spec.inputs, semantic.inputs) or !source.boundaryIdsEqual(spec.outputs, semantic.outputs)) {
+    if (!source.portsEqual(spec.inputs, semantic.inputs) or !source.portsEqual(spec.outputs, semantic.outputs)) {
         return error.BoundaryContractMismatch;
     }
     const caller_export = caller.exportByName(spec.caller_export) orelse return error.MissingExport;
     const runtime_import = caller.importByName(spec.runtime_import) orelse return error.MissingImport;
     const callee_export = callee.exportByName(spec.callee_export) orelse return error.MissingExport;
     if (runtime_import.kind != .runtime) return error.MissingImport;
-    if (!std.mem.eql(u8, runtime_import.symbol, abi.invoke_symbol)) return error.RuntimeSymbolMismatch;
+    if (!std.mem.eql(u8, runtime_import.symbol, abi.invoke_symbol) and
+        !std.mem.eql(u8, runtime_import.symbol, abi.invoke_slots_symbol)) return error.RuntimeSymbolMismatch;
     if (spec.abi_version != abi.version or caller_export.abi_version != spec.abi_version or
         runtime_import.abi_version != spec.abi_version or callee_export.abi_version != spec.abi_version)
     {

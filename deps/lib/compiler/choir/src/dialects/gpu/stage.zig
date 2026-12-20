@@ -1,23 +1,5 @@
-//! The vertex and fragment vocabulary of the gpu dialect.
-//!
-//! A function runs as a stage when it holds a `stage` attribute where a
-//! compute function holds `kernel`. Stage values stay scalar like every other
-//! gpu value: an interface slot of up to four components reads as that many
-//! results and writes as that many operands, and each emitter builds or splits
-//! the vector at the interface.
-//!
-//! A texture and its sampler are one binding, because the render contract
-//! binds a `sampled_texture` and names no separate sampler.
-//!
-//! A push constant or a uniform read names one block member by its byte
-//! offset and reads it as up to four components of one 4-byte scalar type.
-//! The op carries the layout; no emitter infers one. `Member` holds the rules
-//! a member must meet, and an emitter refuses a member its target cannot place.
-//! A uniform element read names a member of one element of an array in a
-//! uniform block, at an index the stage computes. `Elements` holds its rules.
-
 const std = @import("std");
-const ir = @import("../../core/root.zig");
+const ir = @import("core");
 const dialects = @import("../root.zig");
 const tags = @import("tags.zig");
 
@@ -26,26 +8,12 @@ const arith = dialects.arith;
 
 const Stage = tags.Stage;
 
-/// The components one interface slot holds.
 pub const max_components = 4;
-/// Interface slots per direction. Vulkan guarantees 16 vertex inputs and 64
-/// vertex output components, which are 16 slots of four.
 pub const max_locations = 16;
-/// The function attribute that holds a stage.
 pub const stage_attr_key = "stage";
-/// Bytes a push-constant block holds at most: Vulkan's guaranteed
-/// `maxPushConstantsSize`.
 pub const max_push_constant_bytes = 128;
-/// Bytes a uniform block holds at most: Vulkan's guaranteed
-/// `maxUniformBufferRange`.
 pub const max_uniform_bytes = 16384;
 
-/// Where a block member of `width` 4-byte components sits. Blocks follow
-/// std140 for the scalars and vectors a stage reads, where std430 and WGSL's
-/// host-shareable rules agree: a scalar has size 4 and alignment 4, a
-/// two-component vector 8 and 8, a three-component vector 12 and 16, and a
-/// four-component vector 16 and 16. A member so aligned never crosses a
-/// 16-byte row, which lets an emitter read a uniform one row at a time.
 pub const Member = struct {
     offset: u32,
     width: u32,
@@ -66,8 +34,6 @@ pub const Member = struct {
         return self.offset + self.size();
     }
 
-    /// Whether the member has a width a read may take, sits at an offset its
-    /// alignment divides, and ends inside a block of `capacity` bytes.
     pub fn placed(self: Member, capacity: u32) bool {
         if (self.width < 1 or self.width > max_components) return false;
         if (self.offset % self.alignment() != 0) return false;
@@ -75,25 +41,16 @@ pub const Member = struct {
     }
 };
 
-/// A member of every element of an array in a uniform block: `member` places
-/// it in element 0, and element `i` holds it `i * stride` bytes further on.
-/// The stride is a multiple of 16, as std140 requires of an array, so each
-/// element's member lies in the same column of its own 16-byte row.
 pub const Elements = struct {
     member: Member,
     stride: u32,
     count: u32,
 
-    /// The bytes from the block's start to the end of the last element's
-    /// member.
     pub fn end(self: Elements) u64 {
         std.debug.assert(self.count >= 1);
         return @as(u64, self.member.end()) + @as(u64, self.count - 1) * self.stride;
     }
 
-    /// Whether element 0's member is placed, the stride is a nonzero
-    /// multiple of 16, the array holds at least one element, and the last
-    /// element's member ends inside a block of `capacity` bytes.
     pub fn placed(self: Elements, capacity: u32) bool {
         if (self.count == 0 or self.stride == 0 or self.stride % 16 != 0) return false;
         if (!self.member.placed(capacity)) return false;
@@ -114,13 +71,11 @@ pub fn getStageAttr(ctx: *ir.Context, stage: Stage) !ir.Attribute {
     return ctx.getDialectAttr(tags.attr_names.stage, stage.toString());
 }
 
-/// Marks `func_op` as `stage`. A function is a kernel or a stage, never both.
 pub fn setStage(func_op: *ir.Operation, ctx: *ir.Context, stage: Stage) !void {
     std.debug.assert(func_op.getAttr("kernel") == null);
     try func_op.setAttr(stage_attr_key, try getStageAttr(ctx, stage));
 }
 
-/// The stage `func_op` runs as, or null for a kernel or a plain function.
 pub fn stageOf(func_op: *const ir.Operation) ?Stage {
     const attr = func_op.getAttrAs(ir.Attribute.DialectAttr, stage_attr_key) orelse return null;
     return Stage.fromString(attr.payload);
@@ -172,10 +127,6 @@ fn stagesFor(op_name: []const u8) ?StageSet {
     return null;
 }
 
-/// Whether a function of `stage` may hold an op named `op_name`, where a null
-/// stage is a kernel. Stage ops run only in their stages, and every other gpu
-/// op is compute vocabulary. Ops outside the gpu dialect are admitted here and
-/// left to each target.
 pub fn admits(stage: ?Stage, op_name: []const u8) bool {
     if (stagesFor(op_name)) |stages| {
         const current = stage orelse return false;
@@ -185,15 +136,8 @@ pub fn admits(stage: ?Stage, op_name: []const u8) bool {
     return !std.mem.startsWith(u8, op_name, names.name ++ ".");
 }
 
-/// The refusal every stage backend names when `admitsMemory` fails.
 pub const MemoryError = error{UnsupportedStageMemory};
 
-/// Whether a stage function, or a helper a stage calls, may hold `op`. A stage
-/// touches only its own arrays: a `memref.alloca` in the local address space
-/// with a size known when the module is built, from 1 to 2^32 - 1 elements, and
-/// the loads and stores on local memrefs. Every other memref op is refused,
-/// since no stage emitter expresses it and a fragment's helper lanes would repeat
-/// its effect. An op outside the memref dialect is left to `admits`.
 pub fn admitsMemory(op: *ir.Operation) bool {
     const memref = dialects.memref;
     const Memref = memref.MemrefDialect;
@@ -215,10 +159,6 @@ pub fn admitsMemory(op: *ir.Operation) bool {
     return params.addr_space == .local;
 }
 
-/// The bytes of the push-constant block `module`'s stages read: the end of the
-/// farthest member a push-constant read names, or 0 when none reads. A pipeline
-/// that draws the module must declare at least this many. Null when a read
-/// names no member.
 pub fn pushExtent(module: *ir.Operation) ?u32 {
     var extent: u32 = 0;
     if (std.mem.eql(u8, module.name.name, PushConstantOp.operation_name)) {
@@ -286,7 +226,6 @@ fn createLeaf(
     return builder.create(state);
 }
 
-/// Reads interface slot `location` as `width` components of one scalar type.
 pub const StageInputOp = struct {
     op: *ir.Operation,
 
@@ -322,7 +261,6 @@ pub const StageInputOp = struct {
     }
 };
 
-/// Writes `width` components of one scalar type to interface slot `location`.
 pub const StageOutputOp = struct {
     op: *ir.Operation,
 
@@ -355,7 +293,6 @@ pub const StageOutputOp = struct {
     }
 };
 
-/// Writes the vertex's clip-space position from four f32 components.
 pub const PositionOp = struct {
     op: *ir.Operation,
 
@@ -373,8 +310,6 @@ pub const PositionOp = struct {
     }
 };
 
-/// Reads the fragment's window position, depth and reciprocal clip w as four
-/// f32 results.
 pub const FragCoordOp = struct {
     op: *ir.Operation,
 
@@ -418,14 +353,10 @@ fn builtinOp(comptime mnemonic: []const u8, comptime kind: arith.ScalarKind) typ
     };
 }
 
-/// The vertex's index in the draw, counting from the draw's first vertex.
 pub const VertexIndexOp = builtinOp("vertex_index", .u32);
-/// The instance's index in the draw, counting from the draw's first instance.
 pub const InstanceIndexOp = builtinOp("instance_index", .u32);
-/// Whether the fragment's primitive faces the viewer.
 pub const FrontFacingOp = builtinOp("front_facing", .bool);
 
-/// Names the sampled texture at `group` and `binding`.
 pub const SampledTextureOp = struct {
     op: *ir.Operation,
 
@@ -476,8 +407,6 @@ fn sampleOp(
         });
         pub const operation_name = operation_spec.name;
 
-        /// `inputs` is the texture, then u and v, then the level when the op
-        /// takes one.
         pub fn create(
             ctx: *ir.Context,
             loc: ir.Location,
@@ -495,9 +424,7 @@ fn sampleOp(
     };
 }
 
-/// Samples a texture at (u, v) with the level its derivatives select.
 pub const SampleOp = sampleOp("sample", .synchronize, .{ "texture", "u", "v" });
-/// Samples a texture at (u, v) at an explicit level of detail.
 pub const SampleLodOp = sampleOp("sample_lod", .state_observe, .{ "texture", "u", "v", "lod" });
 
 fn derivativeOp(comptime mnemonic: []const u8) type {
@@ -544,8 +471,6 @@ fn blockReadResults(ctx: *ir.Context, loc: ir.Location, comptime name: []const u
     return createLeaf(ctx, loc, name, &.{}, types[0..width]);
 }
 
-/// Reads the push-constant member at byte `offset` as `width` components of
-/// one scalar type. Every stage of a pipeline reads the one block.
 pub const PushConstantOp = struct {
     op: *ir.Operation,
 
@@ -571,8 +496,6 @@ pub const PushConstantOp = struct {
     }
 };
 
-/// Reads the member at byte `offset` of the uniform buffer at `group` and
-/// `binding` as `width` components of one scalar type.
 pub const UniformOp = struct {
     op: *ir.Operation,
 
@@ -616,15 +539,6 @@ pub const UniformOp = struct {
     }
 };
 
-/// Reads the member at byte `offset` of element `index` of an array of
-/// `count` elements, `stride` bytes apart, in the uniform buffer at `group`
-/// and `binding`, as `width` components of one scalar type. `index` is a u32
-/// the stage computes, and the caller guarantees it is below `count`. A device
-/// does not check it: past the array, SPIR-V reads whatever the buffer holds
-/// there, or zero when the device enforces robust buffer access, and beyond
-/// the buffer its behavior is undefined; MSL reads the buffer's memory
-/// unchecked, which is undefined past its end. The CPU twin checks `index`
-/// and reads zero for an index at or past `count`.
 pub const UniformElementOp = struct {
     op: *ir.Operation,
 
@@ -693,15 +607,6 @@ pub const UniformElementOp = struct {
     }
 };
 
-/// The fine rate `value` changes along window x: within the fragment's 2x2 quad, `value` at the
-/// odd-x fragment of the fragment's own row minus `value` at the even-x fragment. Every backend
-/// computes this flavour. SPIR-V emits OpDPdxFine. MSL's `dfdx` names no flavour, and the M4 Max
-/// measured fine. The CPU twin recomputes `value` at the partner lane and subtracts in the same
-/// order. The quad's four fragments must reach the op together; a derivative under control flow
-/// that diverges within a quad is unproven on devices and refused by the CPU twin.
 pub const DpdxOp = derivativeOp("dpdx");
-/// The fine rate `value` changes along window y: `value` at the odd-y fragment of the fragment's
-/// own column minus `value` at the even-y fragment, under the same terms as `DpdxOp`.
 pub const DpdyOp = derivativeOp("dpdy");
-/// The fine `|dpdx| + |dpdy|`, under the same terms as `DpdxOp`.
 pub const FwidthOp = derivativeOp("fwidth");

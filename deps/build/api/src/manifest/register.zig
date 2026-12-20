@@ -1,6 +1,7 @@
 const std = @import("std");
 const build = @import("../root.zig");
 const model = @import("model.zig");
+const own = build.own;
 
 pub const File = struct {
     identity: model.Input,
@@ -20,18 +21,17 @@ pub const Generator = struct {
 
     pub fn init(b: *std.Build) Generator {
         const files = b.addWriteFiles();
-        const source = files.add("emit.zig", @embedFile("emit.zig"));
-        _ = files.add("model.zig", @embedFile("model.zig"));
-        _ = files.add("assembly.zig", @embedFile("assembly.zig"));
+        const source = files.add("emit.zig", own.bytes(b, "src/manifest/emit.zig"));
+        _ = files.add("model.zig", own.bytes(b, "src/manifest/model.zig"));
+        _ = files.add("assembly.zig", own.bytes(b, "src/manifest/assembly.zig"));
         const options = build.ModuleOptions.host(b, .fast, "");
-        return .{
-            .build = b,
-            .executable = b.addExecutable(.{
-                .name = "tiny-compiled-input-manifest",
-                .root_module = b.createModule(options.createOptionsWithRoot(source, &.{})),
-                .use_llvm = build.hostToolBackend(b),
-            }),
-        };
+        const executable = b.addExecutable(.{
+            .name = "tiny-compiled-input-manifest",
+            .root_module = b.createModule(options.createOptionsWithRoot(source, &.{})),
+            .use_llvm = build.hostToolBackend(b),
+        });
+        executable.incremental = false;
+        return .{ .build = b, .executable = executable };
     }
 
     pub fn toolchain(self: Generator) Manifest {
@@ -67,6 +67,7 @@ pub const Generator = struct {
         }, .{}) catch @panic("OOM");
         const run = b.addRunArtifact(self.executable);
         const output = run.addOutputDirectoryArg2("compiled-inputs", .{ .make_absolute = true });
+        build.declareRunDirectory(run, output, &.{ "root.zig", "manifest.bin" });
         run.addFileArg2(b.addWriteFiles().add("manifest-request.json", request), .{
             .make_absolute = true,
         });

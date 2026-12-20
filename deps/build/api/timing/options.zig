@@ -1,3 +1,5 @@
+const std = @import("std");
+
 pub const directory_option = "timing-receipt-dir";
 pub const token_option = "timing-receipt-token";
 pub const directory_environment = "TINY_TIMING_RUNNER_RECEIPT_DIR";
@@ -13,3 +15,7 @@ pub const supervisor_heartbeat_environment = "TINY_TIMING_RUNNER_HEARTBEAT_MS";
 pub const supervised_selected_cap: usize = 32;
 pub const supervised_deadline_ms: u64 = 5 * 60 * 1000;
 pub const supervised_heartbeat_ms: u64 = 30 * 1000;
+
+pub fn deadlinesSupportedOn(os: std.Target.Os.Tag) bool {
+    return os == .linux;
+}

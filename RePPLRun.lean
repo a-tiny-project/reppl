@@ -1,9 +1,32 @@
-import RePPLRun.Candidate
-import RePPLRun.Verdict
+module
+
+public import RePPLRun.Candidate
+public import RePPLRun.Verdict
+public import RePPLRun.State
+public meta import RePPLRun.Candidate
+public meta import RePPLRun.State
+public meta import RePPLRun.Verdict
+-- import-all: generated imports, see RePPL/Meta/CoreSpecialization.lean
+import all Lean.Elab.Command
+public meta import RePPL.Meta.CoreSpecialization.Runtime.Lean.Elab.Command
+import all Lean.Elab.Term.TermElabM
+public meta import RePPL.Meta.CoreSpecialization.Runtime.Lean.Elab.Term.TermElabM
+import all Lean.Meta.Basic
+public meta import RePPL.Meta.CoreSpecialization.Runtime.Lean.Meta.Basic
+import all Lean.Meta.Match.Match
+public meta import RePPL.Meta.CoreSpecialization.Runtime.Lean.Meta.Match.Match
+import all Lean.ReservedNameAction
+public meta import RePPL.Meta.CoreSpecialization.Runtime.Lean.ReservedNameAction
+meta import RePPL.Meta.CoreSpecialization
+-- import-all: end
+
+@[expose] public section
+
+set_option compiler.relaxedMetaCheck true
 
 /-! Run a delivered program while its certificate is still being checked.
 
-A request answered by `derive` or `cut_with` holds two things: the exhibit, the
+A request answered by `derive` or `apply_rule` holds two things: the exhibit, the
 Church program the answer delivers, and the certificate, the proof that the
 program answers the request. We want the program's artifact as soon as it
 exists, and we want no result to count until the certificate has checked.
@@ -50,44 +73,26 @@ set_option autoImplicit false
 
 open Lean Elab Command Meta
 
-namespace RePPL.Choir.Run
-
-initialize runClock : IO.Ref (Option Nat) ← IO.mkRef none
+namespace RePPLRun
 
 /-- Start the clock that later `#run` timings count from, for a harness that
 wants the elaboration before a run in its figures. -/
-elab "#run_clock" : command => do runClock.set (some (← IO.monoNanosNow))
+elab "#run_clock" : command => do State.runClock.set (some (← IO.monoNanosNow))
 
 /-- Milliseconds with one decimal, from nanoseconds. -/
 def ms (nanos : Nat) : String :=
   let tenths := (nanos + 50000) / 100000
   s!"{tenths / 10}.{tenths % 10} ms"
 
-/-- What an executor reports of a candidate it ran: a clause for the
-provisional message, such as `1000 calls ran`, and its timing lines. -/
-structure Execution where
-  summary : String
-  timing : Array String
-
-/-- Something that executes a candidate's written module, given the clock's
-start. It throws, with a message naming the run, when the module does not
-compile or a call fails. -/
-structure Executor where
-  execute : Candidate → (clock : Nat) → CommandElabM Execution
-
-/- The registry is private: an executor enters it only through
-`registerExecutor`. -/
-private initialize executorRegistry : IO.Ref (Array (Name × Executor)) ← IO.mkRef #[]
-
 /-- Register `executor`, named `name`, for every `#run` in a process that
 imports the registering module. Call it from that module's `initialize`, which
 runs when a file imports it, so the executor is the imports' and is never
 evaluated by name. -/
-def registerExecutor (name : Name) (executor : Executor) : IO Unit :=
-  executorRegistry.modify (·.push (name, executor))
+def registerExecutor (name : Name) (executor : State.Executor) : IO Unit :=
+  State.executorRegistry.modify (·.push (name, executor))
 
 /-- The executors this process's imports registered, in registration order. -/
-def executors : IO (Array (Name × Executor)) := executorRegistry.get
+def executors : IO (Array (Name × State.Executor)) := State.executorRegistry.get
 
 /-- The provisional message's timing lines for a candidate's own phases. -/
 def Candidate.timing (candidate : Candidate) : Array String :=
@@ -102,7 +107,7 @@ def Candidate.timing (candidate : Candidate) : Array String :=
 it has one, then report its verdict once every earlier check resolves. -/
 def report (candidate : Candidate) (clock : Nat) : CommandElabM Unit := do
   let label := candidate.source.label
-  let timing := church.run.timing.get (← getOptions)
+  let timing := RePPLRun.Candidate.church.run.timing.get (← getOptions)
   let execution ← match ← executors with
     | #[] => pure { summary := s!"{candidate.written.bytes.size} bytes written", timing := #[] }
     | #[(_, executor)] => executor.execute candidate clock
@@ -115,32 +120,38 @@ def report (candidate : Candidate) (clock : Nat) : CommandElabM Unit := do
   let start := candidate.phases.start
   liftCoreM do
     let confirm ← Core.wrapAsyncAsSnapshot (cancelTk? := none)
-        fun (checked : Kernel.Environment) => do
-      let resolved ← IO.monoNanosNow
-      let verdict ← candidate.judge checked
-      let judged ← IO.monoNanosNow
-      let times := if timing then m!"\n\
+      fun (checked : Kernel.Environment) => do
+        let resolved ← IO.monoNanosNow
+        let verdict ← candidate.judge checked
+        let judged ← IO.monoNanosNow
+        let times :=
+          if timing then
+            m!"\n\
           checks resolved {ms (resolved - start)} after the command began, \
           {ms (resolved - clock)} from the clock\n\
           comparison {ms (judged - resolved)}\n\
           verdict {ms (judged - start)} after the command began, \
-          {ms (judged - clock)} from the clock" else m!""
-      match verdict with
-      | .confirmed => logInfo (m!"{label}: confirmed" ++ times)
-      | .invalidated reason => logError (m!"{label}: invalidated, {reason}" ++ times)
-      | .unconfirmed reason => logWarning (m!"{label}: unconfirmed, {reason}" ++ times)
+          {ms (judged - clock)} from the clock"
+          else m!""
+        match verdict with
+        | .confirmed => logInfo (m!"{label}: confirmed" ++ times)
+        | .invalidated reason => logError (m!"{label}: invalidated, {reason}" ++ times)
+        | .unconfirmed reason => logWarning (m!"{label}: unconfirmed, {reason}" ++ times)
     let task ← BaseIO.mapTask confirm (← getEnv).checked
     Core.logSnapshotTask { stx? := none, reportingRange := .skip, task, cancelTk? := none }
 
 /-- `#run name := term` prepares the program `term` denotes before its
 certificate is checked, and reports the run provisional, then confirmed,
 invalidated, or unconfirmed. `term` is a program in any context, `Γ ⊢ Prob τ`. -/
-@[command_elab runCommand] def elabRun : CommandElab := fun stx => do
-  unless (← lane) == .clean do
+@[command_elab RePPL.Choir.Run.Syntax.runCommand] meta def elabRun : CommandElab := fun stx => do
+  unless (← Candidate.lane) == .clean do
     throwError "`#run` reports verdicts only in a clean lane; a reactive lane \
-      prepares its candidate with `RePPL.Choir.Run.ofSyntax`"
+      prepares its candidate with `RePPLRun.Candidate.ofSyntax`"
   let start ← IO.monoNanosNow
-  let clock := (← runClock.get).getD start
-  report (← ofSyntax stx) clock
+  let clock := (← State.runClock.get).getD start
+  report (← Candidate.ofSyntax stx) clock
 
-end RePPL.Choir.Run
+end RePPLRun
+
+-- import-all: generated check, see RePPL/Meta/CoreSpecialization.lean
+#core_private_check

@@ -21,9 +21,6 @@ pub fn State(comptime Operation: type) type {
         num_regions: usize,
         region_bodies: []const *Region,
         successors: []const *Block,
-        /// Set when the name is a compile-time literal. Creation resolves it
-        /// in the creating Context each time, so a retained State holds no
-        /// registration.
         static_name: ?*const OperationName.StaticDescriptor = null,
 
         const Self = @This();

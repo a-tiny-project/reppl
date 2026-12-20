@@ -284,10 +284,6 @@ pub const AesCtrEngine = struct {
         return std.mem.bytesAsValue([2]u64, std.mem.asBytes(&state))[0];
     }
 
-    /// The block whose bytes are those of `pair` in memory order. The engine
-    /// reinterprets memory, which compiles to register moves, because the
-    /// pinned compiler lowers a `@bitCast` between u64 and u8 vectors one
-    /// lane at a time.
     fn blockOf(pair: [2]u64) D.Vector {
         return std.mem.bytesToValue(D.Vector, std.mem.asBytes(&pair));
     }

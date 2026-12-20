@@ -1,7 +1,7 @@
 const source = @import("../../source/root.zig");
 
-pub const Error = source.VerificationError ||
-    @import("../../../product/root.zig").ProductMetadataError || error{
+pub const Error = source.VerificationError || @import("../root.zig").linkage.Error ||
+    @import("product").ProductMetadataError || error{
     AbiMismatch,
     ConflictingProductKey,
     DuplicateCallSite,

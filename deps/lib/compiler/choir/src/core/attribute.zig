@@ -44,10 +44,6 @@ pub const Attribute = struct {
         pub fn getValue(self: *const FloatAttr) f64 {
             return self.value;
         }
-
-        pub fn getF32Value(self: *const FloatAttr) f32 {
-            return @floatCast(self.value);
-        }
     };
 
     pub const BoolAttr = struct {
@@ -216,124 +212,128 @@ pub const NamedAttribute = struct {
     }
 };
 
-pub const NamedAttributeList = struct {
-    const small_capacity = 4;
+pub const NamedAttributeList = NamedAttributeListWithCapacity(4);
 
-    len: usize = 0,
-    owned_items: []NamedAttribute = &.{},
-    small_items: [small_capacity]NamedAttribute = undefined,
+pub fn NamedAttributeListWithCapacity(comptime small_capacity: usize) type {
+    return struct {
+        const Self = @This();
 
-    pub const Lookup = struct {
-        found: bool,
-        index: usize,
-    };
+        len: usize = 0,
+        owned_items: []NamedAttribute = &.{},
+        small_items: [small_capacity]NamedAttribute = undefined,
 
-    pub fn items(self: *const NamedAttributeList) []const NamedAttribute {
-        if (self.owned_items.len != 0) return self.owned_items[0..self.len];
-        return self.small_items[0..self.len];
-    }
+        pub const Lookup = struct {
+            found: bool,
+            index: usize,
+        };
 
-    pub fn capacity(self: *const NamedAttributeList) usize {
-        if (self.owned_items.len != 0) return self.owned_items.len;
-        return small_capacity;
-    }
-
-    fn storage(self: *NamedAttributeList) []NamedAttribute {
-        if (self.owned_items.len != 0) return self.owned_items;
-        return self.small_items[0..];
-    }
-
-    pub fn deinit(self: *NamedAttributeList, allocator: std.mem.Allocator) void {
-        if (self.owned_items.len != 0) allocator.free(self.owned_items);
-        self.len = 0;
-        self.owned_items = &.{};
-    }
-
-    pub fn clearRetainingCapacity(self: *NamedAttributeList) void {
-        self.len = 0;
-    }
-
-    pub fn ensureTotalCapacity(
-        self: *NamedAttributeList,
-        allocator: std.mem.Allocator,
-        target_capacity: usize,
-    ) std.mem.Allocator.Error!void {
-        if (target_capacity <= self.capacity()) return;
-        if (self.owned_items.len != 0) {
-            self.owned_items = try allocator.realloc(self.owned_items, target_capacity);
-            return;
+        pub fn items(self: *const Self) []const NamedAttribute {
+            if (self.owned_items.len != 0) return self.owned_items[0..self.len];
+            return self.small_items[0..self.len];
         }
-        const allocated_items = try allocator.alloc(NamedAttribute, target_capacity);
-        @memcpy(allocated_items[0..self.len], self.small_items[0..self.len]);
-        self.owned_items = allocated_items;
-    }
 
-    pub fn get(self: *const NamedAttributeList, name: []const u8) ?Attribute {
-        const result = self.findIndexOrInsertPos(name);
-        if (!result.found) return null;
-        return self.items()[result.index].value;
-    }
+        pub fn capacity(self: *const Self) usize {
+            if (self.owned_items.len != 0) return self.owned_items.len;
+            return small_capacity;
+        }
 
-    pub fn getNamed(self: *const NamedAttributeList, name: []const u8) ?NamedAttribute {
-        const result = self.findIndexOrInsertPos(name);
-        if (!result.found) return null;
-        return self.items()[result.index];
-    }
+        fn storage(self: *Self) []NamedAttribute {
+            if (self.owned_items.len != 0) return self.owned_items;
+            return self.small_items[0..];
+        }
 
-    pub fn set(
-        self: *NamedAttributeList,
-        allocator: std.mem.Allocator,
-        attr_name: []const u8,
-        value: Attribute,
-    ) !?Attribute {
-        const result = self.findIndexOrInsertPos(attr_name);
-        if (result.found) {
+        pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
+            if (self.owned_items.len != 0) allocator.free(self.owned_items);
+            self.len = 0;
+            self.owned_items = &.{};
+        }
+
+        pub fn clearRetainingCapacity(self: *Self) void {
+            self.len = 0;
+        }
+
+        pub fn ensureTotalCapacity(
+            self: *Self,
+            allocator: std.mem.Allocator,
+            target_capacity: usize,
+        ) std.mem.Allocator.Error!void {
+            if (target_capacity <= self.capacity()) return;
+            if (self.owned_items.len != 0) {
+                self.owned_items = try allocator.realloc(self.owned_items, target_capacity);
+                return;
+            }
+            const allocated_items = try allocator.alloc(NamedAttribute, target_capacity);
+            @memcpy(allocated_items[0..self.len], self.small_items[0..self.len]);
+            self.owned_items = allocated_items;
+        }
+
+        pub fn get(self: *const Self, name: []const u8) ?Attribute {
+            const result = self.findIndexOrInsertPos(name);
+            if (!result.found) return null;
+            return self.items()[result.index].value;
+        }
+
+        pub fn getNamed(self: *const Self, name: []const u8) ?NamedAttribute {
+            const result = self.findIndexOrInsertPos(name);
+            if (!result.found) return null;
+            return self.items()[result.index];
+        }
+
+        pub fn set(
+            self: *Self,
+            allocator: std.mem.Allocator,
+            attr_name: []const u8,
+            value: Attribute,
+        ) !?Attribute {
+            const result = self.findIndexOrInsertPos(attr_name);
+            if (result.found) {
+                const storage_items = self.storage();
+                const previous = storage_items[result.index].value;
+                storage_items[result.index].value = value;
+                return previous;
+            }
+            const required_capacity = std.math.add(usize, self.len, 1) catch
+                return error.OutOfMemory;
+            if (required_capacity > self.capacity()) {
+                try self.ensureTotalCapacity(
+                    allocator,
+                    @max(required_capacity, self.capacity() *| 2),
+                );
+            }
+            const storage_items = self.storage();
+            std.mem.copyBackwards(NamedAttribute, storage_items[result.index + 1 .. self.len + 1], storage_items[result.index..self.len]);
+            storage_items[result.index] = .{ .name = attr_name, .value = value };
+            self.len += 1;
+            return null;
+        }
+
+        pub fn erase(self: *Self, attr_name: []const u8) ?Attribute {
+            const result = self.findIndexOrInsertPos(attr_name);
+            if (!result.found) return null;
             const storage_items = self.storage();
             const previous = storage_items[result.index].value;
-            storage_items[result.index].value = value;
+            std.mem.copyForwards(NamedAttribute, storage_items[result.index .. self.len - 1], storage_items[result.index + 1 .. self.len]);
+            self.len -= 1;
             return previous;
         }
-        const required_capacity = std.math.add(usize, self.len, 1) catch
-            return error.OutOfMemory;
-        if (required_capacity > self.capacity()) {
-            try self.ensureTotalCapacity(
-                allocator,
-                @max(required_capacity, self.capacity() *| 2),
-            );
-        }
-        const storage_items = self.storage();
-        std.mem.copyBackwards(NamedAttribute, storage_items[result.index + 1 .. self.len + 1], storage_items[result.index..self.len]);
-        storage_items[result.index] = .{ .name = attr_name, .value = value };
-        self.len += 1;
-        return null;
-    }
 
-    pub fn erase(self: *NamedAttributeList, attr_name: []const u8) ?Attribute {
-        const result = self.findIndexOrInsertPos(attr_name);
-        if (!result.found) return null;
-        const storage_items = self.storage();
-        const previous = storage_items[result.index].value;
-        std.mem.copyForwards(NamedAttribute, storage_items[result.index .. self.len - 1], storage_items[result.index + 1 .. self.len]);
-        self.len -= 1;
-        return previous;
-    }
-
-    pub fn findIndexOrInsertPos(self: *const NamedAttributeList, name: []const u8) Lookup {
-        var left: usize = 0;
-        const current_items = self.items();
-        var right: usize = current_items.len;
-        while (left < right) {
-            const mid = left + (right - left) / 2;
-            const cmp = std.mem.order(u8, current_items[mid].name, name);
-            switch (cmp) {
-                .eq => return .{ .found = true, .index = mid },
-                .lt => left = mid + 1,
-                .gt => right = mid,
+        pub fn findIndexOrInsertPos(self: *const Self, name: []const u8) Lookup {
+            var left: usize = 0;
+            const current_items = self.items();
+            var right: usize = current_items.len;
+            while (left < right) {
+                const mid = left + (right - left) / 2;
+                const cmp = std.mem.order(u8, current_items[mid].name, name);
+                switch (cmp) {
+                    .eq => return .{ .found = true, .index = mid },
+                    .lt => left = mid + 1,
+                    .gt => right = mid,
+                }
             }
+            return .{ .found = false, .index = left };
         }
-        return .{ .found = false, .index = left };
-    }
-};
+    };
+}
 
 pub const builtin_attr_names = struct {
     pub const integer = "builtin.integer";
@@ -427,10 +427,35 @@ fn write_symbol_ref_attr(
     writer: *std.Io.Writer,
 ) std.Io.Writer.Error!void {
     const attr: *const Attribute.SymbolRefAttr = @ptrCast(@alignCast(self_impl));
-    try writer.print("@{s}", .{attr.root_reference});
-    for (attr.nested_references) |nested| {
-        try writer.print("::@{s}", .{nested});
+    try writeSymbolRef(writer, attr.root_reference, attr.nested_references);
+}
+
+pub fn symbolSegmentEnds(byte: u8) bool {
+    return switch (byte) {
+        ':', ',', '}', ']', ')', ' ', '\t', '\r', '\n' => true,
+        else => false,
+    };
+}
+
+pub fn writeSymbolRef(writer: *std.Io.Writer, root: []const u8, nested: []const []const u8) std.Io.Writer.Error!void {
+    try writer.writeByte('@');
+    try writeSymbolSegment(writer, root);
+    for (nested) |segment| {
+        try writer.writeAll("::@");
+        try writeSymbolSegment(writer, segment);
     }
+}
+
+fn writeSymbolSegment(writer: *std.Io.Writer, segment: []const u8) std.Io.Writer.Error!void {
+    const bare = segment.len != 0 and segment[0] != '"' and for (segment) |byte| {
+        if (symbolSegmentEnds(byte) or std.ascii.isControl(byte)) break false;
+    } else true;
+    if (bare and std.unicode.utf8ValidateSlice(segment)) return writer.writeAll(segment);
+    try writeQuotedString(writer, segment);
+}
+
+pub fn writeQuotedString(writer: *std.Io.Writer, value: []const u8) std.Io.Writer.Error!void {
+    try writer.print("\"{f}\"", .{std.zig.fmtString(value)});
 }
 
 fn string_list_attr_eql(self_impl: *const anyopaque, other_impl: *const anyopaque) bool {

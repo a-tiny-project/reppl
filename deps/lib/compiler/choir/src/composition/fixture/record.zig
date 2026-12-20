@@ -1,8 +1,7 @@
 const std = @import("std");
-const product = @import("../../product/root.zig");
+const product = @import("product");
 const revision = product.revision;
 
-/// Test metadata is structurally complete and deliberately has no sealed receipt.
 pub const Records = struct {
     allocator: std.mem.Allocator,
     owner: *revision.Store,
@@ -33,8 +32,6 @@ pub const Records = struct {
         return self.importUnder(stage, source, image, "composition-fixture-v1");
     }
 
-    /// Builds the same record under a named compiler, so a caller can place two
-    /// products at one address and differ only in what produced them.
     pub fn importUnder(
         self: Records,
         stage: []const u8,

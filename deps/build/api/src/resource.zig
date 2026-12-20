@@ -5,39 +5,18 @@ pub const Class = enum {
     heavy,
 };
 
-pub fn addDependencyReporter(b: *std.Build) *std.Build.Step.Run {
-    const dependency = b.dependency("build_api", .{});
-    return addReporter(b, dependency.path("loom"));
-}
-
-pub fn addDependencyRun(b: *std.Build, class: Class) *std.Build.Step.Run {
-    return addRun(
-        b,
-        b.dependency("build_api", .{}).path("loom"),
-        class,
-    );
-}
-
-pub fn addLocalRun(b: *std.Build, class: Class) *std.Build.Step.Run {
-    return addRun(b, b.path("loom"), class);
-}
-
-fn addRun(
-    b: *std.Build,
-    runner: std.Build.LazyPath,
+pub const Runner = struct {
+    launcher: std.Build.LazyPath,
     class: Class,
-) *std.Build.Step.Run {
-    const run = b.addSystemCommand(&.{"sh"});
-    run.addFileArg(runner);
-    run.addArgs(&.{ "run", @tagName(class), "--local", "--" });
+};
+
+pub fn addRun(b: *std.Build, runner: Runner) *std.Build.Step.Run {
+    const run = addReporter(b, runner.launcher);
+    run.addArgs(&.{ "run", @tagName(runner.class), "--local", "--" });
     return run;
 }
 
-pub fn addLocalReporter(b: *std.Build) *std.Build.Step.Run {
-    return addReporter(b, b.path("loom"));
-}
-
-fn addReporter(
+pub fn addReporter(
     b: *std.Build,
     launcher: std.Build.LazyPath,
 ) *std.Build.Step.Run {

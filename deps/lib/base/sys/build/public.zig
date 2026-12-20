@@ -6,6 +6,7 @@ const platform = @import("platform.zig");
 pub const StackSwitchArchitecture = platform.StackSwitchArchitecture;
 pub const ThreadLocalPointer = platform.ThreadLocalPointer;
 pub const NoLibcArtifactPolicy = nolibc.NoLibcArtifactPolicy;
+pub const NoLibcNeededAttachment = nolibc.NoLibcNeededAttachment;
 pub const NoLibcNeededCheck = nolibc.NoLibcNeededCheck;
 pub const installsFreedesktopAppAssets = platform.installsFreedesktopAppAssets;
 pub const supportsTinyAotSmoke = platform.supportsTinyAotSmoke;
@@ -14,11 +15,18 @@ pub const supportsStackfulPrompts = platform.supportsStackfulPrompts;
 pub const linkNativeWindowing = platform.linkNativeWindowing;
 pub const linkAppleMetal = platform.linkAppleMetal;
 pub const linkAppleAudio = platform.linkAppleAudio;
+pub const linkAppleMidi = platform.linkAppleMidi;
 pub const linkAppleGameController = platform.linkAppleGameController;
 pub const linkAppleProcess = platform.linkAppleProcess;
 pub const addThreadLocalPointer = platform.addThreadLocalPointer;
 pub const addNoLibcNeededCheck = nolibc.addNoLibcNeededCheck;
+pub const attachNoLibcNeededCheck = nolibc.attachNoLibcNeededCheck;
 pub const linkLibc = platform.linkLibc;
+
+pub fn module(dependency: *std.Build.Dependency, target: std.Target) *std.Build.Module {
+    const no_libc = target.os.tag == .freestanding;
+    return dependency.module(if (no_libc) "sys_no_libc" else "sys");
+}
 
 pub const Graph = struct {
     targets: build_api.Targets,
@@ -27,6 +35,10 @@ pub const Graph = struct {
     channel: *std.Build.Module,
     sys: *std.Build.Module,
     sys_no_libc: *std.Build.Module,
+    sys_net_wire: *std.Build.Module,
+    sys_kvm: *std.Build.Module,
+    sys_audio: *std.Build.Module,
+    sys_font: *std.Build.Module,
 };
 
 pub fn add(b: *std.Build) Graph {
@@ -47,27 +59,49 @@ pub fn add(b: *std.Build) Graph {
         .target = target,
         .optimize = optimize,
     }).module("alloc_observe_channel");
+    const sys_net_wire_mod = b.addModule(
+        "sys_net_wire",
+        module_options.createOptions(b, "src/net/wire.zig", &.{}),
+    );
     const sys_options = module_options.createOptions(b, "src/root.zig", &.{
         .{ .name = "alloc_observe_channel", .module = channel_mod },
         .{ .name = "alloc_phase", .module = alloc_phase_mod },
+        .{ .name = "sys_net_wire", .module = sys_net_wire_mod },
     });
     const sys_mod = b.addModule("sys", sys_options);
     _ = b.addModule("sys_semantic", sys_options);
     linkAppleProcess(sys_mod, target.result);
-    linkAppleAudio(sys_mod, target.result);
-    linkAppleGameController(sys_mod, target.result);
     const sys_no_libc_mod = b.addModule(
         "sys_no_libc",
         module_options.createOptions(b, "src/nolibc.zig", &.{
             .{ .name = "alloc_observe_channel", .module = channel_mod },
+            .{ .name = "sys_net_wire", .module = sys_net_wire_mod },
+        }),
+    );
+    const sub_sys_mod = if (target.result.os.tag == .freestanding) sys_no_libc_mod else sys_mod;
+    const sys_kvm_mod = b.addModule(
+        "sys_kvm",
+        module_options.createOptions(b, "src/kvm/root.zig", &.{
+            .{ .name = "sys", .module = sub_sys_mod },
+        }),
+    );
+    const sys_audio_mod = b.addModule(
+        "sys_audio",
+        module_options.createOptions(b, "src/audio/root.zig", &.{
+            .{ .name = "alloc_phase", .module = alloc_phase_mod },
+            .{ .name = "sys", .module = sub_sys_mod },
+        }),
+    );
+    platform.linkAppleAudio(sys_audio_mod, target.result);
+    const sys_font_mod = b.addModule(
+        "sys_font",
+        module_options.createOptions(b, "src/font/root.zig", &.{
+            .{ .name = "alloc_phase", .module = alloc_phase_mod },
+            .{ .name = "sys", .module = sub_sys_mod },
         }),
     );
 
-    _ = b.addModule("nolibc_inspect", .{
-        .root_source_file = b.path("tools/nolibc/root.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
+    build_api.registerModule(b, "nolibc_inspect", nolibc.inspectModule(b, target, optimize));
 
     return .{
         .targets = targets,
@@ -76,6 +110,10 @@ pub fn add(b: *std.Build) Graph {
         .channel = channel_mod,
         .sys = sys_mod,
         .sys_no_libc = sys_no_libc_mod,
+        .sys_net_wire = sys_net_wire_mod,
+        .sys_kvm = sys_kvm_mod,
+        .sys_audio = sys_audio_mod,
+        .sys_font = sys_font_mod,
     };
 }
 

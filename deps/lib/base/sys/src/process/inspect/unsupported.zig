@@ -66,6 +66,12 @@ pub fn fdPath(
     return error.UnsupportedPlatform;
 }
 
+pub fn executable(pid: types.ProcessId, storage: []u8) types.Error![]const u8 {
+    _ = pid;
+    _ = storage;
+    return error.UnsupportedPlatform;
+}
+
 pub fn cwd(pid: types.ProcessId, storage: []u8) types.Error![]const u8 {
     _ = pid;
     _ = storage;

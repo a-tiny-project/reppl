@@ -1,5 +1,4 @@
 const std = @import("std");
-const alloc_arena = @import("alloc_arena");
 const Block = @import("block.zig").Block;
 const Mapping = @import("mapping.zig").Mapping;
 

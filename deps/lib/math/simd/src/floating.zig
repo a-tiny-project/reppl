@@ -1,5 +1,3 @@
-const std = @import("std");
-
 pub fn sqrt(comptime D: type, value: D.Vector) D.Vector {
     requireFloat(D.Lane, "sqrt");
     return @sqrt(value);

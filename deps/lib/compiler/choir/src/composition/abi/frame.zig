@@ -5,8 +5,6 @@ const Context = @import("context.zig").Context;
 const Access = contract.Access;
 const Status = contract.Status;
 
-/// One invocation-scoped byte resource with explicit access.
-/// The pointed-to bytes remain owned by the invocation caller.
 pub const Resource = extern struct {
     context_cookie: u64,
     invocation_id: u64,
@@ -49,8 +47,6 @@ pub const Resource = extern struct {
     }
 };
 
-/// Versioned invocation header and borrowed resource table.
-/// Callers retain frame storage until synchronous return.
 pub const Frame = extern struct {
     version: u32,
     byte_size: u32,

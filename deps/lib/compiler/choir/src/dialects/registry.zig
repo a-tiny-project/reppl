@@ -1,8 +1,5 @@
-const std = @import("std");
-const alloc_arena = @import("alloc_arena");
-const ir = @import("../core/root.zig");
-const core_dialects = @import("../core/root.zig").dialects;
-const interfaces = @import("../core/root.zig").interfaces;
+const ir = @import("core");
+const core_dialects = @import("core").dialects;
 
 const builtin = @import("builtin.zig");
 const arith = @import("arith/root.zig");
@@ -11,7 +8,6 @@ const rc = @import("rc.zig");
 const scf = @import("scf.zig");
 const func = @import("func.zig");
 const tile = @import("tile.zig");
-const aarch64 = @import("aarch64.zig");
 
 const BuiltinDialect = builtin.BuiltinDialect;
 const MemrefDialect = memref.MemrefDialect;
@@ -19,7 +15,6 @@ const RcDialect = rc.RcDialect;
 const ScfDialect = scf.ScfDialect;
 const FuncDialect = func.FuncDialect;
 const TileDialect = tile.TileDialect;
-const AArch64Dialect = aarch64.AArch64Dialect;
 
 fn loadBuiltinDialect(ctx: *ir.Context) !void {
     try ir.dialects.loadDialectSpec(ctx, BuiltinDialect.spec);
@@ -27,10 +22,6 @@ fn loadBuiltinDialect(ctx: *ir.Context) !void {
 
 fn loadTileDialect(ctx: *ir.Context) !void {
     try ir.dialects.loadDialectSpec(ctx, TileDialect.spec);
-}
-
-fn loadAArch64Dialect(ctx: *ir.Context) !void {
-    try ir.dialects.loadDialectSpec(ctx, AArch64Dialect.spec);
 }
 
 fn loadArithDialect(ctx: *ir.Context) !void {
@@ -57,7 +48,6 @@ pub const choir_registry = core_dialects.DialectRegistrySpec{
     .entries = &[_]core_dialects.DialectRegistryEntry{
         .{ .name = "builtin", .load = loadBuiltinDialect },
         .{ .name = "tile", .load = loadTileDialect },
-        .{ .name = "aarch64", .load = loadAArch64Dialect },
         .{ .name = "arith", .load = loadArithDialect },
         .{ .name = "memref", .load = loadMemrefDialect },
         .{ .name = "rc", .load = loadRcDialect },

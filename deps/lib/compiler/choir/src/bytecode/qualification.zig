@@ -1,5 +1,5 @@
 const std = @import("std");
-const ir = @import("../core/root.zig");
+const ir = @import("core");
 const bytecode = @import("root.zig");
 
 pub const Limits = struct {
@@ -9,8 +9,6 @@ pub const Limits = struct {
     depth: u16,
 };
 
-/// Encode with the bytecode owner, then compare every supported semantic field.
-/// The caller owns and configures an independent decoding Context.
 pub fn encode(
     allocator: std.mem.Allocator,
     source: *ir.Operation,
@@ -40,20 +38,7 @@ fn sortedResources(
     limits: Limits,
 ) ![]bytecode.Resource {
     if (resources.len > limits.fields) return error.UnencodableProduct;
-    const copy = try allocator.dupe(bytecode.Resource, resources);
-    errdefer allocator.free(copy);
-    std.mem.sort(bytecode.Resource, copy, {}, resourceLess);
-    for (copy, 0..) |item, index| {
-        if (index == 0) continue;
-        if (!resourceLess({}, copy[index - 1], item)) return error.UnencodableProduct;
-    }
-    return copy;
-}
-
-fn resourceLess(_: void, first: bytecode.Resource, second: bytecode.Resource) bool {
-    const namespace = std.mem.order(u8, first.namespace, second.namespace);
-    if (namespace != .eq) return namespace == .lt;
-    return std.mem.lessThan(u8, first.name, second.name);
+    return bytecode.canonicalResources(allocator, resources) catch |err| encodingError(err);
 }
 
 fn encodingError(err: anyerror) anyerror {
@@ -68,14 +53,26 @@ pub fn compare(
     decoded_resources: []const bytecode.Resource,
     limits: Limits,
 ) !void {
-    var before = try Tree.collect(allocator, source, limits);
+    return compareBounded(allocator, source, decoded, source_resources, decoded_resources, limits, null);
+}
+
+pub fn compareBounded(
+    allocator: std.mem.Allocator,
+    source: *ir.Operation,
+    decoded: *ir.Operation,
+    source_resources: []const bytecode.Resource,
+    decoded_resources: []const bytecode.Resource,
+    limits: Limits,
+    work: ?*ir.revision.Work,
+) !void {
+    var before = try Tree.collect(allocator, source, limits, work);
     defer before.deinit();
-    var after = try Tree.collect(allocator, decoded, limits);
+    var after = try Tree.collect(allocator, decoded, limits, work);
     defer after.deinit();
     if (before.operations.items.len != after.operations.items.len or
         before.blocks.items.len != after.blocks.items.len or
         before.values.items.len != after.values.items.len) return error.UnencodableProduct;
-    var fields = Fields{ .allocator = allocator, .limits = limits };
+    var fields = Fields{ .allocator = allocator, .limits = limits, .work = work };
     defer fields.tasks.deinit(allocator);
     for (before.operations.items, after.operations.items) |first, second| {
         try compareOperation(&fields, &before, &after, first, second);
@@ -84,6 +81,9 @@ pub fn compare(
         try compareBlock(&fields, first, second);
     }
     try fields.drain();
+    if (work) |budget| for (source_resources) |resource| {
+        try budget.charge(resource.namespace.len + resource.name.len + resource.data.len + resource.schema.name.len + 1);
+    };
     try compareResources(source_resources, decoded_resources);
 }
 
@@ -94,9 +94,12 @@ const Tree = struct {
     operations: std.ArrayListUnmanaged(*ir.Operation) = .empty,
     blocks: std.ArrayListUnmanaged(*ir.Block) = .empty,
     values: std.ArrayListUnmanaged(*ir.Value) = .empty,
+    block_ordinals: std.AutoHashMapUnmanaged(*const ir.Block, usize) = .empty,
+    value_ordinals: std.AutoHashMapUnmanaged(*const ir.Value, usize) = .empty,
+    work: ?*ir.revision.Work = null,
 
-    fn collect(allocator: std.mem.Allocator, root: *ir.Operation, limits: Limits) !Tree {
-        var result = Tree{ .allocator = allocator, .limits = limits, .root = root };
+    fn collect(allocator: std.mem.Allocator, root: *ir.Operation, limits: Limits, work: ?*ir.revision.Work) !Tree {
+        var result = Tree{ .allocator = allocator, .limits = limits, .root = root, .work = work };
         errdefer result.deinit();
         _ = try root.walk(.{ .order = .pre_order }, &result, visit);
         return result;
@@ -106,9 +109,12 @@ const Tree = struct {
         self.operations.deinit(self.allocator);
         self.blocks.deinit(self.allocator);
         self.values.deinit(self.allocator);
+        self.block_ordinals.deinit(self.allocator);
+        self.value_ordinals.deinit(self.allocator);
     }
 
     fn visit(self: *Tree, op: *ir.Operation) !ir.WalkResult {
+        if (self.work) |work| try work.charge(1 + op.getNumOperands() + op.getNumResults() + op.getNumRegions() + op.successors.items.len);
         if (self.operations.items.len == self.limits.operations) return error.UnencodableProduct;
         try self.validateDepth(op);
         try validateOperationStorage(op);
@@ -119,7 +125,9 @@ const Tree = struct {
             var blocks = region.getBlocks();
             while (blocks.next()) |block| {
                 if (self.blocks.items.len == self.limits.entities) return error.UnencodableProduct;
+                const ordinal = self.blocks.items.len;
                 try self.blocks.append(self.allocator, block);
+                try self.block_ordinals.put(self.allocator, block, ordinal);
                 try validateBlockStorage(block);
                 for (block.arguments.items) |value| try self.addValue(value);
                 count += 1;
@@ -133,29 +141,29 @@ const Tree = struct {
         var current = op;
         var depth: usize = 0;
         while (current != self.root) : (depth += 1) {
+            if (self.work) |work| try work.charge(1);
             if (depth == self.limits.depth) return error.UnencodableProduct;
             current = current.getParentOp() orelse return error.UnencodableProduct;
         }
     }
 
     fn addValue(self: *Tree, value: *ir.Value) !void {
+        if (self.work) |work| try work.charge(1);
         if (self.values.items.len == self.limits.entities) return error.UnencodableProduct;
+        const ordinal = self.values.items.len;
         try self.values.append(self.allocator, value);
+        try self.value_ordinals.put(self.allocator, value, ordinal);
     }
 
     fn valueOrdinal(self: *const Tree, value: *const ir.Value) !usize {
-        for (self.values.items, 0..) |candidate, ordinal| {
-            if (candidate == value) return ordinal;
-        }
-        return error.UnboundProductInput;
+        if (self.work) |work| try work.charge(1);
+        return self.value_ordinals.get(value) orelse error.UnboundProductInput;
     }
 
     fn blockOrdinal(self: *const Tree, block: ?*const ir.Block) !?usize {
+        if (self.work) |work| try work.charge(1);
         const expected = block orelse return null;
-        for (self.blocks.items, 0..) |candidate, ordinal| {
-            if (candidate == expected) return ordinal;
-        }
-        return error.UnboundProductInput;
+        return self.block_ordinals.get(expected) orelse error.UnboundProductInput;
     }
 };
 
@@ -198,18 +206,18 @@ fn compareOperation(
     first: *ir.Operation,
     second: *ir.Operation,
 ) !void {
-    try equalBytes(first.name.name, second.name.name);
+    try fields.bytes(first.name.name, second.name.name);
     if (first.operands.items.len != second.operands.items.len or
         first.results.items.len != second.results.items.len or
         first.regions.items.len != second.regions.items.len or
         first.successors.items.len != second.successors.items.len) return error.UnencodableProduct;
     try fields.push(.{ .location = .{ .first = first.location, .second = second.location } });
-    for (first.results.items, second.results.items) |a, b| try equalType(a.type, b.type);
+    for (first.results.items, second.results.items) |a, b| try fields.typeValue(a.type, b.type);
     for (first.operands.items, second.operands.items) |a, b| {
         if (try before.valueOrdinal(a.value) != try after.valueOrdinal(b.value)) {
             return error.UnencodableProduct;
         }
-        try equalType(a.value.type, b.value.type);
+        try fields.typeValue(a.value.type, b.value.type);
     }
     for (first.successors.items, second.successors.items) |a, b| {
         if (try before.blockOrdinal(a) != try after.blockOrdinal(b)) {
@@ -239,7 +247,7 @@ fn compareBlock(fields: *Fields, first: *ir.Block, second: *ir.Block) !void {
         return error.UnencodableProduct;
     }
     for (first.arguments.items, second.arguments.items, 0..) |a, b, index| {
-        try equalType(a.type, b.type);
+        try fields.typeValue(a.type, b.type);
         try fields.push(.{ .location = .{
             .first = first.argument_locations.items[index],
             .second = second.argument_locations.items[index],
@@ -254,7 +262,7 @@ fn compareDictionary(
 ) !void {
     if (first.len != second.len) return error.UnencodableProduct;
     for (first, second) |a, b| {
-        try equalBytes(a.name, b.name);
+        try fields.bytes(a.name, b.name);
         try fields.push(.{ .attribute = .{ .first = a.value, .second = b.value } });
     }
 }
@@ -267,7 +275,7 @@ fn compareProperties(fields: *Fields, first: *ir.Operation, second: *ir.Operatio
     const decoded_model = second.properties.model orelse return error.UnencodableProduct;
     if (model.serialization != .single_attribute or
         decoded_model.serialization != .single_attribute) return error.UnencodableProduct;
-    try equalBytes(model.name, decoded_model.name);
+    try fields.bytes(model.name, decoded_model.name);
     const original = (first.getPropertiesAsAttr() catch return error.UnencodableProduct) orelse {
         if (try second.getPropertiesAsAttr() != null) return error.UnencodableProduct;
         return;
@@ -282,20 +290,10 @@ fn equalBytes(first: []const u8, second: []const u8) !void {
     if (!std.mem.eql(u8, first, second)) return error.UnencodableProduct;
 }
 
-fn equalType(first: ir.Type, second: ir.Type) !void {
-    const a = first.getDialectStorage() orelse return error.UnencodableProduct;
-    const b = second.getDialectStorage() orelse return error.UnencodableProduct;
-    comptime std.debug.assert(@typeInfo(ir.Type.DialectTypeStorage).@"struct".field_names.len == 5);
-    try equalBytes(a.name, b.name);
-    try equalBytes(a.param_key, b.param_key);
-}
-
 fn compareResources(first: []const bytecode.Resource, second: []const bytecode.Resource) !void {
     if (first.len != second.len) return error.UnencodableProduct;
     for (first, second) |a, b| {
-        inline for (@typeInfo(bytecode.Resource).@"struct".field_names) |field| {
-            try equalBytes(@field(a, field), @field(b, field));
-        }
+        if (!a.eql(b)) return error.UnencodableProduct;
     }
 }
 
@@ -312,8 +310,22 @@ const Fields = struct {
     allocator: std.mem.Allocator,
     limits: Limits,
     tasks: std.ArrayListUnmanaged(Task) = .empty,
+    work: ?*ir.revision.Work = null,
+
+    fn bytes(self: *Fields, first: []const u8, second: []const u8) !void {
+        if (self.work) |work| try work.charge(first.len + second.len);
+        try equalBytes(first, second);
+    }
+    fn typeValue(self: *Fields, first: ir.Type, second: ir.Type) !void {
+        comptime std.debug.assert(@typeInfo(ir.Type.DialectTypeStorage).@"struct".field_names.len == 5);
+        const a = first.getDialectStorage() orelse return error.UnencodableProduct;
+        const b = second.getDialectStorage() orelse return error.UnencodableProduct;
+        try self.bytes(a.name, b.name);
+        try self.bytes(a.param_key, b.param_key);
+    }
 
     fn push(self: *Fields, task: Task) !void {
+        if (self.work) |work| try work.charge(1);
         const depth = switch (task) {
             inline else => |pair| pair.depth,
         };
@@ -336,7 +348,7 @@ const Fields = struct {
     fn attribute(self: *Fields, pair: Pair(ir.Attribute)) !void {
         const first = pair.first;
         const second = pair.second;
-        try equalBytes(first.abstract.name, second.abstract.name);
+        try self.bytes(first.abstract.name, second.abstract.name);
         inline for (.{
             ir.Attribute.IntegerAttr,  ir.Attribute.FloatAttr,     ir.Attribute.BoolAttr,
             ir.Attribute.StringAttr,   ir.Attribute.SymbolRefAttr, ir.Attribute.StringListAttr,
@@ -366,12 +378,13 @@ const Fields = struct {
             const b = @field(second, field);
             const Field = @TypeOf(a);
             if (Field == []const u8) {
-                try equalBytes(a, b);
+                try self.bytes(a, b);
             } else if (Field == f64) {
                 if (@as(u64, @bitCast(a)) != @as(u64, @bitCast(b))) return error.UnencodableProduct;
             } else if (Field == []const ir.Attribute or Field == []const ir.Type or
                 Field == []const []const u8)
             {
+                if (self.work) |work| try work.charge(a.len);
                 if (a.len != b.len) return error.UnencodableProduct;
                 for (a, b) |x, y| {
                     if (Field == []const ir.Attribute) {
@@ -382,8 +395,8 @@ const Fields = struct {
                             .depth = depth + 1,
                         } });
                     } else if (Field == []const ir.Type) {
-                        try equalType(x, y);
-                    } else try equalBytes(x, y);
+                        try self.typeValue(x, y);
+                    } else try self.bytes(x, y);
                 }
             } else {
                 switch (@typeInfo(Field)) {
@@ -401,18 +414,18 @@ const Fields = struct {
         switch (a) {
             .unknown => {},
             .file => |file| {
-                try equalBytes(file.filename, b.file.filename);
+                try self.bytes(file.filename, b.file.filename);
                 if (file.line != b.file.line or file.column != b.file.column) {
                     return error.UnencodableProduct;
                 }
             },
             .file_range => |range| {
-                try equalBytes(range.filename, b.file_range.filename);
+                try self.bytes(range.filename, b.file_range.filename);
                 if (!std.meta.eql(range.start, b.file_range.start) or
                     !std.meta.eql(range.end, b.file_range.end)) return error.UnencodableProduct;
             },
             .name => |name| {
-                try equalBytes(name.name, b.name.name);
+                try self.bytes(name.name, b.name.name);
                 if (name.child) |child| {
                     const other = b.name.child orelse return error.UnencodableProduct;
                     try self.childLocation(child.*, other.*, pair.depth);
@@ -444,6 +457,8 @@ fn testContext(allocator: std.mem.Allocator) !ir.Context {
     var ctx = try ir.Context.init(allocator, ir.Context.Limits.testing);
     errdefer ctx.deinit(allocator);
     try ctx.allowUnregistered();
+    try @import("dialects").registerChoirDialect(&ctx);
+    try @import("dialects_fixture").registerTestDialect(&ctx);
     return ctx;
 }
 

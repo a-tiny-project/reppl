@@ -21,6 +21,7 @@ pub const Block = @import("block.zig").Block;
 pub const Region = @import("region.zig").Region;
 pub const Location = @import("location.zig").Location;
 pub const context = @import("context/root.zig");
+pub const diagnostics = @import("diagnostics/root.zig");
 pub const Context = context.Context;
 pub const Dialect = context.Dialect;
 pub const symbols = @import("symbols.zig");
@@ -89,3 +90,7 @@ pub const traitIdRuntime = interfaces.traitIdRuntime;
 pub const OperationFixedStorage = @import("operation/root.zig").OperationFixedStorage;
 
 pub const rewrite = @import("rewrite/root.zig");
+
+pub const hashing = @import("hashing/root.zig");
+
+pub const revision = @import("revision.zig");

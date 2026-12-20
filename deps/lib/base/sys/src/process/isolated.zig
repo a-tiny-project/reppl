@@ -8,31 +8,11 @@ const child_source_min = 4;
 const default_path = std.Io.Threaded.default_PATH;
 const syscall_interruptions_max = 8;
 
-/// Specifies what to run and in what environment through the inputs for a
-/// captured launch: the argument vector and the environment map.
 pub const CapturedOptions = struct {
     argv: []const []const u8,
     environment: *const std.process.Environ.Map,
 };
 
-/// Starts one Linux child whose standard output and standard error are pipes
-/// the caller reads, with standard input on `/dev/null`, for a caller that
-/// needs to know the child holds none of its descriptors.
-///
-/// Before it execs, the child arms the parent-death signal to `SIGKILL` and
-/// starts its own process group. One `close_range` call in the child closes any
-/// open descriptor above standard error, so that every inherited non-standard
-/// descriptor is closed before the program runs, while the pre-exec launcher
-/// keeps one private close-on-exec status descriptor at descriptor 3, whose
-/// end-of-file after a successful exec tells the parent the launch reached the
-/// program. Where a command name has no slash, the launcher finds it by
-/// searching a fixed `PATH` list compiled into the launcher, which the
-/// environment map does not change.
-///
-/// A launch that fails anywhere before the program starts is killed and reaped,
-/// and reports `DescriptorIsolationFailed`, while an empty argument vector
-/// returns `EmptyArgv` and a host other than Linux returns
-/// `UnsupportedPlatform`.
 pub fn spawnCaptured(
     allocator: Allocator,
     options: CapturedOptions,
@@ -58,8 +38,8 @@ pub fn spawnCaptured(
     var descriptors = try Descriptors.init();
     defer descriptors.deinit();
     const parent_id = linux.getpid();
-    const fork_result = linux.fork();
-    switch (linux.errno(fork_result)) {
+    const fork_result = std.posix.system.fork();
+    switch (std.posix.errno(fork_result)) {
         .SUCCESS => {},
         .AGAIN, .NOMEM => return error.SystemResources,
         else => return error.DescriptorIsolationFailed,

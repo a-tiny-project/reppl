@@ -1,7 +1,11 @@
-import Problib.Analysis.Real.Interchange
-import Problib.Analysis.Real.Example
-import RePPL.Distributions.Normal.Conjugate
-import Trust.Claim
+module
+
+public import Probability.Analysis.Real.Interchange
+public import Probability.Analysis.Real.Example
+public import RePPL.Distributions.Normal.Conjugate
+meta import Trust.Claim
+
+@[expose] public section
 
 set_option autoImplicit false
 
@@ -26,39 +30,42 @@ as those in the prior mean, with the step as the parameter.
 
 namespace RePPL.Distributions.Normal.Sensitivity
 
-open Problib.Measure Problib.Measure.Real Problib.Real
-open Problib.Real.Construction.Dedekind
-open Problib.Analysis
+open Probability.Measure Probability.Measure.Real Probability.Real
+open Probability.Real.Construction.Dedekind
+open Probability.Analysis
 open RePPL.Distributions.Normal.Conjugate
 
 /-! ### Moving the prior mean -/
 
 /-- The parameter point with the prior mean replaced, the other three held. -/
-@[trust_claim] noncomputable def atPriorMean (parameters : Conjugate.Parameters) (mean : Carrier) : Conjugate.Parameters :=
-  ⟨((observation parameters, mean),
-      (priorVariance parameters, likelihoodVariance parameters)),
+@[trust_claim] noncomputable def atPriorMean (parameters : Conjugate.Parameters) (mean : Carrier) :
+    Conjugate.Parameters :=
+  ⟨((observation parameters, mean), (priorVariance parameters, likelihoodVariance parameters)),
     parameters.property⟩
 
 /-- Replacing the prior mean changes only the prior mean. -/
 @[trust_claim] theorem atPriorMean_priorMean (parameters : Conjugate.Parameters) (mean : Carrier) :
-    priorMean (atPriorMean parameters mean) = mean := rfl
+    priorMean (atPriorMean parameters mean) = mean :=
+  rfl
 
 theorem atPriorMean_observation (parameters : Conjugate.Parameters) (mean : Carrier) :
-    observation (atPriorMean parameters mean) = observation parameters := rfl
+    observation (atPriorMean parameters mean) = observation parameters :=
+  rfl
 
 theorem atPriorMean_priorVariance (parameters : Conjugate.Parameters) (mean : Carrier) :
-    priorVariance (atPriorMean parameters mean) = priorVariance parameters := rfl
+    priorVariance (atPriorMean parameters mean) = priorVariance parameters :=
+  rfl
 
-theorem atPriorMean_likelihoodVariance (parameters : Conjugate.Parameters)
-    (mean : Carrier) :
-    likelihoodVariance (atPriorMean parameters mean) =
-      likelihoodVariance parameters := rfl
+theorem atPriorMean_likelihoodVariance (parameters : Conjugate.Parameters) (mean : Carrier) :
+    likelihoodVariance (atPriorMean parameters mean) = likelihoodVariance parameters :=
+  rfl
 
 /-- The line through the parameter point that moves only the prior mean. It is
 built from the three real-carrier line constructors, so it is the four-parameter
 product-of-products-under-a-subtype space that is being differentiated, not a
 single real coordinate standing in for it. -/
-@[trust_claim] noncomputable def priorMeanLine (parameters : Conjugate.Parameters) : Carrier → Conjugate.Parameters :=
+@[trust_claim] noncomputable def priorMeanLine (parameters : Conjugate.Parameters) :
+    Carrier → Conjugate.Parameters :=
   Real.lineSubtype
     (Real.lineProduct
       (Real.lineProduct (Real.lineConst (observation parameters))
@@ -70,8 +77,8 @@ single real coordinate standing in for it. -/
 is what lets the four-parameter statement reduce to the scalar one. -/
 @[trust_claim] theorem priorMeanLine_eq (parameters : Conjugate.Parameters) :
     priorMeanLine parameters =
-      fun step =>
-        atPriorMean parameters (Real.line (priorMean parameters) one step) := rfl
+      fun step => atPriorMean parameters (Real.line (priorMean parameters) one step) :=
+  rfl
 
 /-- The line passes through the parameter point at step zero. -/
 @[trust_claim] theorem priorMeanLine_at_zero (parameters : Conjugate.Parameters) :
@@ -87,23 +94,22 @@ is what lets the four-parameter statement reduce to the scalar one. -/
 /-- Moving the prior mean moves the posterior mean with slope the likelihood
 variance over the total variance. The slope is exact, not estimated. -/
 @[trust_claim] theorem sensitivity_exact (parameters : Conjugate.Parameters) :
-    Real.HasDerivative
-      (fun mean => posteriorMeanValue (atPriorMean parameters mean))
+    Real.HasDerivative (fun mean => posteriorMeanValue (atPriorMean parameters mean))
       (priorMean parameters)
       (div (likelihoodVariance parameters)
         (add (priorVariance parameters) (likelihoodVariance parameters))) := by
-  have restrict :
-      (fun mean => posteriorMeanValue (atPriorMean parameters mean)) =
-        fun mean => Gaussian.posteriorMean (observation parameters) mean
-          (priorVariance parameters) (likelihoodVariance parameters) := by
+  have restrict : (fun mean => posteriorMeanValue (atPriorMean parameters mean)) =
+      fun mean =>
+        Gaussian.posteriorMean (observation parameters) mean (priorVariance parameters)
+          (likelihoodVariance parameters) := by
     funext mean
     rw [posteriorMeanValue_eq, atPriorMean_observation, atPriorMean_priorMean,
       atPriorMean_priorVariance, atPriorMean_likelihoodVariance]
     simp only [Gaussian.posteriorMean]
   rw [restrict]
   exact Real.posteriorMean_derivative (observation parameters) (priorMean parameters)
-    (priorVariance parameters) (likelihoodVariance parameters)
-    parameters.property.1 parameters.property.2
+    (priorVariance parameters) (likelihoodVariance parameters) parameters.property.1
+    parameters.property.2
 
 /-- The same fact read as a directional derivative of the posterior mean over
 the four-parameter space. -/
@@ -111,12 +117,11 @@ the four-parameter space. -/
     Real.HasDirectionalDerivative posteriorMeanValue (priorMeanLine parameters)
       (div (likelihoodVariance parameters)
         (add (priorVariance parameters) (likelihoodVariance parameters))) := by
-  have inner :
-      Real.HasDirectionalDerivative
-          (fun mean => posteriorMeanValue (atPriorMean parameters mean))
-          (Real.line (priorMean parameters) one)
-          (div (likelihoodVariance parameters)
-            (add (priorVariance parameters) (likelihoodVariance parameters))) :=
+  have inner : Real.HasDirectionalDerivative
+      (fun mean => posteriorMeanValue (atPriorMean parameters mean))
+      (Real.line (priorMean parameters) one)
+      (div (likelihoodVariance parameters)
+        (add (priorVariance parameters) (likelihoodVariance parameters))) :=
     Real.hasDirectionalDerivative_line.mpr (sensitivity_exact parameters)
   rw [priorMeanLine_eq]
   exact inner
@@ -127,15 +132,14 @@ prior mean at every parameter in the domain. -/
     lt zero
       (div (likelihoodVariance parameters)
         (add (priorVariance parameters) (likelihoodVariance parameters))) :=
-  div_positive parameters.property.2
-    (add_positive parameters.property.1 parameters.property.2)
+  div_positive parameters.property.2 (add_positive parameters.property.1 parameters.property.2)
 
 /-- The slope is the only one: a claimed sensitivity that differs from the
 closed form is refuted, with no numerical comparison. -/
 @[trust_claim] theorem sensitivity_unique (parameters : Conjugate.Parameters) (claimed : Carrier)
     (differentiable : Real.HasDerivative
-      (fun mean => posteriorMeanValue (atPriorMean parameters mean))
-      (priorMean parameters) claimed) :
+      (fun mean => posteriorMeanValue (atPriorMean parameters mean)) (priorMean parameters)
+      claimed) :
     claimed =
       div (likelihoodVariance parameters)
         (add (priorVariance parameters) (likelihoodVariance parameters)) :=
@@ -148,8 +152,7 @@ latent weighted by the prior Gaussian density, to be integrated against the
 reference volume. The parameter is the prior mean and nothing else moves. -/
 @[trust_claim] noncomputable def priorSiteIntegrand (parameters : Conjugate.Parameters)
     (test : Carrier → Carrier) (mean latent : Carrier) : Carrier :=
-  mul (test latent)
-    (Gaussian.density mean (priorVariance parameters) latent).toReal
+  mul (test latent) (Gaussian.density mean (priorVariance parameters) latent).toReal
 
 /-- Everything an ADEV score rule at this Gaussian prior site needs and this
 lane does not prove. The family's own field certifies a finite signed integral
@@ -177,8 +180,7 @@ inhabitant for every bounded measurable test. -/
 prior mean with the claimed derivative. -/
 @[trust_claim] theorem PriorSiteObligations.site_derivative {parameters : Conjugate.Parameters}
     {test : Carrier → Carrier} (obligations : PriorSiteObligations parameters test) :
-    Real.HasDerivative obligations.family.value (priorMean parameters)
-      obligations.derivative :=
+    Real.HasDerivative obligations.family.value (priorMean parameters) obligations.derivative :=
   obligations.interchange.2.2
 
 /-- Granting the obligations, each latent's weighted test value is
@@ -186,8 +188,7 @@ differentiable in the prior mean with the stated pointwise derivative. -/
 @[trust_claim] theorem PriorSiteObligations.pointwise_derivative {parameters : Conjugate.Parameters}
     {test : Carrier → Carrier} (obligations : PriorSiteObligations parameters test)
     (latent : Carrier) :
-    Real.HasDerivative
-      (fun mean => priorSiteIntegrand parameters test mean latent)
+    Real.HasDerivative (fun mean => priorSiteIntegrand parameters test mean latent)
       (priorMean parameters) (obligations.pointwise latent) := by
   have pointwise := obligations.interchange.1 latent
   rwa [obligations.integrand_eq] at pointwise
@@ -195,8 +196,9 @@ differentiable in the prior mean with the stated pointwise derivative. -/
 /-- Granting the obligations, the derivative of the site's expectation is the
 integral of the pointwise derivative. This is the statement an estimator is
 unbiased for, and it is a hypothesis here. -/
-@[trust_claim] theorem PriorSiteObligations.derivative_is_integral {parameters : Conjugate.Parameters}
-    {test : Carrier → Carrier} (obligations : PriorSiteObligations parameters test) :
+@[trust_claim] theorem PriorSiteObligations.derivative_is_integral
+    {parameters : Conjugate.Parameters} {test : Carrier → Carrier}
+    (obligations : PriorSiteObligations parameters test) :
     HasRealIntegral volume obligations.pointwise obligations.derivative :=
   obligations.interchange.2.1
 
@@ -216,8 +218,8 @@ real-carrier line constructors. A direction that moves a variance leaves the
 positive-variance domain at large steps, so the line lives in the raw tuple
 space. A derivative at step zero sees only steps near zero, where the variances
 stay positive. -/
-@[trust_claim] noncomputable def parameterLine (parameters : Conjugate.Parameters) (direction : Direction) :
-    Carrier → Tuple :=
+@[trust_claim] noncomputable def parameterLine (parameters : Conjugate.Parameters)
+    (direction : Direction) : Carrier → Tuple :=
   Real.lineProduct
     (Real.lineProduct (Real.line (observation parameters) direction.1.1)
       (Real.line (priorMean parameters) direction.1.2))
@@ -225,10 +227,10 @@ stay positive. -/
       (Real.line (likelihoodVariance parameters) direction.2.2))
 
 /-- The line passes through the parameter point at step zero. -/
-@[trust_claim] theorem parameterLine_at_zero (parameters : Conjugate.Parameters) (direction : Direction) :
-    parameterLine parameters direction zero = parameters.val := by
+@[trust_claim] theorem parameterLine_at_zero (parameters : Conjugate.Parameters)
+    (direction : Direction) : parameterLine parameters direction zero = parameters.val := by
   show ((Real.line (observation parameters) direction.1.1 zero,
-      Real.line (priorMean parameters) direction.1.2 zero),
+        Real.line (priorMean parameters) direction.1.2 zero),
       (Real.line (priorVariance parameters) direction.2.1 zero,
         Real.line (likelihoodVariance parameters) direction.2.2 zero)) = parameters.val
   rw [Real.line_at_zero, Real.line_at_zero, Real.line_at_zero, Real.line_at_zero]
@@ -266,8 +268,8 @@ an inhabitant for every bounded measurable test and every direction. -/
 
 /-- Granting the obligations, the site's expectation is differentiable along
 the direction at step zero with the claimed derivative. -/
-@[trust_claim] theorem PriorSiteDirectionObligations.site_derivative {parameters : Conjugate.Parameters}
-    {direction : Direction} {test : Carrier → Carrier}
+@[trust_claim] theorem PriorSiteDirectionObligations.site_derivative
+    {parameters : Conjugate.Parameters} {direction : Direction} {test : Carrier → Carrier}
     (obligations : PriorSiteDirectionObligations parameters direction test) :
     Real.HasDerivative obligations.family.value zero obligations.derivative :=
   obligations.interchange.2.2

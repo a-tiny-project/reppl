@@ -1,20 +1,23 @@
-const std = @import("std");
-const choir = @import("../../../root.zig");
+const choir = struct {
+    pub const backends = @import("../../root.zig");
+    pub const dialects = @import("dialects");
+    pub const ir = @import("core");
+    pub const passes = @import("passes");
+};
 
 const ir = choir.ir;
 const rewrite = ir.rewrite;
 const passes = choir.passes;
 const dialects = choir.dialects;
 const backends = choir.backends;
-const gpu = @import("../../../dialects/gpu/root.zig");
+const gpu = @import("dialects").gpu;
+const lowering = @import("../lowering.zig");
 const spirv = @import("dialect.zig");
-const spirv_emit = @import("emitter/root.zig").emit;
 
 const Pass = passes.Pass;
 const PassContext = passes.PassContext;
 const PassResult = passes.PassResult;
 
-const ConversionTarget = passes.ConversionTarget;
 const RewritePatternSet = rewrite.RewritePatternSet;
 const RewritePattern = rewrite.RewritePattern;
 const PatternRewriter = rewrite.PatternRewriter;
@@ -29,12 +32,9 @@ const Scope = gpu.Scope;
 pub const gpu_to_spirv_pass_name = "gpu-to-spirv";
 pub const gpu_to_spirv_pass_description = "Lower GPU + arith ops to SPIR-V dialect";
 
-fn conversionPatternSpec(root_op_name: []const u8) rewrite.RewritePatternSpec {
-    return .{
-        .name = root_op_name,
-        .root_op_name = root_op_name,
-    };
-}
+const conversionPatternSpec = lowering.conversionPatternSpec;
+const getDimensionAttr = lowering.getDimensionAttr;
+const getScopeAttr = lowering.getScopeAttr;
 
 pub const illegal_ops = [_][]const u8{
     GpuDialect.ThreadIdxOp.operation_name,
@@ -90,17 +90,7 @@ pub const conversion_pattern_entries = [_]backends.ConversionPatternEntry{
     .{ .spec = conversionPatternSpec(ArithDialect.DivOp.operation_name), .rewrite = rewriteArithDiv },
 };
 
-fn conversionPatternSpecs() [conversion_pattern_entries.len]rewrite.RewritePatternSpec {
-    comptime {
-        var specs: [conversion_pattern_entries.len]rewrite.RewritePatternSpec = undefined;
-        for (conversion_pattern_entries, 0..) |entry, index| {
-            specs[index] = entry.spec;
-        }
-        return specs;
-    }
-}
-
-pub const conversion_patterns = conversionPatternSpecs();
+pub const conversion_patterns = lowering.conversionPatternSpecs(conversion_pattern_entries);
 
 pub const target_spec = backends.TargetSpec{
     .name = "spirv",
@@ -117,7 +107,7 @@ pub const target_spec = backends.TargetSpec{
 
 pub fn createGpuToSpirvPass() Pass {
     return .{
-        .name = gpu_to_spirv_pass_name,
+        .name = .of(gpu_to_spirv_pass_name),
         .description = gpu_to_spirv_pass_description,
         .run_fn = runGpuToSpirv,
         .mutation_scope = .isolated,
@@ -132,51 +122,15 @@ pub const pass_registration = passes.PassRegistration{
 };
 
 fn runGpuToSpirv(ctx: *PassContext) PassResult {
-    ir.dialects.loadDialectSpec(ctx.ir_ctx, SpirvDialect.spec) catch return .failure;
-
-    var target = ConversionTarget.init(ctx.allocator);
-    defer target.deinit();
-    target_spec.applyLegality(&target) catch return .failure;
-
-    const had_illegal_ops = containsIllegalOps(ctx.op, &target);
-
-    var patterns = RewritePatternSet.init(ctx.allocator);
-    defer patterns.deinit();
-
-    for (conversion_pattern_entries) |entry| {
-        patterns.add(RewritePattern.init(entry.spec, entry.rewrite)) catch return .failure;
-    }
-
-    const result = passes.conversion.applyFullConversion(ctx.allocator, ctx.ir_ctx, ctx.op, &target, &patterns);
-    if (result == .failure) return .failure;
-
-    if (had_illegal_ops) ctx.markModified();
-    return .success;
-}
-
-fn containsIllegalOps(op: *ir.Operation, target: *const ConversionTarget) bool {
-    if (target.isIllegal(op)) return true;
-    for (op.regions.items) |*region| {
-        var block_iter = region.getBlocks();
-        while (block_iter.next()) |block| {
-            var current: ?*ir.Operation = @ptrCast(@alignCast(block.operations.head));
-            while (current) |child| {
-                if (containsIllegalOps(child, target)) return true;
-                current = child.next_op;
-            }
-        }
-    }
-    return false;
-}
-
-fn getDimensionAttr(op: *const ir.Operation) ?Dimension {
-    const dialect_attr = op.getAttrAs(ir.Attribute.DialectAttr, "dim") orelse return null;
-    return Dimension.fromString(dialect_attr.payload);
-}
-
-fn getScopeAttr(op: *const ir.Operation) ?Scope {
-    const dialect_attr = op.getAttrAs(ir.Attribute.DialectAttr, "scope") orelse return null;
-    return Scope.fromString(dialect_attr.payload);
+    return lowering.runTargetConversion(
+        ctx,
+        SpirvDialect.spec,
+        target_spec,
+        &conversion_pattern_entries,
+        "loading the spirv dialect",
+        "declaring the spirv conversion's legality",
+        "adding the spirv conversion's patterns",
+    );
 }
 
 fn rewriteThreadIdx(op: *ir.Operation, rewriter: *PatternRewriter) rewrite.PatternResult {

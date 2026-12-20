@@ -1,16 +1,16 @@
 const std = @import("std");
-const revision = @import("../../product/revision/root.zig");
-const choir = @import("../../root.zig");
-const ir = @import("../../core/root.zig");
+const ir = @import("core");
+const vocabulary = @import("work");
 const passes = @import("../root.zig");
 const subject = @import("root.zig");
 const instrumentation = passes.instrumentation;
 
 const textual_pipeline = passes.textual_pipeline;
-const diagnostics = choir.diagnostics;
+const diagnostics = ir.diagnostics;
 const AnalysisCache = subject.AnalysisCache;
 const Pass = subject.Pass;
 const PassContext = subject.PassContext;
+const PassName = subject.PassName;
 const PassFailureKind = subject.PassFailureKind;
 const PassFailureReproducer = subject.PassFailureReproducer;
 const PassInfo = instrumentation.PassInfo;
@@ -22,37 +22,58 @@ const PassManagerStats = subject.PassManagerStats;
 const PassResult = subject.PassResult;
 const PassVerifierFailure = subject.PassVerifierFailure;
 const PipelineInfo = instrumentation.PipelineInfo;
+const PassCause = subject.PassCause;
+const PipelineFailure = subject.PipelineFailure;
+const ReproducedCause = subject.ReproducedCause;
+const RunResult = subject.RunResult;
 
-const CapturedPassFailure = struct {
-    kind: PassFailureKind,
-    pass_name: ?[]const u8 = null,
-    target_op_name: []const u8,
-    target_symbol_name: ?[]const u8 = null,
-    verifier_error: ?anyerror = null,
-    worker_count: usize = 1,
+const Step = union(enum) {
+    proceed,
+    stop: PipelineFailure,
 };
 
-fn recordPassFailure(slot: ?*?CapturedPassFailure, failure: CapturedPassFailure) void {
-    if (slot) |captured| {
-        if (captured.* == null) captured.* = failure;
-    }
+fn stoppedKind(outcome: vocabulary.Outcome) ?PassFailureKind {
+    return switch (outcome) {
+        .running => null,
+        .exhausted => .exhausted,
+        .success, .rejected, .cancelled => .manager,
+    };
+}
+
+fn stopAt(kind: PassFailureKind, op: *ir.Operation, pass_name: ?PassName) PipelineFailure {
+    return .{
+        .kind = kind,
+        .pass_name = pass_name,
+        .target_op_name = .of(op.name.name),
+        .target_symbol_name = if (ir.SymbolTable.getSymbolName(op)) |name| .of(name) else null,
+    };
+}
+
+fn causeAt(op: *ir.Operation, err: anyerror, message: []const u8) PassCause {
+    return PassCause.of(.{ .err = err, .operation = op, .message = message });
+}
+
+fn managerFailure(op: *ir.Operation, err: anyerror, message: []const u8) Step {
+    var stop = stopAt(.manager, op, null);
+    stop.cause = causeAt(op, err, message);
+    return .{ .stop = stop };
 }
 
 const PassVerifierConfig = struct {
     options: ir.verify.VerifyOptions,
     failure: *?PassVerifierFailure,
 
-    fn verifyAfterPass(self: *PassVerifierConfig, info: PassInfo) PassResult {
-        const op = info.target_op orelse return .success;
+    fn verifyAfterPass(self: *PassVerifierConfig, info: PassInfo) ?anyerror {
+        const op = info.target_op orelse return null;
         ir.verify.verifyOperation(op, self.options) catch |err| {
             self.failure.* = .{
                 .pass_name = info.name,
                 .target_op_name = op.name.name,
                 .err = err,
             };
-            return .failure;
+            return err;
         };
-        return .success;
+        return null;
     }
 };
 
@@ -63,15 +84,15 @@ const PipelineRun = struct {
     stats: *PassManagerStats,
     instrumentor: ?*const PassInstrumentor,
     verifier: ?*PassVerifierConfig,
-    failure: ?*?CapturedPassFailure,
     options: PassManagerRunOptions,
     allocator: std.mem.Allocator,
 };
 
 const PassWork = struct {
-    ledger: ?*revision.AccountingV1,
+    ledger: ?*vocabulary.AccountingV1,
     token: ?u32 = null,
     admitted: bool = true,
+    refusal: anyerror = error.WorkExhausted,
     before: PassManagerStats,
 
     fn begin(pass: Pass, run: *PipelineRun) PassWork {
@@ -90,40 +111,34 @@ const PassWork = struct {
             .operation = run.op,
             .state = pass.state,
             .options = run.options,
-        }) catch {
+        }) catch |err| {
             work.admitted = false;
+            work.refusal = err;
             return work;
         };
         return work;
     }
 
-    fn normalize(self: PassWork, native: PassResult, pass: Pass, run: *PipelineRun) PassResult {
-        const ledger = self.ledger orelse return native;
+    fn stopped(self: PassWork, run: *PipelineRun) ?PassFailureKind {
+        const ledger = self.ledger orelse return null;
         if (run.analysis_cache.allocation_failure.exhausted()) ledger.fail(.exhausted);
-        const outcome = ledger.view().outcome;
-        if (outcome == .exhausted) recordPassFailure(run.failure, .{
-            .kind = .exhausted,
-            .pass_name = pass.name,
-            .target_op_name = run.op.name.name,
-            .target_symbol_name = ir.SymbolTable.getSymbolName(run.op),
-        });
-        return if (outcome == .running) native else .failure;
+        return stoppedKind(ledger.view().outcome);
     }
 
-    fn finish(self: PassWork, result: PassResult, after: PassManagerStats) void {
+    fn finish(self: PassWork, succeeded: bool, after: PassManagerStats) void {
         const ledger = self.ledger orelse return;
-        const counters = revision.receipt.Counters{
+        const counters = vocabulary.Counters{
             .pass_runs = after.pass_runs - self.before.pass_runs,
             .passes_modified = after.passes_modified - self.before.passes_modified,
         };
         if (self.token) |token| {
-            if (result == .failure) ledger.fail(.rejected);
-            ledger.finish(token, if (result == .success) .success else .rejected, .{
+            if (!succeeded) ledger.fail(.rejected);
+            ledger.finish(token, if (succeeded) .success else .rejected, .{
                 .counters = counters,
             }) catch ledger.fail(.rejected);
         } else {
             ledger.observeCounters(counters) catch ledger.fail(.rejected);
-            if (result == .failure) ledger.fail(.rejected);
+            if (!succeeded) ledger.fail(.rejected);
         }
     }
 };
@@ -142,6 +157,7 @@ pub const OpPassManagerTargetKind = enum {
 pub const OpPassManager = struct {
     allocator: std.mem.Allocator,
     target_op_name: ?[]const u8,
+    target_key: ?ir.interfaces.OperationNameKey,
     target_kind: OpPassManagerTargetKind,
     pipeline: std.ArrayListUnmanaged(PipelineEntry),
     nested_managers: std.ArrayListUnmanaged(*OpPassManager),
@@ -167,6 +183,7 @@ pub const OpPassManager = struct {
         return .{
             .allocator = allocator,
             .target_op_name = target_op_name,
+            .target_key = if (target_op_name) |name| .of(name) else null,
             .target_kind = target_kind,
             .pipeline = .empty,
             .nested_managers = .empty,
@@ -236,7 +253,7 @@ pub const OpPassManager = struct {
     fn matchesOp(self: *const OpPassManager, op: *ir.Operation) bool {
         return switch (self.target_kind) {
             .root, .any => true,
-            .op => std.mem.eql(u8, op.name.name, self.target_op_name.?),
+            .op => op.name.isNamedKey(self.target_key.?, self.target_op_name.?),
         };
     }
 
@@ -290,12 +307,11 @@ pub const OpPassManager = struct {
         stats: *PassManagerStats,
         instrumentor: ?*const PassInstrumentor,
         verifier: ?*PassVerifierConfig,
-        failure: ?*?CapturedPassFailure,
         options: PassManagerRunOptions,
         run_allocator: std.mem.Allocator,
-    ) PassResult {
+    ) Step {
         if (!self.matchesScheduledOp(op, ir_ctx)) {
-            return .success;
+            return .proceed;
         }
 
         const pipeline_info = PipelineInfo{
@@ -311,12 +327,9 @@ pub const OpPassManager = struct {
             if (instrumentor) |inst| {
                 inst.runAfterPipeline(pipeline_info, op, true);
             }
-            recordPassFailure(failure, .{
-                .kind = .target,
-                .target_op_name = op.name.name,
-                .target_symbol_name = ir.SymbolTable.getSymbolName(op),
-            });
-            return .failure;
+            var stop = stopAt(.target, op, null);
+            stop.cause = causeAt(op, error.TargetNotIsolated, "running a nested pipeline on an operation not isolated from above");
+            return .{ .stop = stop };
         }
 
         var run = PipelineRun{
@@ -326,18 +339,17 @@ pub const OpPassManager = struct {
             .stats = stats,
             .instrumentor = instrumentor,
             .verifier = verifier,
-            .failure = failure,
             .options = options,
             .allocator = run_allocator,
         };
         const result = self.runPipelineEntries(&run);
         if (instrumentor) |inst| {
-            inst.runAfterPipeline(pipeline_info, op, result == .failure);
+            inst.runAfterPipeline(pipeline_info, op, result == .stop);
         }
         return result;
     }
 
-    fn runPipelineEntries(self: *const OpPassManager, run: *PipelineRun) PassResult {
+    fn runPipelineEntries(self: *const OpPassManager, run: *PipelineRun) Step {
         var revision_start: usize = 0;
 
         for (self.pipeline.items, 0..) |entry, entry_index| {
@@ -355,28 +367,27 @@ pub const OpPassManager = struct {
                     run,
                 ),
             };
-            if (result == .failure) return .failure;
+            if (result == .stop) return result;
         }
-        return .success;
+        return .proceed;
     }
 
-    /// A failing pass that reports IR modification preserves only analyses it declared preserved.
     fn runPassEntry(
         self: *const OpPassManager,
         pass: Pass,
         entry_index: usize,
         revision_start: *usize,
         run: *PipelineRun,
-    ) PassResult {
+    ) Step {
         if (run.analysis_cache.accounting == null and
             self.hasRerunIdentity(pass, revision_start.*, entry_index))
         {
             run.stats.passes_skipped += 1;
-            return .success;
+            return .proceed;
         }
 
         const pass_info = PassInfo{
-            .name = pass.name,
+            .name = pass.name.slice(),
             .description = pass.description,
             .target_op = run.op,
             .mutation_scope = pass.mutation_scope,
@@ -395,46 +406,57 @@ pub const OpPassManager = struct {
         defer ctx.deinit();
 
         const work = PassWork.begin(pass, run);
-        var finalized: PassResult = .failure;
-        defer work.finish(finalized, run.stats.*);
-        const native = if (work.admitted) pass.run(&ctx) else PassResult.failure;
-        const result = work.normalize(native, pass, run);
+        var succeeded = false;
+        defer work.finish(succeeded, run.stats.*);
+        const native: PassResult = if (work.admitted)
+            pass.run(&ctx)
+        else
+            ctx.fail(work.refusal, null, "admitting the pass's work");
+        const cause: ?PassCause = switch (native) {
+            .success => null,
+            .failure => |failure| PassCause.of(failure),
+        };
         if (work.admitted) run.stats.pass_runs += 1;
         if (ctx.modified) {
             run.stats.passes_modified += 1;
             run.analysis_cache.invalidate(&ctx.preserved);
             revision_start.* = entry_index;
         }
-        if (result == .failure) {
+        const ledger_kind = work.stopped(run);
+        const kind: ?PassFailureKind = if (ledger_kind == .exhausted)
+            .exhausted
+        else if (!work.admitted)
+            .manager
+        else if (cause != null)
+            .pass
+        else
+            ledger_kind;
+        if (kind) |stopped_kind| {
             run.stats.pass_failures += 1;
-            if (run.instrumentor) |inst| inst.runAfterPassFailed(pass_info);
-            recordPassFailure(run.failure, .{
-                .kind = .pass,
-                .pass_name = pass.name,
-                .target_op_name = run.op.name.name,
-                .target_symbol_name = ir.SymbolTable.getSymbolName(run.op),
-            });
-            return .failure;
+            const reported = cause orelse PassCause.named(
+                if (stopped_kind == .exhausted) error.WorkExhausted else error.WorkRejected,
+                "accounting the pass's work",
+            );
+            if (run.instrumentor) |inst| inst.runAfterPassFailed(pass_info, reported);
+            var stop = stopAt(stopped_kind, run.op, pass.name);
+            stop.cause = reported;
+            return .{ .stop = stop };
         }
 
         if (run.instrumentor) |inst| inst.runAfterPass(pass_info, ctx.modified);
-        finalized = verifyPass(pass, pass_info, run);
-        return finalized;
+        const verified = verifyPass(pass, pass_info, run);
+        succeeded = verified == .proceed;
+        return verified;
     }
 
-    fn verifyPass(pass: Pass, pass_info: PassInfo, run: *PipelineRun) PassResult {
-        const verifier = run.verifier orelse return .success;
-        if (verifier.verifyAfterPass(pass_info) == .success) return .success;
+    fn verifyPass(pass: Pass, pass_info: PassInfo, run: *PipelineRun) Step {
+        const verifier = run.verifier orelse return .proceed;
+        const err = verifier.verifyAfterPass(pass_info) orelse return .proceed;
 
         run.stats.verifier_failures += 1;
-        recordPassFailure(run.failure, .{
-            .kind = .verifier,
-            .pass_name = pass.name,
-            .target_op_name = run.op.name.name,
-            .target_symbol_name = ir.SymbolTable.getSymbolName(run.op),
-            .verifier_error = if (verifier.failure.*) |failure| failure.err else null,
-        });
-        return .failure;
+        var stop = stopAt(.verifier, run.op, pass.name);
+        stop.verifier_error = err;
+        return .{ .stop = stop };
     }
 
     fn runNestedEntry(
@@ -442,7 +464,7 @@ pub const OpPassManager = struct {
         entry_index: usize,
         revision_start: *usize,
         run: *PipelineRun,
-    ) PassResult {
+    ) Step {
         const modified_before = run.stats.passes_modified;
         const result = nested.walkAndRun(
             run.op,
@@ -451,15 +473,14 @@ pub const OpPassManager = struct {
             run.stats,
             run.instrumentor,
             run.verifier,
-            run.failure,
             run.options,
             run.allocator,
         );
-        if (result == .failure) return .failure;
+        if (result == .stop) return result;
         if (run.stats.passes_modified != modified_before) {
             revision_start.* = entry_index + 1;
         }
-        return .success;
+        return .proceed;
     }
 
     fn hasRerunIdentity(
@@ -489,22 +510,21 @@ pub const OpPassManager = struct {
         stats: *PassManagerStats,
         instrumentor: ?*const PassInstrumentor,
         verifier: ?*PassVerifierConfig,
-        failure: ?*?CapturedPassFailure,
         options: PassManagerRunOptions,
         run_allocator: std.mem.Allocator,
-    ) PassResult {
+    ) Step {
         if (self.canRunNestedTargetsParallel(instrumentor, verifier, options)) {
-            const targets = self.collectMatchingTargets(root, ir_ctx) catch return .failure;
+            const targets = self.collectMatchingTargets(root, ir_ctx) catch |err|
+                return managerFailure(root, err, "collecting nested targets");
             defer if (targets.len != 0) self.allocator.free(targets);
 
             if (targets.len > 1) {
                 return self.runTargetsParallel(
+                    root,
                     targets,
                     ir_ctx,
-                    analysis_cache,
                     stats,
                     verifier,
-                    failure,
                     options,
                 );
             }
@@ -516,7 +536,6 @@ pub const OpPassManager = struct {
             stats,
             instrumentor,
             verifier,
-            failure,
             options,
             run_allocator,
         );
@@ -530,10 +549,9 @@ pub const OpPassManager = struct {
         stats: *PassManagerStats,
         instrumentor: ?*const PassInstrumentor,
         verifier: ?*PassVerifierConfig,
-        failure: ?*?CapturedPassFailure,
         options: PassManagerRunOptions,
         run_allocator: std.mem.Allocator,
-    ) PassResult {
+    ) Step {
         for (root.regions.items) |*region| {
             var block_iter = region.getBlocks();
             while (block_iter.next()) |block| {
@@ -547,13 +565,10 @@ pub const OpPassManager = struct {
                             stats,
                             instrumentor,
                             verifier,
-                            failure,
                             options,
                             run_allocator,
                         );
-                        if (result == .failure) {
-                            return .failure;
-                        }
+                        if (result == .stop) return result;
                     }
                     const walk_result = self.walkAndRunSerial(
                         nested_op,
@@ -562,18 +577,15 @@ pub const OpPassManager = struct {
                         stats,
                         instrumentor,
                         verifier,
-                        failure,
                         options,
                         run_allocator,
                     );
-                    if (walk_result == .failure) {
-                        return .failure;
-                    }
+                    if (walk_result == .stop) return walk_result;
                     current_op = nested_op.next_op;
                 }
             }
         }
-        return .success;
+        return .proceed;
     }
 
     fn canRunNestedTargetsParallel(
@@ -641,7 +653,6 @@ pub const OpPassManager = struct {
         return cloned;
     }
 
-    /// One lane runs its targets one at a time, so each lane needs one manager, not each target.
     fn cloneParallelLanes(
         self: *const OpPassManager,
         allocator: std.mem.Allocator,
@@ -656,7 +667,6 @@ pub const OpPassManager = struct {
         }
     }
 
-    /// Whether some pass here holds state that a parallel target must receive a fresh clone of.
     fn carriesClonedState(self: *const OpPassManager) bool {
         for (self.pipeline.items) |entry| switch (entry) {
             .pass => |pass| if (pass.state != null and pass.state_clone_fn != null) return true,
@@ -665,9 +675,6 @@ pub const OpPassManager = struct {
         return false;
     }
 
-    /// Replaces the state of every clone-bearing pass in this lane manager with a fresh clone of
-    /// the state `original` holds. A lane runs many targets, and each must start where a serial
-    /// run's per-target clone would, whatever target the lane ran before.
     fn refreshParallelState(
         self: *OpPassManager,
         original: *const OpPassManager,
@@ -719,8 +726,6 @@ pub const OpPassManager = struct {
             while (block_iter.next()) |block| {
                 var current_op: ?*ir.Operation = @ptrCast(@alignCast(block.operations.head));
                 while (current_op) |nested_op| {
-                    // A target's lane walks the target's own body for nested matches, so the
-                    // collected targets are disjoint subtrees and this walk stops at each one.
                     if (self.matchesScheduledOp(nested_op, ir_ctx)) {
                         try targets.append(self.allocator, nested_op);
                     } else {
@@ -734,31 +739,31 @@ pub const OpPassManager = struct {
 
     fn runTargetsParallel(
         self: *OpPassManager,
+        root: *ir.Operation,
         targets: []const *ir.Operation,
         ir_ctx: *ir.Context,
-        analysis_cache: *AnalysisCache,
         stats: *PassManagerStats,
         verifier: ?*PassVerifierConfig,
-        failure: ?*?CapturedPassFailure,
         options: PassManagerRunOptions,
-    ) PassResult {
-        _ = analysis_cache;
-
+    ) Step {
         const worker_allocator = options.workerAllocator(self.allocator);
-        const slots = self.allocator.alloc(ParallelTargetSlot, targets.len) catch return .failure;
+        const slots = self.allocator.alloc(ParallelTargetSlot, targets.len) catch |err|
+            return managerFailure(root, err, "allocating parallel target slots");
         defer self.allocator.free(slots);
         for (slots) |*slot| slot.* = ParallelTargetSlot.init(worker_allocator);
         defer deinitParallelTargetSlots(slots);
 
         const lane_count = options.workerCount(targets.len);
-        const lanes = self.allocator.alloc(OpPassManager, lane_count) catch return .failure;
+        const lanes = self.allocator.alloc(OpPassManager, lane_count) catch |err|
+            return managerFailure(root, err, "allocating parallel lanes");
         defer self.allocator.free(lanes);
-        self.cloneParallelLanes(worker_allocator, lanes) catch return .failure;
+        self.cloneParallelLanes(worker_allocator, lanes) catch |err|
+            return managerFailure(root, err, "cloning the pipeline for parallel lanes");
         defer for (lanes) |*lane| lane.deinit();
-        // A pipeline with no clone-bearing state needs no per-lane bookkeeping.
         const fresh_state = self.carriesClonedState();
         const lanes_unused: []bool = if (fresh_state)
-            self.allocator.alloc(bool, lane_count) catch return .failure
+            self.allocator.alloc(bool, lane_count) catch |err|
+                return managerFailure(root, err, "allocating parallel lane state")
         else
             &.{};
         defer if (fresh_state) self.allocator.free(lanes_unused);
@@ -770,7 +775,6 @@ pub const OpPassManager = struct {
             .ir_ctx = ir_ctx,
             .targets = targets,
             .verifier = verifier,
-            .failure = failure,
             .options = options,
             .slots = slots,
             .lanes = lanes,
@@ -789,24 +793,26 @@ pub const OpPassManager = struct {
             targets.len,
             &batch,
             runParallelTarget,
-        ) catch return .failure;
+        ) catch |err| return managerFailure(root, err, "running parallel lanes");
 
-        var result: PassResult = .success;
+        var result: Step = .proceed;
         for (slots) |*slot| {
             mergeStats(stats, slot.stats);
-            if (slot.result == .failure) result = .failure;
-            if (slot.failure) |captured_failure| {
-                var slot_failure = captured_failure;
-                slot_failure.worker_count = options.workerCount(targets.len);
-                recordPassFailure(failure, slot_failure);
+            switch (slot.result) {
+                .proceed => {},
+                .stop => |failure| if (result == .proceed) {
+                    var slot_failure = failure;
+                    slot_failure.worker_count = lane_count;
+                    result = .{ .stop = slot_failure };
+                },
             }
             if (slot.verifier_failure) |verifier_failure| {
                 if (verifier) |verify| {
                     if (verify.failure.* == null) verify.failure.* = verifier_failure;
                 }
             }
-            _ = ir_ctx.replayDiagnostics(&slot.diagnostics) catch {
-                result = .failure;
+            _ = ir_ctx.replayDiagnostics(&slot.diagnostics) catch |err| {
+                if (result == .proceed) result = managerFailure(root, err, "replaying a lane's diagnostics");
                 continue;
             };
         }
@@ -917,7 +923,7 @@ pub const PassManager = struct {
         return null;
     }
 
-    pub fn run(self: *PassManager, op: *ir.Operation, ir_ctx: *ir.Context) PassResult {
+    pub fn run(self: *PassManager, op: *ir.Operation, ir_ctx: *ir.Context) RunResult {
         return self.runWithOptions(op, ir_ctx, .{});
     }
 
@@ -926,7 +932,7 @@ pub const PassManager = struct {
         op: *ir.Operation,
         ir_ctx: *ir.Context,
         options: PassManagerRunOptions,
-    ) PassResult {
+    ) RunResult {
         var analysis_cache = AnalysisCache.init(self.allocator, null);
         defer analysis_cache.deinit();
 
@@ -939,9 +945,17 @@ pub const PassManager = struct {
         ir_ctx: *ir.Context,
         analysis_cache: *AnalysisCache,
         options: PassManagerRunOptions,
-    ) PassResult {
+    ) RunResult {
         if (analysis_cache.accounting) |ledger| {
-            if (ledger.view().outcome != .running) return .failure;
+            if (stoppedKind(ledger.view().outcome)) |kind| {
+                var refusal = managerFailure(
+                    op,
+                    if (kind == .exhausted) error.WorkExhausted else error.WorkNotRunning,
+                    "starting a run whose work ledger has already stopped",
+                );
+                refusal.stop.kind = kind;
+                return self.stopped(op, options, refusal);
+            }
         }
         self.clearLastFailureReproducer();
         self.last_verifier_failure = null;
@@ -949,19 +963,15 @@ pub const PassManager = struct {
             if (options.max_threads != 1 or options.worker_allocator != null) {
                 ledger.missingContract();
                 ledger.fail(.rejected);
-                self.captureFailureReproducer(op, options, .{
-                    .kind = .target,
-                    .target_op_name = op.name.name,
-                    .target_symbol_name = ir.SymbolTable.getSymbolName(op),
-                });
-                return .failure;
+                var stop = stopAt(.target, op, null);
+                stop.cause = causeAt(op, error.WorkContractMissing, "running an accounted pipeline on more than one thread");
+                return self.stopped(op, options, .{ .stop = stop });
             }
         }
 
-        if (self.prepareDependentDialects(ir_ctx) == .failure) {
-            self.captureFailureReproducer(op, options, null);
-            return .failure;
-        }
+        const prepared = self.prepareDependentDialects(op, ir_ctx);
+        if (prepared == .stop) return self.stopped(op, options, prepared);
+        ir_ctx.seal();
 
         const previous_stats = analysis_cache.stats;
         analysis_cache.stats = &self.stats;
@@ -973,7 +983,6 @@ pub const PassManager = struct {
 
         const pass_runs_before = self.stats.pass_runs;
         defer ir_ctx.recordPassRuns(self.stats.pass_runs - pass_runs_before);
-        var failure: ?CapturedPassFailure = null;
         const result = self.root.runOnOperation(
             op,
             ir_ctx,
@@ -981,12 +990,10 @@ pub const PassManager = struct {
             &self.stats,
             inst_ptr,
             verifier_ptr,
-            &failure,
             options,
             self.allocator,
         );
-        if (result == .failure) self.captureFailureReproducer(op, options, failure);
-        return result;
+        return self.stopped(op, options, result);
     }
 
     pub fn runToFixedPoint(
@@ -1009,11 +1016,12 @@ pub const PassManager = struct {
         self.clearLastFailureReproducer();
         self.last_verifier_failure = null;
 
-        if (self.prepareDependentDialects(ir_ctx) == .failure) {
-            fixed_point.result = .failure;
-            self.captureFailureReproducer(op, options, null);
+        const prepared = self.prepareDependentDialects(op, ir_ctx);
+        if (prepared == .stop) {
+            fixed_point.result = self.stopped(op, options, prepared);
             return fixed_point;
         }
+        ir_ctx.seal();
 
         var analysis_cache = AnalysisCache.init(self.allocator, &self.stats);
         defer analysis_cache.deinit();
@@ -1028,7 +1036,6 @@ pub const PassManager = struct {
             const before_modified = self.stats.passes_modified;
             fixed_point.iterations += 1;
 
-            var failure: ?CapturedPassFailure = null;
             const result = self.root.runOnOperation(
                 op,
                 ir_ctx,
@@ -1036,13 +1043,11 @@ pub const PassManager = struct {
                 &self.stats,
                 inst_ptr,
                 verifier_ptr,
-                &failure,
                 options,
                 self.allocator,
             );
-            if (result == .failure) {
-                fixed_point.result = .failure;
-                self.captureFailureReproducer(op, options, failure);
+            if (result == .stop) {
+                fixed_point.result = self.stopped(op, options, result);
                 return fixed_point;
             }
 
@@ -1052,6 +1057,16 @@ pub const PassManager = struct {
         }
 
         return fixed_point;
+    }
+
+    fn stopped(self: *PassManager, op: *ir.Operation, options: PassManagerRunOptions, step: Step) RunResult {
+        switch (step) {
+            .proceed => return .success,
+            .stop => |failure| {
+                self.captureFailureReproducer(op, options, failure);
+                return .{ .failure = failure };
+            },
+        }
     }
 
     fn clearLastFailureReproducer(self: *PassManager) void {
@@ -1065,7 +1080,7 @@ pub const PassManager = struct {
         self: *PassManager,
         op: *ir.Operation,
         options: PassManagerRunOptions,
-        failure: ?CapturedPassFailure,
+        failure: PipelineFailure,
     ) void {
         self.clearLastFailureReproducer();
 
@@ -1083,31 +1098,26 @@ pub const PassManager = struct {
             .pipeline = pipeline_text,
             .ir = ir_text,
             .max_threads = options.max_threads,
-            .worker_count = if (failure) |captured| captured.worker_count else 1,
+            .worker_count = failure.worker_count,
             .verifier_enabled = self.verifier_enabled,
+            .failure_kind = failure.kind,
+            .verifier_error = failure.verifier_error,
         };
         var stored = false;
         defer if (!stored) reproducer.deinit(self.allocator);
 
-        if (failure) |captured| {
-            reproducer.failure_kind = captured.kind;
-            if (captured.pass_name) |name| {
-                reproducer.pass_name = self.allocator.dupe(u8, name) catch return;
-            }
-            reproducer.target_op_name = self.allocator.dupe(
-                u8,
-                captured.target_op_name,
-            ) catch return;
-            if (captured.target_symbol_name) |name| {
-                reproducer.target_symbol_name = self.allocator.dupe(u8, name) catch return;
-            }
-            reproducer.verifier_error = captured.verifier_error;
-            if (captured.verifier_error) |err| {
-                reproducer.verifier_error_name = self.allocator.dupe(
-                    u8,
-                    @errorName(err),
-                ) catch return;
-            }
+        if (failure.cause) |cause| {
+            var reproduced = ReproducedCause.of(cause);
+            reproduced.error_name = self.allocator.dupe(u8, reproduced.error_name) catch return;
+            reproducer.cause = reproduced;
+        }
+        if (failure.pass_name) |name| {
+            reproducer.pass_name = self.allocator.dupe(u8, name.slice()) catch return;
+        }
+        reproducer.target_op_name = failure.target_op_name;
+        reproducer.target_symbol_name = failure.target_symbol_name;
+        if (failure.verifier_error) |err| {
+            reproducer.verifier_error_name = self.allocator.dupe(u8, @errorName(err)) catch return;
         }
 
         self.last_failure_reproducer = reproducer;
@@ -1122,19 +1132,40 @@ pub const PassManager = struct {
         };
     }
 
-    fn prepareDependentDialects(self: *PassManager, ir_ctx: *ir.Context) PassResult {
+    fn prepareDependentDialects(
+        self: *PassManager,
+        op: *ir.Operation,
+        ir_ctx: *ir.Context,
+    ) Step {
         var names: std.ArrayListUnmanaged([]const u8) = .empty;
         defer names.deinit(self.allocator);
 
-        self.root.collectDependentDialects(self.allocator, &names) catch return .failure;
+        self.root.collectDependentDialects(self.allocator, &names) catch |err|
+            return managerFailure(op, err, "collecting the pipeline's dependent dialects");
 
         for (names.items) |name| {
-            _ = ir_ctx.getOrLoadDialect(name) catch return .failure;
+            _ = ir_ctx.getOrLoadDialect(name) catch |err| {
+                if (err == error.RegistrySealed) reportSealedDependentDialect(op, name);
+                return managerFailure(op, err, "loading a dependent dialect");
+            };
         }
 
-        return .success;
+        return .proceed;
     }
 };
+
+fn reportSealedDependentDialect(op: *ir.Operation, name: []const u8) void {
+    var buffer: [160]u8 = undefined;
+    const message = std.fmt.bufPrint(
+        &buffer,
+        "dependent dialect '{s}' was not loaded before the operation registry was sealed",
+        .{name},
+    ) catch "a dependent dialect was not loaded before the operation registry was sealed";
+    var in_flight = op.emitError(message);
+    defer in_flight.deinit();
+    in_flight.addMetadata("choir.dialect", name) catch {};
+    _ = in_flight.emit() catch {};
+}
 
 fn appendDependentDialectName(
     allocator: std.mem.Allocator,
@@ -1160,10 +1191,9 @@ fn mergeStats(into: *PassManagerStats, other: PassManagerStats) void {
 }
 
 const ParallelTargetSlot = struct {
-    result: PassResult = .success,
+    result: Step = .proceed,
     stats: PassManagerStats = .{},
     verifier_failure: ?PassVerifierFailure = null,
-    failure: ?CapturedPassFailure = null,
     diagnostics: diagnostics.CaptureBuffer,
 
     fn init(allocator: std.mem.Allocator) ParallelTargetSlot {
@@ -1186,17 +1216,11 @@ const ParallelTargetBatch = struct {
     ir_ctx: *ir.Context,
     targets: []const *ir.Operation,
     verifier: ?*PassVerifierConfig,
-    failure: ?*?CapturedPassFailure,
     options: PassManagerRunOptions,
     slots: []ParallelTargetSlot,
     lanes: []OpPassManager,
-    /// Whether each lane still holds the state it was cloned with. Only that lane's thread
-    /// reads or writes its entry. Empty unless `fresh_state`.
     lanes_unused: []bool,
-    /// Whether each match must start from freshly cloned pass state.
     fresh_state: bool,
-    /// Held while a lane clones from `manager`'s original pass state, so clone callbacks run
-    /// one at a time as `Pass.state_clone_fn` promises. Pass runs stay parallel.
     cloning: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
 
     fn refreshLane(self: *ParallelTargetBatch, lane: *OpPassManager) anyerror!void {
@@ -1208,7 +1232,6 @@ const ParallelTargetBatch = struct {
     }
 };
 
-/// One lane's run of one target: the target, then the matches nested in its body.
 const LaneRun = struct {
     batch: *ParallelTargetBatch,
     lane: usize,
@@ -1216,14 +1239,12 @@ const LaneRun = struct {
     analysis_cache: *AnalysisCache,
     stats: *PassManagerStats,
     verifier: ?*PassVerifierConfig,
-    failure: *?CapturedPassFailure,
 
-    /// Runs one match on pass state cloned fresh from the batch's manager, so its outcome
-    /// cannot depend on which target or match this lane ran before.
-    fn runMatch(self: LaneRun, op: *ir.Operation) PassResult {
+    fn runMatch(self: LaneRun, op: *ir.Operation) Step {
         if (self.batch.fresh_state) {
             const unused = &self.batch.lanes_unused[self.lane];
-            if (!unused.*) self.batch.refreshLane(self.manager) catch return .failure;
+            if (!unused.*) self.batch.refreshLane(self.manager) catch |err|
+                return managerFailure(op, err, "refreshing a parallel lane's pass state");
             unused.* = false;
         }
         return self.manager.runOnOperation(
@@ -1233,28 +1254,28 @@ const LaneRun = struct {
             self.stats,
             null,
             self.verifier,
-            self.failure,
             self.batch.options,
             self.batch.allocator,
         );
     }
 
-    /// Runs the matches nested in `root`'s body in the order the serial walk visits them.
-    fn runNested(self: LaneRun, root: *ir.Operation) PassResult {
+    fn runNested(self: LaneRun, root: *ir.Operation) Step {
         for (root.regions.items) |*region| {
             var block_iter = region.getBlocks();
             while (block_iter.next()) |block| {
                 var current_op: ?*ir.Operation = @ptrCast(@alignCast(block.operations.head));
                 while (current_op) |nested_op| {
                     if (self.manager.matchesScheduledOp(nested_op, self.batch.ir_ctx)) {
-                        if (self.runMatch(nested_op) == .failure) return .failure;
+                        const matched = self.runMatch(nested_op);
+                        if (matched == .stop) return matched;
                     }
-                    if (self.runNested(nested_op) == .failure) return .failure;
+                    const nested = self.runNested(nested_op);
+                    if (nested == .stop) return nested;
                     current_op = nested_op.next_op;
                 }
             }
         }
-        return .success;
+        return .proceed;
     }
 };
 
@@ -1283,11 +1304,10 @@ fn runParallelTarget(batch: *ParallelTargetBatch, index: usize, lane: usize) voi
         .analysis_cache = &analysis_cache,
         .stats = &stats,
         .verifier = verifier_ptr,
-        .failure = &batch.slots[index].failure,
     };
     const target = batch.targets[index];
     var result = run.runMatch(target);
-    if (result == .success) result = run.runNested(target);
+    if (result == .proceed) result = run.runNested(target);
     batch.slots[index].result = result;
     batch.slots[index].stats = stats;
 }

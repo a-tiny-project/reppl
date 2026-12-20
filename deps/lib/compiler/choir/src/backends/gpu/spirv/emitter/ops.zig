@@ -47,6 +47,7 @@ pub const SpirvOp = struct {
     pub const AccessChain: u16 = 65;
     pub const CompositeConstruct: u16 = 80;
     pub const CompositeExtract: u16 = 81;
+    pub const CompositeInsert: u16 = 82;
     pub const ImageSampleImplicitLod: u16 = 87;
     pub const ImageSampleExplicitLod: u16 = 88;
     pub const DPdxFine: u16 = 210;
@@ -105,8 +106,6 @@ pub const SpirvOp = struct {
     pub const SDiv: u16 = 135;
     pub const FDiv: u16 = 136;
     pub const UMod: u16 = 137;
-    /// Signed remainders. Vulkan leaves both undefined for a negative operand
-    /// without VK_KHR_maintenance8, so choir never emits them.
     pub const SRem: u16 = 138;
     pub const SMod: u16 = 139;
     pub const UMulExtended: u16 = 151;
@@ -118,6 +117,7 @@ pub const SpirvOp = struct {
     pub const BitwiseXor: u16 = 198;
     pub const BitwiseAnd: u16 = 199;
     pub const Not: u16 = 200;
+    pub const BitCount: u16 = 205;
 
     pub const ControlBarrier: u16 = 224;
 

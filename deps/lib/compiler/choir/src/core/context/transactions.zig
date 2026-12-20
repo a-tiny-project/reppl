@@ -86,6 +86,8 @@ pub fn deinitAll(ctx: anytype) void {
 }
 
 pub fn begin(ctx: anytype, dialect_name: []const u8) !usize {
+    std.debug.assert(ctx.dialect_registry.load_state.get(dialect_name) == null);
+    if (ctx.dialect_registry.loaded.get(dialect_name)) |kept| assertHoldsNoLoad(kept);
     const snapshot = ctx.attr_interner.registry.nextAttributeId();
     try ctx.dialect_load_transactions.append(
         memory_ctx.segmentAllocator(ctx, .configuration_transactions),
@@ -99,10 +101,18 @@ pub fn prepareRecordStorage(
     dialect_name: []const u8,
     operation_count: usize,
     type_count: usize,
-) std.mem.Allocator.Error!void {
+) std.mem.Allocator.Error![]interfaces.OperationKindId {
+    const allocator = memory_ctx.segmentAllocator(ctx, .configuration_interfaces);
+    const kinds = try allocator.alloc(interfaces.OperationKindId, operation_count);
+    errdefer allocator.free(kinds);
     if (find(ctx, dialect_name)) |txn| {
-        try txn.prepareRecordStorage(memory_ctx.segmentAllocator(ctx, .configuration_transactions), operation_count, type_count);
+        try txn.prepareRecordStorage(
+            memory_ctx.segmentAllocator(ctx, .configuration_transactions),
+            operation_count,
+            type_count,
+        );
     }
+    return kinds;
 }
 
 pub fn commit(ctx: anytype, txn_index: usize) void {
@@ -140,8 +150,11 @@ pub fn rollback(ctx: anytype, txn_index: usize) void {
 
     if (txn.created_dialect_object) {
         if (ctx.dialect_registry.loaded.fetchRemove(txn.dialect_name)) |removed| {
+            memory_ctx.segmentAllocator(ctx, .configuration_interfaces).free(removed.value.operation_kinds);
             memory_ctx.segmentAllocator(ctx, .configuration_tables).destroy(removed.value);
         }
+    } else if (ctx.dialect_registry.loaded.get(txn.dialect_name)) |dialect| {
+        restoreKeptDialect(ctx, dialect);
     }
 
     _ = ctx.dialect_registry.load_state.remove(txn.dialect_name);
@@ -172,7 +185,11 @@ pub fn recordCreatedType(
     const ns = if (dotted_ns.len > 0) dotted_ns else type_name;
     if (ns.len == 0) return;
     if (find(ctx, ns)) |txn| {
-        try appendUniqueName(&txn.created_types, memory_ctx.segmentAllocator(ctx, .configuration_transactions), type_name);
+        try appendUniqueName(
+            &txn.created_types,
+            memory_ctx.segmentAllocator(ctx, .configuration_transactions),
+            type_name,
+        );
     }
 }
 
@@ -185,7 +202,11 @@ pub fn recordCreatedAttribute(
     const ns = dialectNamespace(attr_name);
     if (ns.len == 0) return;
     if (find(ctx, ns)) |txn| {
-        try appendUniqueName(&txn.created_attrs, memory_ctx.segmentAllocator(ctx, .configuration_transactions), attr_name);
+        try appendUniqueName(
+            &txn.created_attrs,
+            memory_ctx.segmentAllocator(ctx, .configuration_transactions),
+            attr_name,
+        );
     }
 }
 
@@ -208,6 +229,20 @@ fn find(
     return null;
 }
 
+fn restoreKeptDialect(ctx: anytype, dialect: anytype) void {
+    memory_ctx.segmentAllocator(ctx, .configuration_interfaces).free(dialect.operation_kinds);
+    dialect.operation_kinds = &.{};
+    dialect.operation_names = &.{};
+    dialect.loaded_spec = null;
+    assertHoldsNoLoad(dialect);
+}
+
+fn assertHoldsNoLoad(dialect: anytype) void {
+    std.debug.assert(dialect.operation_names.len == 0);
+    std.debug.assert(dialect.operation_kinds.len == 0);
+    std.debug.assert(dialect.loaded_spec == null);
+}
+
 fn dialectNamespace(name: []const u8) []const u8 {
     const name_struct = Operation.OperationName.init(name);
     return name_struct.getDialectNamespace();
@@ -223,3 +258,37 @@ fn appendUniqueName(
     }
     try list.append(allocator, name);
 }
+
+const KeptDialectFixture = struct {
+    const core = @import("../root.zig");
+    const Context = @import("root.zig").Context;
+
+    var fail_once: bool = true;
+    const operations = [_]core.dialects.OperationSpec{
+        .{ .name = "txn_kept.op" },
+        .{ .name = "txn_kept.other" },
+    };
+    const types = [_]core.dialects.TypeSpec{.{ .name = "txn_kept.token" }};
+    const spec: core.dialects.DialectSpec = .{
+        .name = "txn_kept",
+        .operations = &operations,
+        .types = &types,
+    };
+
+    fn loader(ctx: *Context) anyerror!void {
+        try core.dialects.loadDialectSpec(ctx, spec);
+        if (fail_once) {
+            fail_once = false;
+            return error.TestDialectFailure;
+        }
+    }
+
+    fn keep(ctx: *Context) !*core.dialects.Dialect {
+        try ctx.allowUnregistered();
+        const kept = try ctx.getOrLoadDialect("txn_kept");
+        try std.testing.expect(ctx.dialect_registry.load_state.remove("txn_kept"));
+        try ctx.registerDialectLoader("txn_kept", loader);
+        fail_once = true;
+        return kept;
+    }
+};

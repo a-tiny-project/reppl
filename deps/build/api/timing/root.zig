@@ -1,7 +1,8 @@
 const options = @import("options.zig");
 const runner = @import("runner.zig");
 
-pub const witness = @import("witness.zig");
+pub const build = @import("build.zig");
+pub const execution = @import("execution.zig");
 
 pub const directory_environment = options.directory_environment;
 pub const directory_option = options.directory_option;

@@ -260,6 +260,8 @@ fn groupOpcode(opcode: u8) bool {
         0x80,
         0x81,
         0x83,
+        0x8c,
+        0x8e,
         0xc0,
         0xc1,
         0xc6,
@@ -280,6 +282,7 @@ fn groupOpcode(opcode: u8) bool {
 fn plainModRmOpcode(opcode: u8) bool {
     if (opcode <= 0x03) return true;
     if (opcode >= 0x08 and opcode <= 0x0b) return true;
+    if (opcode >= 0x10 and opcode <= 0x13) return true;
     if (opcode >= 0x18 and opcode <= 0x1b) return true;
     if (opcode >= 0x20 and opcode <= 0x23) return true;
     if (opcode >= 0x28 and opcode <= 0x2b) return true;
@@ -292,6 +295,8 @@ fn plainModRmOpcode(opcode: u8) bool {
         0x6b,
         0x84,
         0x85,
+        0x86,
+        0x87,
         0x88,
         0x89,
         0x8a,
@@ -303,8 +308,8 @@ fn plainModRmOpcode(opcode: u8) bool {
 }
 
 fn encodingTwo(opcode: u8) ?Encoding {
-    if (opcode == 0x1f or opcode == 0x90 or
-        ((opcode >= 0x92 and opcode <= 0x97) or
+    if (opcode == 0x1f or opcode == 0x20 or opcode == 0x23 or
+        ((opcode >= 0x90 and opcode <= 0x99) or
             (opcode >= 0x9c and opcode <= 0x9f)))
     {
         return .{ .modrm = true, .selector = .extension };
@@ -316,12 +321,19 @@ fn encodingTwo(opcode: u8) ?Encoding {
         0x43,
         0x44,
         0x45,
+        0x46,
         0x47,
+        0x4c,
+        0x4d,
+        0x4e,
+        0x4f,
         0x6f,
         0x70,
         0x7f,
+        0xa3,
         0xaf,
         0xb0,
+        0xb1,
         0xb6,
         0xb7,
         0xbe,
@@ -451,10 +463,10 @@ fn oneByteWidth(prefix: x86.Prefix, opcode: u8) x86.Width {
         else => false,
     }) return .none;
     if ((opcode >= 0x50 and opcode <= 0x5f) or
-        ((opcode >= 0x72 and opcode <= 0x77) or
+        ((opcode >= 0x70 and opcode <= 0x79) or
             (opcode >= 0x7c and opcode <= 0x7f)) or
         switch (opcode) {
-            0x6a, 0xc3, 0xe8, 0xe9, 0xeb => true,
+            0x6a, 0xc3, 0xc9, 0xe8, 0xe9, 0xeb => true,
             else => false,
         }) return controlWidth(prefix);
     if (byteOpcode(opcode)) return .byte;
@@ -469,6 +481,9 @@ fn byteOpcode(opcode: u8) bool {
         0x04,
         0x08,
         0x0a,
+        0x10,
+        0x12,
+        0x14,
         0x18,
         0x1a,
         0x1c,
@@ -485,6 +500,7 @@ fn byteOpcode(opcode: u8) bool {
         0x3c,
         0x80,
         0x84,
+        0x86,
         0x88,
         0x8a,
         0xa4,
@@ -507,13 +523,14 @@ fn twoByteWidth(prefix: x86.Prefix, opcode: u8) x86.Width {
         0x0b, 0x1f, 0x30, 0x32, 0xa2 => true,
         else => false,
     }) return .none;
+    if (opcode == 0x20 or opcode == 0x23) return .qword;
     if (switch (opcode) {
         0x10, 0x11, 0x6f, 0x70, 0x7f => true,
         else => false,
     }) return .vector128;
-    if ((opcode >= 0x82 and opcode <= 0x87) or
+    if ((opcode >= 0x80 and opcode <= 0x89) or
         (opcode >= 0x8c and opcode <= 0x8f)) return controlWidth(prefix);
-    if (opcode == 0x90 or ((opcode >= 0x92 and opcode <= 0x97) or
+    if (((opcode >= 0x90 and opcode <= 0x99) or
         (opcode >= 0x9c and opcode <= 0x9f)) or opcode == 0xb0)
     {
         return .byte;
@@ -553,15 +570,17 @@ fn shapeOne(opcode: u8, extension: ?u3) Shape {
 
 fn shapeOneLow(opcode: u8) Shape {
     return switch (opcode) {
-        0x00, 0x08, 0x18, 0x20, 0x28, 0x30 => gpr(.read, .read_write, true),
-        0x01, 0x09, 0x19, 0x21, 0x29, 0x31 => gpr(.read, .read_write, false),
-        0x02, 0x0a, 0x1a, 0x22, 0x2a, 0x32 => gpr(.read_write, .read, true),
-        0x03, 0x0b, 0x1b, 0x23, 0x2b, 0x33 => gpr(.read_write, .read, false),
+        0x00, 0x08, 0x10, 0x18, 0x20, 0x28, 0x30 => gpr(.read, .read_write, true),
+        0x01, 0x09, 0x11, 0x19, 0x21, 0x29, 0x31 => gpr(.read, .read_write, false),
+        0x02, 0x0a, 0x12, 0x1a, 0x22, 0x2a, 0x32 => gpr(.read_write, .read, true),
+        0x03, 0x0b, 0x13, 0x1b, 0x23, 0x2b, 0x33 => gpr(.read_write, .read, false),
         0x38 => gpr(.read, .read, true),
         0x39, 0x3b => gpr(.read, .read, false),
         0x04,
         0x05,
         0x0d,
+        0x14,
+        0x15,
         0x1c,
         0x1d,
         0x24,
@@ -586,11 +605,15 @@ fn shapeOneHigh(opcode: u8, extension: ?u3) Shape {
         0x81, 0x83 => group(groupAccess(extension), false),
         0x84 => gpr(.read, .read, true),
         0x85 => gpr(.read, .read, false),
+        0x86 => gpr(.read_write, .read_write, true),
+        0x87 => gpr(.read_write, .read_write, false),
         0x88 => gpr(.read, .write, true),
         0x89 => gpr(.read, .write, false),
         0x8a => gpr(.write, .read, true),
         0x8b => gpr(.write, .read, false),
+        0x8c => group(.write, false),
         0x8d => gpr(.write, .none, false),
+        0x8e => group(.read, false),
         0xa8, 0xa9 => embedded(.accumulator, .read),
         0xb0...0xbf => embedded(.opcode, .write),
         0xc0, 0xc1, 0xd0, 0xd1, 0xd2, 0xd3, 0xfe => group(.read_write, byte_group),
@@ -605,10 +628,14 @@ fn shapeTwo(opcode: u8) Shape {
     return switch (opcode) {
         0x10, 0x6f, 0x70 => vector(.read),
         0x11, 0x7f => vector(.write),
-        0x42...0x45, 0x47 => gpr(.read_write, .read, false),
-        0x90, 0x92...0x97, 0x9c...0x9f => group(.write, true),
+        0x20 => group(.write, false),
+        0x23 => group(.read, false),
+        0x42...0x47, 0x4c...0x4f => gpr(.read_write, .read, false),
+        0x90...0x99, 0x9c...0x9f => group(.write, true),
+        0xa3 => gpr(.read, .read, false),
         0xaf => gpr(.read_write, .read, false),
         0xb0 => gpr(.read, .read_write, true),
+        0xb1 => gpr(.read, .read_write, false),
         0xb6, 0xbe => gprMixed(.write, .read, .byte),
         0xb7, 0xbf => gprMixed(.write, .read, .word),
         0xc8...0xcf => embedded(.opcode, .write),
@@ -760,7 +787,7 @@ fn operationFor(
         .two => operationTwo(
             prefix,
             opcode,
-            if (modrm) |value| value.extension else null,
+            modrm,
         ),
     };
 }
@@ -773,7 +800,7 @@ fn operationOne(
     if (arithmeticOperation(opcode)) |operation| return operation;
     if (opcode >= 0x50 and opcode <= 0x57) return .push;
     if (opcode >= 0x58 and opcode <= 0x5f) return .pop;
-    if ((opcode >= 0x72 and opcode <= 0x77) or
+    if ((opcode >= 0x70 and opcode <= 0x79) or
         (opcode >= 0x7c and opcode <= 0x7f)) return conditionOperation(opcode & 0x0f);
     if (opcode >= 0xb0 and opcode <= 0xbf) return .mov;
     return switch (opcode) {
@@ -781,18 +808,23 @@ fn operationOne(
         0x6a => .push,
         0x80, 0x81, 0x83 => groupOneOperation(extension),
         0x84, 0x85, 0xa8, 0xa9 => .test_,
+        0x86, 0x87 => .xchg,
         0x88...0x8b => .mov,
+        0x8c => if (extension != null and extension.? <= 5) .rdsreg else null,
         0xc6, 0xc7 => if (extension == 0) .mov else null,
         0x8d => .lea,
+        0x8e => if (extension != null and extension.? <= 5 and extension.? != 1) .wrsreg else null,
         0x90 => if (prefix.form.hasOperand16() or prefix.rexB() != 0)
             .xchg
         else
             .nop,
+        0x99 => .cwd,
         0x9c => .pushf,
         0xa4, 0xa5 => .movs,
         0xaa, 0xab => .stos,
         0xc0, 0xc1, 0xd0, 0xd1, 0xd2, 0xd3 => shiftOperation(extension),
         0xc3 => .ret,
+        0xc9 => .leave,
         0xcd => .int_,
         0xe8 => .call,
         0xe9, 0xeb => .jmp,
@@ -813,6 +845,7 @@ fn arithmeticOperation(opcode: u8) ?x86.Operation {
     return switch (opcode & 0xf8) {
         0x00 => if (opcode <= 0x05) .add else null,
         0x08 => if (opcode <= 0x0d) .or_ else null,
+        0x10 => if (opcode <= 0x15) .adc else null,
         0x18 => if (opcode <= 0x1d) .sbb else null,
         0x20 => if (opcode <= 0x25) .and_ else null,
         0x28 => if (opcode <= 0x2d) .sub else null,
@@ -890,9 +923,10 @@ fn groupFourOperation(extension: ?u3) ?x86.Operation {
 fn operationTwo(
     prefix: PrefixState,
     opcode: u8,
-    extension: ?u3,
+    modrm: ?ModRm,
 ) ?x86.Operation {
-    if ((opcode >= 0x82 and opcode <= 0x87) or
+    const extension = if (modrm) |value| value.extension else null;
+    if ((opcode >= 0x80 and opcode <= 0x89) or
         (opcode >= 0x8c and opcode <= 0x8f)) return conditionOperation(opcode & 0x0f);
     if (opcode >= 0xc8 and opcode <= 0xcf) {
         return if (bareOrRex(prefix.form)) .bswap else null;
@@ -901,29 +935,51 @@ fn operationTwo(
         0x0b => .ud2,
         0x10, 0x11 => if (bareOrRex(prefix.form)) .movups else null,
         0x1f => if (extension == 0) .nop else null,
+        0x20 => blk: {
+            const value = modrm orelse break :blk null;
+            if (value.mode != .register) break :blk null;
+            break :blk switch (value.register) {
+                0, 2, 3, 4, 8 => .rdcr,
+                else => null,
+            };
+        },
+        0x23 => blk: {
+            const value = modrm orelse break :blk null;
+            if (value.mode != .register or value.register > 7) break :blk null;
+            break :blk .wrdr;
+        },
         0x30 => .wrmsr,
         0x32 => .rdmsr,
         0x42 => .cmovb,
         0x43 => .cmovae,
         0x44 => .cmove,
         0x45 => .cmovne,
+        0x46 => .cmovbe,
         0x47 => .cmova,
+        0x4c => .cmovl,
+        0x4d => .cmovge,
+        0x4e => .cmovle,
+        0x4f => .cmovg,
         0x6f, 0x7f => if (prefix.form.repeated()) .movdqu else null,
         0x70 => if (operand16Encoding(prefix.form)) .pshufd else null,
         0x90 => if (extension == 0 and bareOrRex(prefix.form)) .seto else null,
+        0x91 => if (extension == 0 and bareOrRex(prefix.form)) .setno else null,
         0x92 => if (extension == 0 and bareOrRex(prefix.form)) .setb else null,
         0x93 => if (extension == 0 and bareOrRex(prefix.form)) .setae else null,
         0x94 => if (extension == 0 and bareOrRex(prefix.form)) .sete else null,
         0x95 => if (extension == 0 and bareOrRex(prefix.form)) .setne else null,
         0x96 => if (extension == 0 and bareOrRex(prefix.form)) .setbe else null,
         0x97 => if (extension == 0 and bareOrRex(prefix.form)) .seta else null,
+        0x98 => if (extension == 0 and bareOrRex(prefix.form)) .sets else null,
+        0x99 => if (extension == 0 and bareOrRex(prefix.form)) .setns else null,
         0x9c => if (extension == 0 and bareOrRex(prefix.form)) .setl else null,
         0x9d => if (extension == 0 and bareOrRex(prefix.form)) .setge else null,
         0x9e => if (extension == 0 and bareOrRex(prefix.form)) .setle else null,
         0x9f => if (extension == 0 and bareOrRex(prefix.form)) .setg else null,
         0xa2 => .cpuid,
+        0xa3 => .bt,
         0xaf => .imul,
-        0xb0 => .cmpxchg,
+        0xb0, 0xb1 => .cmpxchg,
         0xb6, 0xb7 => .movzx,
         0xbe, 0xbf => .movsx,
         else => null,
@@ -938,9 +994,14 @@ fn bareOrRex(prefix: x86.Prefix) bool {
 fn operand16Encoding(prefix: x86.Prefix) bool {
     return switch (prefix) {
         .operand16,
+        .operand16_rex,
         .operand16_rex_b,
+        .operand16_rex_x,
+        .operand16_rex_xb,
         .operand16_rex_r,
         .operand16_rex_rb,
+        .operand16_rex_rx,
+        .operand16_rex_rxb,
         => true,
         else => false,
     };
@@ -948,12 +1009,16 @@ fn operand16Encoding(prefix: x86.Prefix) bool {
 
 fn conditionOperation(code: u8) ?x86.Operation {
     return switch (code) {
+        0x0 => .jo,
+        0x1 => .jno,
         0x2 => .jb,
         0x3 => .jae,
         0x4 => .je,
         0x5 => .jne,
         0x6 => .jbe,
         0x7 => .ja,
+        0x8 => .js,
+        0x9 => .jns,
         0xc => .jl,
         0xd => .jge,
         0xe => .jle,
@@ -986,7 +1051,7 @@ fn parseOnePayload(
     if (arithmeticImmediateBytes(prefix, opcode)) |bytes| {
         return immediatePayload(code, cursor, bytes, prefix.wide());
     }
-    if ((opcode >= 0x72 and opcode <= 0x77) or
+    if ((opcode >= 0x70 and opcode <= 0x79) or
         (opcode >= 0x7c and opcode <= 0x7f)) return relativePayload(code, cursor, 1);
     if (opcode >= 0xb0 and opcode <= 0xb7) return immediatePayload(code, cursor, 1, false);
     if (opcode >= 0xb8 and opcode <= 0xbf) {
@@ -1023,7 +1088,7 @@ fn parseTwoPayload(
     cursor: *usize,
     opcode: u8,
 ) Error!Payload {
-    if ((opcode >= 0x82 and opcode <= 0x87) or
+    if ((opcode >= 0x80 and opcode <= 0x89) or
         (opcode >= 0x8c and opcode <= 0x8f)) return relativePayload(code, cursor, 4);
     if (opcode == 0x70) return immediatePayload(code, cursor, 1, false);
     return .{};
@@ -1225,6 +1290,15 @@ fn laneFor(width: x86.Width) x86.RegisterLane {
 fn addImplicitOperands(result: *x86.Instruction, prefix: PrefixState) void {
     switch (result.operation) {
         .push, .pop, .pushf, .call, .ret => addImplicit(result, gprUse(4, .qword, .read_write)),
+        .leave => {
+            addImplicit(result, gprUse(4, .qword, .read_write));
+            addImplicit(result, gprUse(5, .qword, .read_write));
+        },
+        .cwd => {
+            const lane = laneFor(result.form.width);
+            addImplicit(result, gprUse(0, lane, .read));
+            addImplicit(result, gprUse(2, lane, .write));
+        },
         .mul, .div, .idiv => addMultiplyImplicit(result),
         .imul => if (result.form.opcode == 0xf6 or result.form.opcode == 0xf7)
             addMultiplyImplicit(result),
@@ -1234,7 +1308,7 @@ fn addImplicitOperands(result: *x86.Instruction, prefix: PrefixState) void {
         },
         .movs => addStringImplicit(result, prefix, false),
         .stos => addStringImplicit(result, prefix, true),
-        .cmpxchg => addImplicit(result, gprUse(0, .low8, .read_write)),
+        .cmpxchg => addImplicit(result, gprUse(0, laneFor(result.form.width), .read_write)),
         .cpuid => addCpuidImplicit(result),
         .rdmsr => addRdmsrImplicit(result),
         .wrmsr => addWrmsrImplicit(result),

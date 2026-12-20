@@ -1,5 +1,6 @@
 const std = @import("std");
 const module = @import("module.zig");
+const steps = @import("step.zig");
 
 const Original = struct {
     name: []const u8,
@@ -7,10 +8,19 @@ const Original = struct {
 };
 
 pub fn registerTwins(b: *std.Build) void {
+    registerTwinsInternal(b, null);
+}
+
+pub fn registerTwinsInto(b: *std.Build, index: *steps.Index) void {
+    registerTwinsInternal(b, index);
+}
+
+fn registerTwinsInternal(b: *std.Build, index: ?*steps.Index) void {
+    const arena = b.graph.arena;
     var originals: std.ArrayListUnmanaged(Original) = .empty;
     var iterator = b.top_level_steps.iterator();
     while (iterator.next()) |entry| {
-        originals.append(b.graph.arena, .{
+        originals.append(arena, .{
             .name = entry.key_ptr.*,
             .step = &entry.value_ptr.*.step,
         }) catch @panic("OOM");
@@ -19,12 +29,12 @@ pub fn registerTwins(b: *std.Build) void {
         *std.Build.Step.Compile,
         *std.Build.Step.Compile,
     ) = .empty;
+    var frontier: Frontier = .{ .arena = arena };
     for (originals.items) |original| {
         const name = b.fmt("{s}-check", .{original.name});
         if (b.top_level_steps.contains(name)) continue;
-        var compiles: std.ArrayListUnmanaged(*std.Build.Step.Compile) = .empty;
-        collectCompiles(b, original.step, &compiles);
-        if (compiles.items.len == 0) continue;
+        const compiles = frontier.resolve(original.step);
+        if (compiles.len == 0) continue;
         const twin = b.step(
             name,
             b.fmt(
@@ -32,13 +42,74 @@ pub fn registerTwins(b: *std.Build) void {
                 .{original.name},
             ),
         );
-        for (compiles.items) |compile| {
-            const entry = projections.getOrPut(b.graph.arena, compile) catch @panic("OOM");
+        for (compiles) |compile| {
+            const entry = projections.getOrPut(arena, compile) catch @panic("OOM");
             if (!entry.found_existing) entry.value_ptr.* = project(compile);
             twin.dependOn(&entry.value_ptr.*.step);
         }
+        if (index) |epoch| epoch.addStep(twin, .linked);
     }
 }
+
+const FrontierState = union(enum) {
+    visiting,
+    done: []const *std.Build.Step.Compile,
+};
+
+const Frontier = struct {
+    arena: std.mem.Allocator,
+    memo: std.AutoHashMapUnmanaged(*std.Build.Step, FrontierState) = .empty,
+    dedup: std.AutoArrayHashMapUnmanaged(*std.Build.Step.Compile, void) = .empty,
+
+    fn resolve(self: *Frontier, step: *std.Build.Step) []const *std.Build.Step.Compile {
+        const entry = self.memo.getOrPut(self.arena, step) catch @panic("OOM");
+        if (entry.found_existing) {
+            return switch (entry.value_ptr.*) {
+                .visiting => &.{},
+                .done => |slice| slice,
+            };
+        }
+        entry.value_ptr.* = .visiting;
+        const result: []const *std.Build.Step.Compile = blk: {
+            if (step.cast(std.Build.Step.Compile)) |compile| {
+                const one = self.arena.alloc(*std.Build.Step.Compile, 1) catch @panic("OOM");
+                one[0] = compile;
+                break :blk one;
+            }
+            const deps = step.dependencies.items;
+            if (deps.len == 0) break :blk &.{};
+            if (deps.len == 1) break :blk self.resolve(deps[0]);
+            for (deps) |dependency| _ = self.resolve(dependency);
+            var single: ?[]const *std.Build.Step.Compile = null;
+            var merged = false;
+            for (deps) |dependency| {
+                const child = switch (self.memo.get(dependency).?) {
+                    .visiting => &.{},
+                    .done => |slice| slice,
+                };
+                if (child.len == 0) continue;
+                if (!merged) {
+                    if (single == null) {
+                        single = child;
+                        continue;
+                    }
+                    self.dedup.clearRetainingCapacity();
+                    for (single.?) |compile| {
+                        self.dedup.put(self.arena, compile, {}) catch @panic("OOM");
+                    }
+                    merged = true;
+                }
+                for (child) |compile| {
+                    self.dedup.put(self.arena, compile, {}) catch @panic("OOM");
+                }
+            }
+            if (!merged) break :blk single orelse &.{};
+            break :blk self.arena.dupe(*std.Build.Step.Compile, self.dedup.keys()) catch @panic("OOM");
+        };
+        self.memo.put(self.arena, step, .{ .done = result }) catch @panic("OOM");
+        return result;
+    }
+};
 
 pub fn project(original: *const std.Build.Step.Compile) *std.Build.Step.Compile {
     const b = original.step.owner;
@@ -64,25 +135,6 @@ pub fn project(original: *const std.Build.Step.Compile) *std.Build.Step.Compile 
     std.debug.assert(projected != original);
     std.debug.assert(projected.root_module == original.root_module);
     return projected;
-}
-
-fn collectCompiles(
-    b: *std.Build,
-    current: *std.Build.Step,
-    compiles: *std.ArrayListUnmanaged(*std.Build.Step.Compile),
-) void {
-    var visited: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
-    var pending: std.ArrayListUnmanaged(*std.Build.Step) = .empty;
-    pending.append(b.graph.arena, current) catch @panic("OOM");
-    while (pending.pop()) |step| {
-        const entry = visited.getOrPut(b.graph.arena, step) catch @panic("OOM");
-        if (entry.found_existing) continue;
-        if (step.cast(std.Build.Step.Compile)) |compile| {
-            compiles.append(b.graph.arena, compile) catch @panic("OOM");
-            continue;
-        }
-        pending.appendSlice(b.graph.arena, step.dependencies.items) catch @panic("OOM");
-    }
 }
 
 fn testBuild(allocator: std.mem.Allocator) !*std.Build {

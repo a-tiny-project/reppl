@@ -2,8 +2,6 @@ const std = @import("std");
 const escape = @import("escape.zig");
 const format = @import("format.zig");
 
-/// An open object scope on one `Writer`.
-/// Nested scopes share the writer and must end before their parent continues.
 pub const Object = struct {
     writer: *Writer,
 
@@ -138,8 +136,6 @@ pub const Object = struct {
     }
 };
 
-/// An open array scope on one `Writer`.
-/// Nested scopes share the writer and must end before their parent continues.
 pub const Array = struct {
     writer: *Writer,
 
@@ -198,8 +194,6 @@ pub const Array = struct {
     }
 };
 
-/// Streams one JSON value at a time without intermediate string allocations.
-/// `newline` resets completed top-level state so the same writer can emit JSONL.
 pub const Writer = struct {
     stringify: std.json.Stringify,
 

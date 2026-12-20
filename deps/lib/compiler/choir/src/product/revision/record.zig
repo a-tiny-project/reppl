@@ -1,12 +1,12 @@
 const std = @import("std");
 const simd = @import("simd");
-const binary = @import("../../serialization/binary/root.zig");
+const binary = @import("choir_load").binary;
+const Version = @import("work").Version;
 
 const Bytes = simd.ScalableTag(u8);
 
 pub const schema_version: u32 = 2;
 
-/// Maximum number of nested values in a semantic projection.
 pub const maximum_projection_depth: u8 = 64;
 pub const ProjectionError = binary.WriteError || error{UnencodableProduct};
 pub const codec_limits = binary.Limits{
@@ -18,15 +18,6 @@ pub const codec_limits = binary.Limits{
 };
 pub const Writer = binary.Writer(codec_limits);
 pub const Reader = binary.Reader(codec_limits);
-
-pub const Version = struct {
-    name: []const u8,
-    version: u32,
-
-    pub fn eql(self: Version, other: Version) bool {
-        return self.version == other.version and std.mem.eql(u8, self.name, other.name);
-    }
-};
 
 pub const Address = struct {
     producer: []const u8,
@@ -42,7 +33,6 @@ pub const Address = struct {
     }
 };
 
-/// A missing value records a negative observation, distinct from empty bytes.
 pub const Fact = struct {
     key: []const u8,
     value: ?[]const u8,
@@ -56,15 +46,11 @@ pub const Fact = struct {
     }
 };
 
-/// Dependency records contain exact semantic bytes, excluding publication events.
 pub const Dependency = struct {
     role: []const u8,
     exact: []const u8,
 };
 
-/// The compiler manifest is admission input, not encoded content. An owner
-/// interns it and decides identity through the interned bytes, so `encodeInputs`
-/// reads every other field and leaves this one to the store.
 pub const Inputs = struct {
     compiler_manifest: []const u8,
     versions: []const Version,
@@ -74,8 +60,6 @@ pub const Inputs = struct {
     facts: []const Fact = &.{},
 };
 
-/// Decoded input fields. A record does not carry its compiler manifest, so this
-/// view cannot answer which compiler produced it; ask the owner that holds it.
 pub const InputView = struct {
     versions: Entries(Version),
     pipeline: Entries(Version),
@@ -85,8 +69,6 @@ pub const InputView = struct {
     dependencies: Entries(Dependency),
     gate_manifest: []const u8,
 
-    /// Checks declared gate identities only. Transported bytes do not establish
-    /// that gates ran; callers obtain publication authority from a live Revision.
     pub fn requireGateDeclarations(self: InputView, required: []const Version) !void {
         for (required) |identity| {
             if (!try declaresGate(self.gate_manifest, identity)) return error.MissingGateEvidence;
@@ -129,8 +111,6 @@ const ClosureFrame = struct {
     dependencies: Entries(Dependency).Iterator,
 };
 
-/// Embedded dependencies strictly decrease in byte extent, so exact cycles cannot
-/// be represented. The iterative walk validates every closed record under bounds.
 pub fn validateClosure(bytes: []const u8, bounds: ClosureBounds) !void {
     if (bytes.len > bounds.bytes) return error.RecordLimit;
     if (bounds.records == 0 or bounds.depth == 0) return error.RecordClosureLimit;
@@ -259,9 +239,9 @@ pub const Exact = struct {
     image: []const u8,
 
     pub fn eql(self: Exact, other: Exact) bool {
-        return simd.equal(Bytes, self.address, other.address) and
-            simd.equal(Bytes, self.inputs, other.inputs) and
-            simd.equal(Bytes, self.image, other.image);
+        return simd.algo.equal(Bytes, self.address, other.address) and
+            simd.algo.equal(Bytes, self.inputs, other.inputs) and
+            simd.algo.equal(Bytes, self.image, other.image);
     }
 };
 
@@ -279,7 +259,6 @@ const ValueTag = enum(u8) {
     unit = 11,
 };
 
-/// Keep each owner's projection exhaustive when its option or plan type changes.
 pub fn requireFields(comptime T: type, comptime names: []const []const u8) void {
     const fields = @typeInfo(T).@"struct".field_names;
     if (fields.len != names.len) {
@@ -292,7 +271,6 @@ pub fn requireFields(comptime T: type, comptime names: []const []const u8) void 
     }
 }
 
-/// Encode an owner's explicit semantic projection, never compiler pointers.
 pub fn writeValue(writer: *Writer, value: anytype) ProjectionError!void {
     try writeValueDepth(writer, value, 0);
 }
@@ -454,7 +432,7 @@ fn sortedMap(
 ) ![]T {
     const copy = try allocator.dupe(T, source);
     errdefer allocator.free(copy);
-    std.mem.sort(T, copy, {}, struct {
+    std.mem.sortUnstable(T, copy, {}, struct {
         fn less(_: void, first: T, second: T) bool {
             return std.mem.lessThan(u8, @field(first, key), @field(second, key));
         }
@@ -516,8 +494,6 @@ pub fn encodeExact(allocator: std.mem.Allocator, exact: Exact) ![]u8 {
     return writer.finish();
 }
 
-/// The caller retains ownership of the output storage. Preflight refuses a short
-/// buffer before writing; the writer has no allocator capacity for growth.
 pub fn encodeExactInto(output: []u8, exact: Exact) ![]u8 {
     const length = try exactSize(exact.address.len, exact.inputs.len, exact.image.len);
     if (length > output.len) return error.RecordLimit;

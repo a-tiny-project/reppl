@@ -1,5 +1,5 @@
 const builtin = @import("builtin");
-const sys = @import("../../root.zig");
+const capabilities = @import("../../rt/capabilities.zig");
 const types = @import("types.zig");
 
 const backend = switch (builtin.os.tag) {
@@ -8,7 +8,7 @@ const backend = switch (builtin.os.tag) {
     else => @import("unsupported.zig"),
 };
 
-pub const required_capabilities = sys.capabilities.host(
+pub const required_capabilities = capabilities.host(
     &.{ .filesystem, .libc_interop, .process },
 );
 
@@ -31,6 +31,7 @@ pub const fds = backend.fds;
 pub const fdPath = backend.fdPath;
 pub const fdFlock = backend.fdFlock;
 pub const cwd = backend.cwd;
+pub const executable = backend.executable;
 pub const command = backend.command;
 pub const environment = backend.environment;
 pub const hostname = backend.hostname;

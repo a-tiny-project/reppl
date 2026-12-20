@@ -1,5 +1,9 @@
 const std = @import("std");
-const choir = @import("../../../../root.zig");
+const choir = struct {
+    pub const dialects = @import("dialects");
+    pub const ir = @import("core");
+    pub const passes = @import("passes");
+};
 
 const ir = choir.ir;
 const dialects = choir.dialects;
@@ -34,6 +38,11 @@ fn storageClassToSpv(storage: SpirvStorageClass) u32 {
 }
 
 pub fn emitModuleWords(self: anytype, module: *ir.Operation) ![]u32 {
+    return emitModuleWordsRecording(self, self.allocator, module, null);
+}
+
+pub fn emitModuleWordsRecording(self: anytype, result_allocator: std.mem.Allocator, module: *ir.Operation, cause: ?*?choir.passes.PassCause) ![]u32 {
+    try @import("../../root.zig").requirements.enterRecording(module, .spirv_dialect, cause);
     if (!std.mem.eql(u8, module.name.name, SpirvDialect.ModuleOp.operation_name)) {
         return error.InvalidModule;
     }
@@ -93,21 +102,7 @@ pub fn emitModuleWords(self: anytype, module: *ir.Operation) ![]u32 {
         try emitFunction(self, func_op);
     }
 
-    return self.builder.toWords(self.allocator);
-}
-
-fn emitTopLevel(self: anytype, op: *ir.Operation) !void {
-    const name = op.name.name;
-    if (std.mem.eql(u8, name, SpirvDialect.FuncOp.operation_name)) {
-        return emitFunction(self, op);
-    }
-    if (std.mem.eql(u8, name, SpirvDialect.VariableOp.operation_name)) {
-        return emitVariable(self, op, true);
-    }
-    if (std.mem.eql(u8, name, SpirvDialect.ConstantOp.operation_name)) {
-        return emitConstant(self, op);
-    }
-    return error.UnsupportedOperation;
+    return self.builder.toWords(result_allocator);
 }
 
 fn emitFunction(self: anytype, func_op: *ir.Operation) !void {
@@ -398,8 +393,6 @@ fn emitReturn(self: anytype, op: *ir.Operation, returns_void: bool) !void {
     try self.builder.emit(&self.builder.functions, SpirvOp.ReturnValue, &.{value_id});
 }
 
-/// The function type of a signature, declared once per module as SPIR-V
-/// requires of a non-aggregate type.
 pub fn emitFunctionType(
     self: anytype,
     return_type: u32,

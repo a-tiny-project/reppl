@@ -1,6 +1,7 @@
 const std = @import("std");
-const artifact_root = @import("root.zig");
-const bytecode = @import("../../bytecode/root.zig");
+const schema = @import("schema");
+const artifact_root = @import("choir_load").artifact;
+const bytecode = @import("bytecode");
 
 pub fn count(artifact: artifact_root.Artifact) usize {
     return artifact.payload.buffers.items.len + artifact.payload.text_dumps.items.len + artifact.payload.debug_records.items.len;
@@ -20,7 +21,7 @@ pub fn write(
         out[index] = .{
             .namespace = "choir.artifact.buffer",
             .name = buffer.name,
-            .type_id = typeIdForBufferFormat(buffer.format),
+            .schema = identityForBufferFormat(buffer.format),
             .data = buffer.bytes,
         };
         index += 1;
@@ -29,7 +30,7 @@ pub fn write(
         out[index] = .{
             .namespace = "choir.artifact.text-dump",
             .name = dump.name,
-            .type_id = "choir.artifact.TextDump/v1",
+            .schema = text_identity,
             .data = dump.contents,
         };
         index += 1;
@@ -38,7 +39,7 @@ pub fn write(
         out[index] = .{
             .namespace = "choir.artifact.debug",
             .name = record.name,
-            .type_id = typeIdForDebugRecord(record.kind),
+            .schema = identityForDebugRecord(record.kind),
             .data = record.bytes,
         };
         index += 1;
@@ -46,25 +47,44 @@ pub fn write(
     return out[0..index];
 }
 
-fn typeIdForBufferFormat(format: artifact_root.BufferFormat) []const u8 {
+pub const text_identity = schema.Identity{ .name = "choir.artifact.text_dump", .version = 1 };
+
+pub fn identityForBufferFormat(format: artifact_root.BufferFormat) schema.Identity {
     return switch (format) {
-        .raw => "choir.artifact.Buffer.raw/v1",
-        .machine_code => "choir.artifact.Buffer.machine-code/v1",
-        .object_file => "choir.artifact.Buffer.object-file/v1",
-        .webassembly_module => "choir.artifact.Buffer.webassembly-module/v1",
-        .assembly => "choir.artifact.Buffer.assembly/v1",
-        .source_text => "choir.artifact.Buffer.source-text/v1",
-        .debug_section => "choir.artifact.Buffer.debug-section/v1",
-        .vendor => "choir.artifact.Buffer.vendor/v1",
+        inline else => |tag| .{ .name = "choir.artifact.buffer." ++ @tagName(tag), .version = 1 },
     };
 }
 
-fn typeIdForDebugRecord(kind: artifact_root.DebugRecordKind) []const u8 {
+pub fn identityForDebugRecord(kind: artifact_root.DebugRecordKind) schema.Identity {
     return switch (kind) {
-        .line_table => "choir.artifact.DebugRecord.line-table/v1",
-        .symbol_table => "choir.artifact.DebugRecord.symbol-table/v1",
-        .dwarf_section => "choir.artifact.DebugRecord.dwarf-section/v1",
-        .source_map => "choir.artifact.DebugRecord.source-map/v1",
-        .note => "choir.artifact.DebugRecord.note/v1",
+        inline else => |tag| .{ .name = "choir.artifact.debug." ++ @tagName(tag), .version = 1 },
     };
 }
+
+pub const max_resource_bytes = artifact_root.serialization.format.max_blob_bytes;
+
+fn validate(bytes: []const u8) schema.resource.ValidateError!void {
+    if (bytes.len > max_resource_bytes) return error.MalformedResource;
+}
+
+fn print(bytes: []const u8, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    try writer.print("{d} bytes", .{bytes.len});
+}
+
+pub const schemas = blk: {
+    const formats = std.enums.values(artifact_root.BufferFormat);
+    const kinds = std.enums.values(artifact_root.DebugRecordKind);
+    var values: [formats.len + kinds.len + 1]schema.ResourceSchema = undefined;
+    for (formats, 0..) |format, index| values[index] = .{
+        .identity = identityForBufferFormat(format),
+        .validate = validate,
+        .print = print,
+    };
+    values[formats.len] = .{ .identity = text_identity, .validate = validate, .print = print };
+    for (kinds, 0..) |kind, index| values[formats.len + 1 + index] = .{
+        .identity = identityForDebugRecord(kind),
+        .validate = validate,
+        .print = print,
+    };
+    break :blk values;
+};

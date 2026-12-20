@@ -1,5 +1,6 @@
 const std = @import("std");
 const alloc_arena = @import("alloc_arena");
+const ir = @import("root.zig");
 const attribute = @import("attribute.zig");
 const Attribute = attribute.Attribute;
 const NamedAttribute = attribute.NamedAttribute;
@@ -50,7 +51,9 @@ pub const SymbolUseRange = struct {
 
 pub const SymbolTable = struct {
     allocator: std.mem.Allocator,
-    symbols: std.StringHashMapUnmanaged(*Operation),
+    symbols: Symbols = .empty,
+
+    const Symbols = std.array_hash_map.String(*Operation);
 
     pub const symbol_attr_names = struct {
         pub const sym_name = "sym_name";
@@ -155,10 +158,7 @@ pub const SymbolTable = struct {
     };
 
     pub fn init(allocator: std.mem.Allocator) SymbolTable {
-        return .{
-            .allocator = allocator,
-            .symbols = .{},
-        };
+        return .{ .allocator = allocator };
     }
 
     pub fn deinit(self: *SymbolTable) void {
@@ -173,7 +173,7 @@ pub const SymbolTable = struct {
         return self.symbols.get(name);
     }
 
-    pub fn iterator(self: *SymbolTable) std.StringHashMapUnmanaged(*Operation).Iterator {
+    pub fn iterator(self: *SymbolTable) Symbols.Iterator {
         return self.symbols.iterator();
     }
 
@@ -188,18 +188,23 @@ pub const SymbolTable = struct {
 
     fn appendFromRegion(self: *SymbolTable, region: *Region) SymbolTableError!void {
         const block = region.blocks.front() orelse return;
+        var symbols: u32 = 0;
+        var candidates = block.getOperations();
+        while (candidates.next()) |op| {
+            if (!isSymbolOperation(op)) continue;
+            symbols = std.math.add(u32, symbols, 1) catch return error.OutOfMemory;
+        }
+        if (symbols > self.symbols.entries.capacity) {
+            try self.symbols.entries.setCapacity(self.allocator, symbols);
+        }
+        try self.symbols.ensureTotalCapacity(self.allocator, symbols);
         var ops = block.getOperations();
         while (ops.next()) |op| {
-            if (getSymbolName(op)) |name| {
-                try self.addSymbol(name, op);
-            }
+            const name = getSymbolName(op) orelse continue;
+            const entry = self.symbols.getOrPutAssumeCapacity(name);
+            if (entry.found_existing) return error.DuplicateSymbol;
+            entry.value_ptr.* = op;
         }
-    }
-
-    fn addSymbol(self: *SymbolTable, name: []const u8, op: *Operation) SymbolTableError!void {
-        const entry = try self.symbols.getOrPut(self.allocator, name);
-        if (entry.found_existing) return error.DuplicateSymbol;
-        entry.value_ptr.* = op;
     }
 
     pub fn isSymbolTableOperation(op: *Operation) bool {
@@ -211,7 +216,20 @@ pub const SymbolTable = struct {
     }
 
     pub fn verifyOperation(op: *Operation) anyerror!void {
-        var symbol_tables = Collection.init(op.allocator);
+        const ctx = op.getContext();
+        const before = ctx.capacityUsage();
+        defer {
+            const after = ctx.capacityUsage();
+            std.debug.assert(before.operation_nested.frontier_bytes == after.operation_nested.frontier_bytes);
+            std.debug.assert(before.operation_storage.frontier_bytes == after.operation_storage.frontier_bytes);
+        }
+        const transient = ir.context.transientAllocator(ctx);
+        const start = (ctx.poolUsage() orelse before.transient).frontier_bytes;
+        const padding = try transient.alloc(u8, std.mem.alignForward(usize, start, @alignOf(usize)) - start);
+        defer transient.free(padding);
+        var scratch = alloc_arena.SequentialScope.init(transient);
+        defer scratch.deinit();
+        var symbol_tables = Collection.init(scratch.allocator());
         defer symbol_tables.deinit();
         _ = try symbol_tables.getSymbolTable(op);
         try verifySymbols(op);
@@ -234,13 +252,23 @@ pub const SymbolTable = struct {
     }
 
     pub fn lookupSymbolIn(op: *Operation, name: []const u8) ?*Operation {
+        return lookupSymbolInWork(op, name, null) catch unreachable;
+    }
+
+    fn lookupSymbolInWork(op: *Operation, name: []const u8, work: ?*ir.revision.Work) !?*Operation {
         if (!isSymbolTableOperation(op)) return null;
         if (op.regions.items.len == 0) return null;
         const region = &op.regions.items[0];
         const block = region.blocks.front() orelse return null;
         var ops = block.getOperations();
         while (ops.next()) |candidate| {
+            if (work) |budget| {
+                try budget.charge(1);
+                var attrs = candidate.getAttrs();
+                while (attrs.next()) |attr| try budget.charge(attr.name.len + 1);
+            }
             if (getSymbolName(candidate)) |symbol_name| {
+                if (work) |budget| try budget.charge(1 + if (symbol_name.len == name.len) name.len else @as(usize, 0));
                 if (std.mem.eql(u8, symbol_name, name)) return candidate;
             }
         }
@@ -257,8 +285,13 @@ pub const SymbolTable = struct {
     }
 
     pub fn getNearestSymbolTable(from: *Operation) ?*Operation {
+        return nearestSymbolTableWork(from, null) catch unreachable;
+    }
+
+    fn nearestSymbolTableWork(from: *Operation, work: ?*ir.revision.Work) !?*Operation {
         var current: ?*Operation = from;
         while (current) |op| {
+            if (work) |budget| try budget.charge(1);
             if (isSymbolTableOperation(op)) return op;
             current = op.getParentOp();
         }
@@ -270,9 +303,23 @@ pub const SymbolTable = struct {
         return lookupSymbolIn(table_op, name);
     }
 
+    pub fn lookupNearestSymbolFromBounded(from: *Operation, name: []const u8, work: ?*ir.revision.Work) !?*Operation {
+        const table = try nearestSymbolTableWork(from, work) orelse return null;
+        return lookupSymbolInWork(table, name, work);
+    }
+
     pub fn lookupNearestSymbolRefFrom(from: *Operation, symbol_ref: *const Attribute.SymbolRefAttr) ?*Operation {
-        const table_op = getNearestSymbolTable(from) orelse return null;
-        return lookupSymbolRefIn(table_op, symbol_ref);
+        return lookupNearestSymbolRefFromBounded(from, symbol_ref, null) catch unreachable;
+    }
+
+    pub fn lookupNearestSymbolRefFromBounded(from: *Operation, symbol_ref: *const Attribute.SymbolRefAttr, work: ?*ir.revision.Work) !?*Operation {
+        const table = try nearestSymbolTableWork(from, work) orelse return null;
+        var target = try lookupSymbolInWork(table, symbol_ref.getRootReference(), work) orelse return null;
+        for (symbol_ref.getNestedReferences()) |nested| {
+            target = try lookupSymbolInWork(target, nested, work) orelse return null;
+            if (getSymbolVisibility(target) == .private) return null;
+        }
+        return target;
     }
 
     pub fn collectSymbolUses(
@@ -282,6 +329,14 @@ pub const SymbolTable = struct {
         var range = SymbolUseRange{};
         errdefer range.deinit(allocator);
         try appendSymbolUsesFromOperation(allocator, &range, from, null);
+        return range;
+    }
+
+    pub fn collectSymbolUsesAcrossTables(allocator: std.mem.Allocator, from: *Operation) anyerror!SymbolUseRange {
+        var range = SymbolUseRange{};
+        errdefer range.deinit(allocator);
+        var state = SymbolUseWalkState{ .allocator = allocator, .range = &range, .target_ref = null, .enter_symbol_tables = true };
+        _ = try from.walk(.{ .order = .pre_order }, &state, SymbolUseWalkState.visit);
         return range;
     }
 
@@ -513,11 +568,6 @@ pub const SymbolTable = struct {
         }
     }
 
-    fn verifySymbolUsesFromOperation(symbol_tables: *Collection, op: *Operation) anyerror!void {
-        var state = VerifySymbolUsesWalkState{ .symbol_tables = symbol_tables };
-        _ = try op.walk(.{ .order = .pre_order }, &state, VerifySymbolUsesWalkState.visit);
-    }
-
     fn verifySymbolUsesOnOperation(symbol_tables: *Collection, op: *Operation) anyerror!void {
         if (op.interface(interfaces.SymbolUserOpInterface)) |iface| {
             try iface.call(.verifySymbolUses, .{symbol_tables});
@@ -607,21 +657,6 @@ pub const SymbolTable = struct {
             .attr = try op.getContext().getArrayAttr(values),
             .replaced = replaced,
         };
-    }
-
-    fn replaceSymbolUsesInOperation(
-        allocator: std.mem.Allocator,
-        op: *Operation,
-        old_ref: *const Attribute.SymbolRefAttr,
-        new_leaf: []const u8,
-    ) anyerror!usize {
-        var state = ReplaceSymbolUsesWalkState{
-            .allocator = allocator,
-            .old_ref = old_ref,
-            .new_leaf = new_leaf,
-        };
-        _ = try op.walk(.{ .order = .pre_order }, &state, ReplaceSymbolUsesWalkState.visit);
-        return state.replaced;
     }
 
     fn replaceSymbolUsesInRegion(
@@ -895,10 +930,11 @@ const SymbolUseWalkState = struct {
     allocator: std.mem.Allocator,
     range: *SymbolUseRange,
     target_ref: ?*const Attribute.SymbolRefAttr,
+    enter_symbol_tables: bool = false,
 
     fn visit(self: *@This(), op: *Operation) anyerror!Operation.WalkResult {
         try SymbolTable.appendSymbolRefsFromOperation(self.allocator, self.range, op, self.target_ref);
-        if (SymbolTable.isSymbolTableOperation(op)) return .skip;
+        if (!self.enter_symbol_tables and SymbolTable.isSymbolTableOperation(op)) return .skip;
         return .advance;
     }
 };
@@ -924,87 +960,4 @@ const ReplaceSymbolUsesWalkState = struct {
         if (SymbolTable.isSymbolTableOperation(op)) return .skip;
         return .advance;
     }
-};
-
-const TestModuleSymbol = struct {
-    fn getSymbolName(op_ptr: *const anyopaque) ?[]const u8 {
-        const op: *const Operation = @ptrCast(@alignCast(op_ptr));
-        const attr = op.getAttr("sym_name") orelse return null;
-        if (!std.mem.eql(u8, attr.abstract.name, "test.string")) return null;
-        const dialect_attr = attr.cast(Attribute.DialectAttr) orelse return null;
-        return dialect_attr.payload;
-    }
-
-    fn setSymbolName(op_ptr: *const anyopaque, name: []const u8) anyerror!void {
-        const op: *Operation = @ptrCast(@alignCast(@constCast(op_ptr)));
-        try op.setAttr("sym_name", try op.getContext().getDialectAttr("test.string", name));
-    }
-
-    fn isDeclaration(_: *const anyopaque) bool {
-        return false;
-    }
-
-    const vtable = interfaces.SymbolOpInterface.VTable{
-        .getSymbolName = getSymbolName,
-        .setSymbolName = setSymbolName,
-        .isDeclaration = isDeclaration,
-    };
-};
-
-const TestSymbolUserAttribute = struct {
-    fn verifySymbolUses(
-        attr_ptr: *const anyopaque,
-        op: *Operation,
-        symbol_tables: *SymbolTable.Collection,
-    ) anyerror!void {
-        const attr: *const Attribute.DialectAttr = @ptrCast(@alignCast(attr_ptr));
-        _ = try symbol_tables.lookupNearestSymbolFrom(op, attr.payload) orelse return error.UnresolvedAttrSymbol;
-    }
-};
-
-const ReadOnlySymbolRefProperties = struct {
-    value: ?Attribute = null,
-
-    fn from(storage: *anyopaque) *@This() {
-        return @ptrCast(@alignCast(storage));
-    }
-
-    fn fromConst(storage: *const anyopaque) *const @This() {
-        return @ptrCast(@alignCast(storage));
-    }
-
-    fn init(storage: *anyopaque, _: std.mem.Allocator) anyerror!void {
-        from(storage).* = .{};
-    }
-
-    fn deinit(_: *anyopaque, _: std.mem.Allocator) void {}
-
-    fn get(_: *const Operation, storage: *const anyopaque, name: []const u8) ?Attribute {
-        if (!std.mem.eql(u8, name, "callee")) return null;
-        return fromConst(storage).value;
-    }
-
-    fn getProperties(_: *const Operation, storage: *const anyopaque) ?Attribute {
-        return fromConst(storage).value;
-    }
-
-    fn setProperties(_: *Operation, storage: *anyopaque, attr: Attribute) anyerror!void {
-        from(storage).value = attr;
-    }
-
-    fn copyProperties(dest: *anyopaque, source: *const anyopaque) anyerror!void {
-        from(dest).* = fromConst(source).*;
-    }
-
-    const model = interfaces.OperationPropertiesModel{
-        .name = "test.read_only_symbol_ref.properties",
-        .size = @sizeOf(@This()),
-        .alignment = std.mem.Alignment.fromByteUnits(@alignOf(@This())),
-        .init = init,
-        .deinit = deinit,
-        .getInherentAttr = get,
-        .getPropertiesAsAttr = getProperties,
-        .setPropertiesFromAttr = setProperties,
-        .copyProperties = copyProperties,
-    };
 };

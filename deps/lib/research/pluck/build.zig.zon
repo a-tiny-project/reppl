@@ -1,0 +1,21 @@
+.{
+    .name = .pluck,
+    .version = "26.6.2",
+    .fingerprint = 0x888a756686dbb479,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .alloc_arena = .{ .path = "../../base/alloc/arena" },
+        .build_api = .{ .path = "../../../build/api" },
+        .pretty = .{
+            .path = "../../base/pretty",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "LICENSE",
+        "NOTICE",
+        "build",
+        "src",
+    },
+}

@@ -1,7 +1,10 @@
 const std = @import("std");
 const abi = @import("gpu_abi");
-const choir = @import("../../root.zig");
-const gpu = @import("../../dialects/gpu/root.zig");
+const choir = struct {
+    pub const dialects = @import("dialects");
+    pub const ir = @import("core");
+};
+const gpu = @import("dialects").gpu;
 
 const ir = choir.ir;
 const dialects = choir.dialects;
@@ -19,6 +22,8 @@ pub fn requirementsForOperation(op: *ir.Operation) abi.Features {
     const name = op.name.name;
     if (isName(name, MemrefDialect.AllocOp.operation_name)) return memrefAllocRequirements(MemrefDialect.AllocOp{ .op = op });
     if (isName(name, MemrefDialect.AtomicRmwOp.operation_name)) return memrefAtomicRmwRequirements(MemrefDialect.AtomicRmwOp{ .op = op });
+    if (isName(name, MemrefDialect.AtomicLoadOp.operation_name)) return memrefAtomicLoadRequirements(MemrefDialect.AtomicLoadOp{ .op = op });
+    if (isName(name, MemrefDialect.AtomicStoreOp.operation_name)) return memrefAtomicStoreRequirements(MemrefDialect.AtomicStoreOp{ .op = op });
     if (isName(name, MemrefDialect.AtomicCasOp.operation_name)) return memrefAtomicCasRequirements(MemrefDialect.AtomicCasOp{ .op = op });
     if (isName(name, GpuDialect.AtomicLoadOp.operation_name)) return .{ .unsupported_atomic = true };
     if (isName(name, GpuDialect.AtomicStoreOp.operation_name)) return .{ .unsupported_atomic = true };
@@ -35,7 +40,7 @@ pub fn requirementsForOperation(op: *ir.Operation) abi.Features {
 }
 
 fn appendRequirements(requirements: *abi.Features, op: *ir.Operation) void {
-    mergeRequirements(requirements, requirementsForOperation(op));
+    requirements.* = requirements.merge(requirementsForOperation(op));
     for (op.regions.items) |*region| {
         var block_iter = region.getBlocks();
         while (block_iter.next()) |block| {
@@ -46,20 +51,6 @@ fn appendRequirements(requirements: *abi.Features, op: *ir.Operation) void {
             }
         }
     }
-}
-
-fn mergeRequirements(requirements: *abi.Features, required: abi.Features) void {
-    requirements.atomic_i32 = requirements.atomic_i32 or required.atomic_i32;
-    requirements.atomic_u32 = requirements.atomic_u32 or required.atomic_u32;
-    requirements.atomic_index = requirements.atomic_index or required.atomic_index;
-    requirements.atomic_f32_add_device = requirements.atomic_f32_add_device or required.atomic_f32_add_device;
-    requirements.atomic_f32_add_shared = requirements.atomic_f32_add_shared or required.atomic_f32_add_shared;
-    requirements.unsupported_atomic = requirements.unsupported_atomic or required.unsupported_atomic;
-    requirements.async_copy = requirements.async_copy or required.async_copy;
-    requirements.tensor_cores = requirements.tensor_cores or required.tensor_cores;
-    requirements.cooperative_matrix = requirements.cooperative_matrix or required.cooperative_matrix;
-    requirements.dynamic_shared_memory = requirements.dynamic_shared_memory or required.dynamic_shared_memory;
-    requirements.indirect_launch = requirements.indirect_launch or required.indirect_launch;
 }
 
 fn isName(actual: []const u8, expected: []const u8) bool {
@@ -82,11 +73,25 @@ fn memrefAtomicRmwRequirements(op: MemrefDialect.AtomicRmwOp) abi.Features {
     return atomicRmwRequirements(kind, scalar, params.addr_space);
 }
 
+fn memrefAtomicLoadRequirements(op: MemrefDialect.AtomicLoadOp) abi.Features {
+    const params = memrefParams(op.getMemref().type) orelse return .{ .unsupported_atomic = true };
+    if (params.addr_space == .local or params.addr_space == .shared or params.addr_space == .constant) return .{ .unsupported_atomic = true };
+    const scalar = arith.scalarKindFromTypeName(params.element_type_name) orelse return .{ .unsupported_atomic = true };
+    return atomicOrderedWordRequirements(scalar);
+}
+
+fn memrefAtomicStoreRequirements(op: MemrefDialect.AtomicStoreOp) abi.Features {
+    const params = memrefParams(op.getMemref().type) orelse return .{ .unsupported_atomic = true };
+    if (params.addr_space == .local or params.addr_space == .shared or params.addr_space == .constant) return .{ .unsupported_atomic = true };
+    const scalar = arith.scalarKindFromTypeName(params.element_type_name) orelse return .{ .unsupported_atomic = true };
+    return atomicOrderedWordRequirements(scalar);
+}
+
 fn memrefAtomicCasRequirements(op: MemrefDialect.AtomicCasOp) abi.Features {
     const params = memrefParams(op.getMemref().type) orelse return .{ .unsupported_atomic = true };
-    if (params.addr_space == .local) return .{ .unsupported_atomic = true };
+    if (params.addr_space == .local or params.addr_space == .constant) return .{ .unsupported_atomic = true };
     const scalar = arith.scalarKindFromTypeName(params.element_type_name) orelse return .{ .unsupported_atomic = true };
-    return atomicIntegerRequirements(scalar);
+    return atomicOrderedWordRequirements(scalar);
 }
 
 fn memrefParams(memref_type: ir.Type) ?MemrefDialect.MemrefParams {
@@ -101,7 +106,7 @@ fn atomicRmwRequirements(
 ) abi.Features {
     if (addr_space == .local) return .{ .unsupported_atomic = true };
     switch (scalar) {
-        .i32, .u32, .index => return atomicIntegerRequirements(scalar),
+        .i32, .u32, .u64, .index => return atomicIntegerRequirements(scalar),
         .f32 => {
             if (kind != .add) return .{ .unsupported_atomic = true };
             return switch (addr_space) {
@@ -110,7 +115,7 @@ fn atomicRmwRequirements(
                 .constant, .local => .{ .unsupported_atomic = true },
             };
         },
-        .i8, .i16, .i64, .u8, .u16, .u64, .f16, .bf16, .f64, .bool => return .{ .unsupported_atomic = true },
+        .i8, .i16, .i64, .u8, .u16, .f16, .bf16, .f64, .bool => return .{ .unsupported_atomic = true },
     }
 }
 
@@ -118,6 +123,17 @@ fn atomicIntegerRequirements(scalar: arith.ScalarKind) abi.Features {
     return switch (scalar) {
         .i32 => .{ .atomic_i32 = true },
         .u32 => .{ .atomic_u32 = true },
+        .u64 => .{ .atomic_u64 = true },
+        .index => .{ .atomic_index = true },
+        else => .{ .unsupported_atomic = true },
+    };
+}
+
+fn atomicOrderedWordRequirements(scalar: arith.ScalarKind) abi.Features {
+    return switch (scalar) {
+        .i32 => .{ .atomic_i32 = true },
+        .u32 => .{ .atomic_u32 = true },
+        .i64, .u64 => .{ .atomic_u64 = true },
         .index => .{ .atomic_index = true },
         else => .{ .unsupported_atomic = true },
     };

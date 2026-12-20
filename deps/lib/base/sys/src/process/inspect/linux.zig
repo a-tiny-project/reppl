@@ -1,17 +1,14 @@
 const std = @import("std");
 const types = @import("types.zig");
-const time = @import("../../time.zig");
+const time = @import("../../time/time.zig");
 
 const io = std.Options.debug_io;
 const linux = std.os.linux;
 const stat_bytes_max: usize = 4096;
 const statm_bytes_max: usize = 128;
-/// Tasks a reading of an exited leader's process examines for one that still
-/// holds the address space its threads share.
 const task_visits_max: usize = 64;
 const child_text_bytes_max: usize = 12 * 1024;
 const status_bytes_max: usize = 8 * 1024;
-/// A namespace link reads as `pid:[<inode>]`.
 const namespace_bytes_max: usize = 64;
 
 const Stat = struct {
@@ -20,9 +17,6 @@ const Stat = struct {
     threads: u32,
     start_ticks: u64,
 
-    /// A process lives while any of its threads does. The state letter is the
-    /// leader thread's, so a leader that exited reads `Z` while other threads
-    /// still run, and only a `Z` with one thread left is the process's zombie.
     fn running(self: Stat) bool {
         std.debug.assert(self.threads > 0);
         return switch (self.state) {
@@ -32,15 +26,10 @@ const Stat = struct {
         };
     }
 
-    /// The kernel reads the state letter first and fills the thread count
-    /// only while the task still holds its signal handlers, which its reaper
-    /// releases. A read that races the reap sees 0 threads with any letter,
-    /// and the process is gone.
     fn released(self: Stat) bool {
         return self.threads == 0;
     }
 
-    /// Whether the process runs, or ProcessNotFound once it was released.
     fn liveness(self: Stat) error{ProcessNotFound}!bool {
         if (self.released()) return error.ProcessNotFound;
         return self.running();
@@ -72,16 +61,50 @@ pub fn children(
     pid: types.ProcessId,
     storage: []types.ProcessId,
 ) types.Error![]types.ProcessId {
+    if (pid <= 0) return error.ProcessNotFound;
+    var path_storage: [std.fs.max_path_bytes]u8 = undefined;
+    const path = std.fmt.bufPrint(&path_storage, "/proc/{d}/task", .{pid}) catch
+        return error.BufferTooSmall;
+    var directory = std.Io.Dir.openDirAbsolute(
+        io,
+        path,
+        .{ .iterate = true },
+    ) catch |err| switch (err) {
+        error.FileNotFound => return error.ProcessNotFound,
+        error.AccessDenied => return error.PermissionDenied,
+        else => return error.QueryFailed,
+    };
+    defer directory.close(io);
+    var iterator = directory.iterate();
+    var count: usize = 0;
+    while (iterator.next(io) catch return error.QueryFailed) |entry| {
+        const task = std.fmt.parseUnsigned(types.ProcessId, entry.name, 10) catch continue;
+        if (task <= 0) continue;
+        count = taskChildren(pid, task, storage, count) catch |err| switch (err) {
+            error.ProcessNotFound => if (task == pid) return err else continue,
+            else => return err,
+        };
+    }
+    return storage[0..count];
+}
+
+fn taskChildren(
+    pid: types.ProcessId,
+    task: types.ProcessId,
+    storage: []types.ProcessId,
+    start: usize,
+) types.Error!usize {
+    std.debug.assert(start <= storage.len);
     var path_storage: [std.fs.max_path_bytes]u8 = undefined;
     const path = std.fmt.bufPrint(
         &path_storage,
         "/proc/{d}/task/{d}/children",
-        .{ pid, pid },
+        .{ pid, task },
     ) catch return error.BufferTooSmall;
     var text_storage: [child_text_bytes_max]u8 = undefined;
     const text = try readAbsolute(path, &text_storage);
     var fields = std.mem.tokenizeAny(u8, text, " \t\r\n");
-    var count: usize = 0;
+    var count = start;
     while (fields.next()) |field| {
         const child = std.fmt.parseUnsigned(types.ProcessId, field, 10) catch
             return error.InvalidData;
@@ -90,7 +113,7 @@ pub fn children(
         storage[count] = child;
         count += 1;
     }
-    return storage[0..count];
+    return count;
 }
 
 pub fn info(pid: types.ProcessId) types.Error!types.Info {
@@ -130,8 +153,6 @@ pub fn exists(pid: types.ProcessId) types.Error!bool {
     return true;
 }
 
-/// Opens a descriptor that polls readable once the process exits, before its parent reaps it.
-/// The descriptor names that process alone, so a later reuse of its identifier never signals it.
 pub fn exitDescriptor(pid: types.ProcessId) types.Error!types.Descriptor {
     if (pid <= 0) return error.ProcessNotFound;
     const rc = linux.pidfd_open(pid, 0);
@@ -159,20 +180,21 @@ pub fn cwd(pid: types.ProcessId, storage: []u8) types.Error![]const u8 {
     var path_storage: [std.fs.max_path_bytes]u8 = undefined;
     const path = std.fmt.bufPrint(&path_storage, "/proc/{d}/cwd", .{pid}) catch
         return error.BufferTooSmall;
-    const count = std.Io.Dir.cwd().readLink(io, path, storage) catch
-        return error.ProcessNotFound;
+    const count = std.Io.Dir.cwd().readLink(io, path, storage) catch |err| return linkError(err);
     if (count == storage.len) return error.BufferTooSmall;
     return storage[0..count];
 }
 
-/// Fills the caller's storage with the numbers of another process's open
-/// descriptors, read from `/proc/<pid>/fd` and sorted ascending, so a caller
-/// can then ask about any one of them. The scan works in the caller's slice and
-/// reaches no allocator, filling at most as many numbers as the slice holds, so
-/// a result that came back exactly as long as the slice leaves a caller unable
-/// to tell whether more descriptors were open. An empty storage slice fails
-/// with `BufferTooSmall`, a missing process with `ProcessNotFound`, and a
-/// process the caller lacks permission to read with `PermissionDenied`.
+pub fn executable(pid: types.ProcessId, storage: []u8) types.Error![]const u8 {
+    if (storage.len == 0) return error.BufferTooSmall;
+    var path_storage: [64]u8 = undefined;
+    const path = std.fmt.bufPrint(&path_storage, "/proc/{d}/exe", .{pid}) catch
+        return error.BufferTooSmall;
+    const count = std.Io.Dir.cwd().readLink(io, path, storage) catch |err| return linkError(err);
+    if (count == storage.len) return error.BufferTooSmall;
+    return storage[0..count];
+}
+
 pub fn fds(
     pid: types.ProcessId,
     storage: []types.Descriptor,
@@ -211,13 +233,6 @@ pub fn fds(
     return storage[0..count];
 }
 
-/// Turns one descriptor number into the path it points at, by resolving that
-/// descriptor's link under `/proc/<pid>/fd/<fd>` into the caller's storage with
-/// no allocator, so a caller can tell whether that process is the one holding a
-/// given file. A link that exactly fills the storage fails with
-/// `BufferTooSmall`, because the result may have been cut short. A missing
-/// process or descriptor gives `ProcessNotFound`, and an unreadable one gives
-/// `PermissionDenied`.
 pub fn fdPath(
     pid: types.ProcessId,
     descriptor: types.Descriptor,
@@ -231,20 +246,11 @@ pub fn fdPath(
         "/proc/{d}/fd/{d}",
         .{ pid, descriptor },
     ) catch return error.BufferTooSmall;
-    const count = std.Io.Dir.cwd().readLink(io, path, storage) catch |err| switch (err) {
-        error.FileNotFound => return error.ProcessNotFound,
-        error.AccessDenied => return error.PermissionDenied,
-        else => return error.QueryFailed,
-    };
+    const count = std.Io.Dir.cwd().readLink(io, path, storage) catch |err| return linkError(err);
     if (count == storage.len) return error.BufferTooSmall;
     return storage[0..count];
 }
 
-/// Reports whether a BSD flock lock is held on the open file description behind
-/// `descriptor` for process `pid`, read from `/proc/<pid>/fdinfo/<fd>`. Only
-/// the `FLOCK ADVISORY` lines carrying a read or a write mode are matched, so a
-/// held POSIX record lock, an open file with no lock, and a request still
-/// waiting for one all report false.
 pub fn fdFlock(pid: types.ProcessId, descriptor: types.Descriptor) types.Error!bool {
     if (pid <= 0 or descriptor < 0) return error.ProcessNotFound;
     var name_storage: [48]u8 = undefined;
@@ -296,9 +302,6 @@ pub fn cgroup(storage: []u8) types.Error![]const u8 {
     return readAbsolute("/proc/self/cgroup", storage);
 }
 
-/// Reports whether `pid` is the init of a pid namespace other than the
-/// caller's: the last field of its `NSpid` line is 1, the line names more than
-/// one level, and its `ns/pid` link differs from the caller's.
 pub fn namespaceInit(pid: types.ProcessId) types.Error!bool {
     if (pid <= 1) return error.ProcessNotFound;
     var status_storage: [status_bytes_max]u8 = undefined;
@@ -326,7 +329,6 @@ pub fn namespaceInit(pid: types.ProcessId) types.Error!bool {
     return !std.mem.eql(u8, own, other_storage[0..count]);
 }
 
-/// Returns the text after `label` on its line of a `/proc/<pid>/status` file.
 fn statusField(status: []const u8, label: []const u8) ?[]const u8 {
     std.debug.assert(label.len > 0);
     var lines = std.mem.splitScalar(u8, status, '\n');
@@ -384,10 +386,15 @@ fn readAll(descriptor: linux.fd_t, storage: []u8) types.Error!usize {
     return count;
 }
 
-/// Only a missing file proves that a process is gone. The open reports
-/// ENOENT, and ESRCH from a procfs file of an exiting process, as
-/// `FileNotFound`. A denied or failed open leaves the process as it was.
 fn openError(err: std.Io.File.OpenError) types.Error {
+    return switch (err) {
+        error.FileNotFound => error.ProcessNotFound,
+        error.AccessDenied, error.PermissionDenied => error.PermissionDenied,
+        else => error.QueryFailed,
+    };
+}
+
+fn linkError(err: std.Io.Dir.ReadLinkError) types.Error {
     return switch (err) {
         error.FileNotFound => error.ProcessNotFound,
         error.AccessDenied, error.PermissionDenied => error.PermissionDenied,
@@ -432,11 +439,6 @@ fn parseStat(data: []const u8) types.Error!Stat {
     };
 }
 
-/// statm's second field counts resident pages and its third the resident
-/// pages backed by a file or by shared memory, so their difference is the
-/// process's anonymous resident pages: heap, stacks and other memory no file
-/// backs. The two counters are read together but not atomically, so a
-/// difference below zero saturates to zero.
 fn privateBytes(pid: types.ProcessId) ?u64 {
     var storage: [statm_bytes_max]u8 = undefined;
     const pages = parseStatm(readProcessFile(pid, "statm", &storage) catch return null) orelse
@@ -444,10 +446,6 @@ fn privateBytes(pid: types.ProcessId) ?u64 {
     return pageBytes(pages.private, std.heap.pageSize());
 }
 
-/// A leader thread that exited no longer holds the address space, so the
-/// process's statm reads zero while its other threads still share one. Reads
-/// it through the first other thread that still holds it, among at most
-/// `task_visits_max` tasks, and returns null when none of those does.
 fn threadPrivateBytes(pid: types.ProcessId) ?u64 {
     var path_storage: [std.fs.max_path_bytes]u8 = undefined;
     const tasks = std.fmt.bufPrint(&path_storage, "/proc/{d}/task", .{pid}) catch return null;
@@ -455,19 +453,33 @@ fn threadPrivateBytes(pid: types.ProcessId) ?u64 {
         return null;
     defer directory.close(io);
     var iterator = directory.iterate();
-    var visits: usize = 0;
-    while (visits < task_visits_max) : (visits += 1) {
-        const entry = (iterator.next(io) catch return null) orelse return null;
-        const thread = std.fmt.parseUnsigned(types.ProcessId, entry.name, 10) catch continue;
-        if (thread == pid) continue;
-        var statm_path_storage: [std.fs.max_path_bytes]u8 = undefined;
-        const statm = std.fmt.bufPrint(
-            &statm_path_storage,
+    return readThreadPrivateBytes(pid, &iterator, ThreadResidentReader{});
+}
+
+const ThreadResidentReader = struct {
+    fn read(_: ThreadResidentReader, pid: types.ProcessId, thread: types.ProcessId) types.Error!StatmPages {
+        var path_storage: [std.fs.max_path_bytes]u8 = undefined;
+        const path = std.fmt.bufPrint(
+            &path_storage,
             "/proc/{d}/task/{d}/statm",
             .{ pid, thread },
-        ) catch return null;
+        ) catch return error.BufferTooSmall;
         var storage: [statm_bytes_max]u8 = undefined;
-        const pages = parseStatm(readAbsolute(statm, &storage) catch continue) orelse continue;
+        return parseStatm(try readAbsolute(path, &storage)) orelse error.InvalidData;
+    }
+};
+
+fn readThreadPrivateBytes(pid: types.ProcessId, iterator: anytype, reader: anytype) ?u64 {
+    var visits: usize = 0;
+    var unreadable = false;
+    while (visits < task_visits_max) : (visits += 1) {
+        const entry = (iterator.next(io) catch return null) orelse return if (unreadable) null else 0;
+        const thread = std.fmt.parseUnsigned(types.ProcessId, entry.name, 10) catch continue;
+        if (thread == pid) continue;
+        const pages = reader.read(pid, thread) catch |err| {
+            if (err != error.ProcessNotFound) unreadable = true;
+            continue;
+        };
         if (pages.mapped == 0) continue;
         return pageBytes(pages.private, std.heap.pageSize());
     }
@@ -480,8 +492,6 @@ const StatmPages = struct {
     private: u64,
 };
 
-/// statm's first field counts the pages mapped, which reads zero for a task
-/// without an address space.
 fn parseStatm(data: []const u8) ?StatmPages {
     var fields = std.mem.tokenizeAny(u8, data, " \t\r\n");
     const mapped = std.fmt.parseUnsigned(u64, fields.next() orelse return null, 10) catch
@@ -493,8 +503,6 @@ fn parseStatm(data: []const u8) ?StatmPages {
     return .{ .mapped = mapped, .private = resident -| shared };
 }
 
-/// statm counts pages, whose size is the host's: 4 KiB on x86_64, and 16 or
-/// 64 KiB on some AArch64 kernels. A count too large for u64 saturates.
 fn pageBytes(pages: u64, page_size: usize) u64 {
     std.debug.assert(page_size > 0);
     return std.math.mul(u64, pages, page_size) catch std.math.maxInt(u64);
@@ -513,8 +521,35 @@ fn waitTestChild(pid: linux.pid_t) error{WaitFailed}!usize {
     }
 }
 
-/// Runs as a forked child's second thread: reports that it runs, then blocks
-/// until the parent closes the held pipe.
+const ScriptedTasks = struct {
+    entries: []const Entry,
+    index: usize = 0,
+    iteration_failed: bool = false,
+
+    const Entry = struct {
+        name: []const u8,
+        pages: types.Error!StatmPages,
+    };
+
+    fn next(self: *ScriptedTasks, _: std.Io) types.Error!?Entry {
+        if (self.index == self.entries.len) {
+            if (self.iteration_failed) return error.QueryFailed;
+            return null;
+        }
+        const entry = self.entries[self.index];
+        self.index += 1;
+        return entry;
+    }
+
+    fn read(self: *ScriptedTasks, _: types.ProcessId, _: types.ProcessId) types.Error!StatmPages {
+        return self.entries[self.index - 1].pages;
+    }
+
+    fn privateBytes(self: *ScriptedTasks) ?u64 {
+        return readThreadPrivateBytes(10, self, self);
+    }
+};
+
 fn holdThread(hold: linux.fd_t, ready: linux.fd_t) void {
     const byte = [_]u8{1};
     _ = linux.write(ready, &byte, byte.len);
@@ -522,8 +557,6 @@ fn holdThread(hold: linux.fd_t, ready: linux.fd_t) void {
     while (linux.errno(linux.read(hold, &sink, sink.len)) == .INTR) {}
 }
 
-/// Polls the child's stat until its leader thread has exited and the process
-/// has `threads` threads left, or the bound runs out.
 fn awaitLeaderExit(child: types.ProcessId, threads: u32) !void {
     for (0..5_000) |_| {
         var storage: [stat_bytes_max]u8 = undefined;

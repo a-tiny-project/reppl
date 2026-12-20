@@ -1,0 +1,58 @@
+module
+
+public import Probability.Inference.Derivative.FirstOrder.Transpose
+public import Probability.Inference.Derivative.RandomLinearization
+meta import Trust.Claim
+
+@[expose] public section
+
+set_option autoImplicit false
+
+namespace Probability.Inference.Derivative.FirstOrder.Pipeline
+
+open Probability.Linear.Rational
+open Probability.Discrete
+
+universe u v
+
+@[trust_claim]
+theorem unzip_jvp_unbiased {Outcome : Type u} {Value : Type v}
+    {rows columns : Nat} (program : ADEV.Program Outcome Value rows columns)
+    {target : Matrix rows columns} (correct : program.JVPUnbiased target) :
+    JVPUnbiased (Unzip.transform program).law
+      (fun sample => program.residual.denote sample.2) target := by
+  intro tangent
+  apply Probability.Linear.Rational.Vector.ext
+  intro row
+  change (program.law.map
+      (fun outcome => (program.primal outcome, outcome))).expectation
+        (fun sample => Matrix.apply
+          (program.residual.denote sample.2) tangent row) =
+      Matrix.apply target tangent row
+  rw [FinitePMF.expectation_map]
+  exact congrFun (correct tangent) row
+
+def randomLinearization {Outcome : Type u} {Value : Type v}
+    {rows columns : Nat} (program : ADEV.Program Outcome Value rows columns)
+    (target : Matrix rows columns) (correct : program.JVPUnbiased target) :
+    Probability.Inference.Derivative.RandomLinearization (Value × Outcome) rows columns target where
+  law := (Unzip.transform program).law
+  estimate := fun sample => program.residual.denote sample.2
+  coefficientwiseUnbiased :=
+    jvp_implies_coefficientwise (unzip_jvp_unbiased program correct)
+
+@[trust_claim]
+theorem transpose_unbiased_finite {Outcome : Type u} {Value : Type v}
+    {rows columns : Nat} (program : ADEV.Program Outcome Value rows columns)
+    {target : Matrix rows columns} (correct : program.JVPUnbiased target)
+    (cotangent : Vector rows) :
+    expectedVector (Transpose.transform (Unzip.transform program)).law
+        (fun sample =>
+          (Transpose.transform (Unzip.transform program)).residual.apply
+            sample.2 cotangent) =
+      Matrix.transposeApply target cotangent := by
+  simpa [randomLinearization, Unzip.transform, Transpose.transform, Linear.Program.apply,
+    Linear.Program.denote_transpose, Matrix.transposeApply] using
+    (randomLinearization program target correct).transpose_unbiased_finite cotangent
+
+end Probability.Inference.Derivative.FirstOrder.Pipeline

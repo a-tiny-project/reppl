@@ -1,5 +1,5 @@
 const std = @import("std");
-const ir = @import("../../core/root.zig");
+const ir = @import("core");
 const rewrite = ir.rewrite;
 const fold_mod = @import("folds.zig");
 

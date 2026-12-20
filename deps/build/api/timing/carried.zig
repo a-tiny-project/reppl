@@ -1,9 +1,3 @@
-//! The variables a caller may carry into a governed run. Each changes how the
-//! run is timed or placed on its host and none changes what a build compiles.
-//! The list is closed: the governor refuses any other name by that name, and
-//! never carries the caller's environment, so PATH, HOME and the like stay on
-//! their machine.
-
 const std = @import("std");
 
 pub const Variable = struct {
@@ -11,10 +5,8 @@ pub const Variable = struct {
     values: []const []const u8,
 };
 
-/// Where the runner puts a run's test tree: `disk` or `memory`.
 pub const tree = "TINY_TIMING_RUNNER_TREE";
 
-/// Whether the governor pins the run's job to the CPUs its tokens name: `1`.
 pub const cpu_pin = "TINY_GOVERNOR_CPU_PIN";
 
 pub const declared = [_]Variable{
@@ -22,7 +14,6 @@ pub const declared = [_]Variable{
     .{ .name = cpu_pin, .values = &.{"1"} },
 };
 
-/// One run carries each declared name at most once.
 pub const count_max: usize = declared.len;
 pub const name_bytes_max: usize = 64;
 pub const value_bytes_max: usize = 64;
@@ -43,19 +34,13 @@ pub const Assignment = struct {
 };
 
 pub const Error = error{
-    /// The text has no `=` or an empty name.
     VariableMalformed,
-    /// The name is not on the declared list.
     VariableUndeclared,
-    /// The name is declared and the value is not one of its values.
     VariableValueUndeclared,
-    /// The run already carries this name.
     VariableRepeated,
-    /// The run carries more variables than `count_max`.
     VariableCountExceeded,
 };
 
-/// Reads one `NAME=VALUE` and checks it against the declared list.
 pub fn parse(text: []const u8) Error!Assignment {
     const split = std.mem.indexOfScalar(u8, text, '=') orelse return error.VariableMalformed;
     if (split == 0) return error.VariableMalformed;
@@ -72,8 +57,6 @@ pub fn check(assignment: Assignment) Error!void {
     return error.VariableValueUndeclared;
 }
 
-/// Checks a whole run's set: each assignment declared, no name twice, and no
-/// more than `count_max`.
 pub fn checkAll(assignments: []const Assignment) Error!void {
     if (assignments.len > count_max) return error.VariableCountExceeded;
     for (assignments, 0..) |assignment, index| {

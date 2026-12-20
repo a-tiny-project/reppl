@@ -1,8 +1,8 @@
 const std = @import("std");
-const binary = @import("../../../serialization/root.zig").binary;
+const binary = @import("choir_load").binary;
 
 pub const magic = "CHOIRCMP";
-pub const version: u32 = 6;
+pub const version: u32 = 10;
 pub const header_size = magic.len + @sizeOf(u32) + @sizeOf(u64);
 pub const checksum_size = @sizeOf(u32);
 pub const max_serialized_bytes: usize = 256 * 1024 * 1024;
@@ -11,10 +11,9 @@ pub const max_blob_bytes: usize = 256 * 1024 * 1024;
 pub const max_collection_entries: usize = 1 << 16;
 pub const max_total_entries: usize = 1 << 18;
 
-/// Distinct compiler manifests one module may reference. Fragments are assembled
-/// from a handful of toolchains at most, and a stream that needs more is refused
-/// rather than served with a table the import store cannot hold.
 pub const max_compiler_manifests: usize = 16;
+
+pub const max_pipelines: usize = 16;
 
 pub const limits = binary.Limits{
     .serialized_bytes = max_serialized_bytes,

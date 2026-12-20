@@ -34,8 +34,6 @@ pub const Tracker = struct {
         std.debug.assert(self.operation_count == 0);
     }
 
-    /// Whether `expected` is on the list, found by walking it. The walk compares addresses and
-    /// never reads `expected`, so it is exact for any address, at a cost in live operations.
     fn listsOperation(self: *const Tracker, expected: *const Operation) bool {
         var current = self.operation_head;
         for (0..self.operation_count) |_| {
@@ -120,33 +118,13 @@ pub fn eraseOperationsCreatedSince(ctx: anytype, boundary: u31) void {
 }
 
 comptime {
-    // A released slot's first word becomes its pool's free link, which is not null once the
-    // pool holds a second free slot, and an operation's header starts its slot. The link an
-    // erased operation is read by must therefore sit past that word.
     std.debug.assert(@offsetOf(Operation, "tracking_prev") >= @sizeOf(?*anyopaque));
 }
 
-/// Whether `ctx` tracks `op`, read from the operation in constant time.
-///
-/// The tracker's list is circular, so every tracked operation, the head included, has a
-/// previous one, and `removeOperation` clears the link. `trackOperation` links only an
-/// operation whose context is `ctx`, so a linked operation of this context is on this list.
-///
-/// `op` must be storage that holds an operation's header, or held one that this context
-/// erased and has been reused only as a header since. Pool slots meet that for the context's
-/// lifetime: an erased slot keeps the link `removeOperation` cleared, or the bytes a safe
-/// build fills it with, which are no context's address, and a reused slot answers for the
-/// operation now in it. Storage outside the pools does not: the segment may hand its bytes to
-/// an allocation of another shape, and this would read that allocation's contents. A caller
-/// that keeps an address across erasures records `operationReleaseEpoch` with it, reads here
-/// while the epoch stands, and asks `listsOperation` once it has moved. A caller that must
-/// tell an operation from a later one in its storage compares creation boundaries.
 pub fn containsOperation(ctx: anytype, op: *const Operation) bool {
     return op.tracking_prev != null and @intFromPtr(op.context) == @intFromPtr(ctx);
 }
 
-/// Whether `ctx` tracks an operation at `op`, found by walking the list. It reads nothing at
-/// `op`, so it holds for an address whose storage has been released and reused.
 pub fn listsOperation(ctx: anytype, op: *const Operation) bool {
     return ctx.resources.listsOperation(op);
 }

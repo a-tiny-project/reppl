@@ -86,7 +86,7 @@ pub fn writeOpPassManagerPipeline(
         if (index != 0) try writer.writeByte(',');
         switch (entry) {
             .pass => |pass| {
-                try writer.writeAll(pass.name);
+                try writer.writeAll(pass.name.slice());
                 if (pass.textual_options) |options| {
                     try writer.writeByte('{');
                     try writer.writeAll(options);
@@ -337,13 +337,13 @@ fn noopPass(_: *pass_mod.PassContext) pass_mod.PassResult {
 }
 
 const textual_test_pass = pass_mod.Pass{
-    .name = "choir-textual-test-pass",
+    .name = .of("choir-textual-test-pass"),
     .description = "test pass for textual pipeline parsing",
     .run_fn = noopPass,
 };
 
 const textual_test_pass_registration = registry_mod.PassRegistration{
-    .name = textual_test_pass.name,
+    .name = textual_test_pass.name.slice(),
     .description = textual_test_pass.description,
     .pass = textual_test_pass,
 };
@@ -376,7 +376,7 @@ const textual_test_option_specs = [_]registry_mod.PassOptionSpec{
 };
 
 const textual_test_option_pass = pass_mod.Pass{
-    .name = "choir-textual-test-option-pass",
+    .name = .of("choir-textual-test-option-pass"),
     .description = "test pass for textual pipeline options",
     .run_fn = noopPass,
 };
@@ -389,7 +389,7 @@ fn buildTextualTestOptionPass(_: std.mem.Allocator, options: registry_mod.PassOp
 }
 
 const textual_test_option_pass_registration = registry_mod.PassRegistration{
-    .name = textual_test_option_pass.name,
+    .name = textual_test_option_pass.name.slice(),
     .description = textual_test_option_pass.description,
     .pass = textual_test_option_pass,
     .options = &textual_test_option_specs,

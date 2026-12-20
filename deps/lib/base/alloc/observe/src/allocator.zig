@@ -4,25 +4,11 @@ const protocol = @import("protocol.zig");
 const Allocator = std.mem.Allocator;
 const Alignment = std.mem.Alignment;
 
-/// A generic adapter wrapping a supplied backing allocator, instrumenting
-/// allocation, resizing, remapping, and deallocation virtual table calls while
-/// returning backing allocator outcomes unchanged. The adapter emits no
-/// lifecycle records and enforces no independent memory reclamation policy.
-/// Callers must keep both the adapter and its backing allocator at stable
-/// memory addresses throughout use, and must ensure the installed sink can
-/// handle concurrent invocations when the backing allocator is accessed across
-/// multiple threads.
 pub const ObservedAllocator = struct {
     backing: Allocator,
     producer_id: u64,
     producer: protocol.Producer,
 
-    /// Initializes the adapter by storing the backing allocator handle, an
-    /// explicit producer identifier, and a producer kind. The constructor
-    /// always asserts that the supplied producer identifier is nonzero, even in
-    /// disabled builds. Callers must therefore avoid unconditionally passing
-    /// `producerId`(), which evaluates to zero when observation is disabled.
-    /// Initialization emits no observation events.
     pub fn init(
         backing: Allocator,
         producer_id: u64,
@@ -36,11 +22,6 @@ pub const ObservedAllocator = struct {
         };
     }
 
-    /// Returns an allocator interface handle borrowing a pointer to this
-    /// adapter and its virtual table. The adapter and its underlying backing
-    /// allocator must remain alive and at stable memory addresses for the
-    /// lifetime of all issued handles. Relocating the owning adapter in memory
-    /// does not update existing borrowed pointers.
     pub fn allocator(self: *ObservedAllocator) Allocator {
         return .{ .ptr = self, .vtable = &vtable };
     }

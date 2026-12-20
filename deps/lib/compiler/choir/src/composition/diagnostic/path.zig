@@ -1,12 +1,15 @@
-const fixture = @import("../fixture/root.zig");
 const std = @import("std");
 const alloc_arena = @import("alloc_arena");
 const pretty = @import("pretty");
-const choir = @import("../../root.zig");
+const choir_load = @import("choir_load");
+const choir = struct {
+    pub const backends = @import("backends");
+    pub const product = @import("product");
+};
 const composition = @import("../root.zig");
 
 const Allocator = std.mem.Allocator;
-const Artifact = choir.backends.artifact.Artifact;
+const Artifact = choir_load.artifact.Artifact;
 const CompositionModule = composition.CompositionModule;
 const ProductKey = choir.product.ProductKey;
 const Report = pretty.diagnostic.Report;
@@ -49,10 +52,10 @@ pub fn renderPathAlloc(
 
     try report.section("pipeline");
     try appendProduct(&report, "pipeline input", path.pipeline_input);
-    try report.line("pipeline {s}", .{@tagName(path.fragment.pipeline)});
+    try report.line("pipeline {s}/{d}", .{ path.fragment.pipeline.name, path.fragment.pipeline.version });
 
     try report.section("fragment");
-    try report.line("[{d}] {s}", .{ path.fragment.id.value, @tagName(path.fragment.pipeline) });
+    try report.line("[{d}] {s}/{d}", .{ path.fragment.id.value, path.fragment.pipeline.name, path.fragment.pipeline.version });
     try appendExport(&report, path.fragment_export.*);
     for (path.fragment.exports) |*export_value| {
         if (export_value != path.fragment_export) try appendExport(&report, export_value.*);
@@ -112,25 +115,27 @@ fn appendBoundary(
     arena: Allocator,
     module: *const CompositionModule,
     role: []const u8,
-    id: composition.BoundaryId,
+    port: composition.Port,
 ) !void {
-    const boundary = module.source_module.boundary(id).?;
+    const boundary = module.source_module.boundary(port.boundary).?;
     const shape = try shapeAlloc(arena, boundary);
     try report.line(
-        "{s} [{d}] {s}: {s}, {d} bytes, {s}, {s}",
+        "{s} [{d}] {s}: {s}, {s}, {s}",
         .{
             role,
             boundary.id.value,
             boundary.name,
             shape,
-            boundary.byte_size,
-            @tagName(boundary.access),
-            @tagName(boundary.ownership),
+            @tagName(port.access),
+            @tagName(port.ownership),
         },
     );
     switch (boundary.alias) {
         .disjoint => try report.line("{s} alias disjoint", .{role}),
-        .boundary => |alias| try report.line("{s} aliases boundary [{d}]", .{ role, alias.value }),
+        .region => |region| try report.line(
+            "{s} aliases boundary [{d}] at byte {d}",
+            .{ role, region.boundary.value, region.byte_offset },
+        ),
     }
     try appendNamedLocation(report, role, boundary.provenance);
 }
@@ -148,8 +153,18 @@ fn appendNamedLocation(report: *Report, label: []const u8, provenance: compositi
 fn shapeAlloc(allocator: Allocator, boundary: *const composition.Boundary) ![]u8 {
     var output = std.Io.Writer.Allocating.init(allocator);
     defer output.deinit();
-    try output.writer.print("{s}", .{@tagName(boundary.element_type)});
-    for (boundary.dimensions) |dimension| try output.writer.print("[{d}]", .{dimension});
+    switch (boundary.value) {
+        .tensor => |view| {
+            try output.writer.print("{s}", .{@tagName(view.dtype)});
+            for (view.dimensions) |dimension| try output.writer.print("[{d}]", .{dimension});
+            if (view.byte_strides) |strides| {
+                try output.writer.writeAll(" strides");
+                for (strides) |stride| try output.writer.print(" {d}", .{stride});
+            }
+            try output.writer.print(", {d} bytes", .{view.byte_size});
+        },
+        .handle => |identity| try output.writer.print("handle {s}/{d}", .{ identity.name, identity.version }),
+    }
     return try output.toOwnedSlice();
 }
 

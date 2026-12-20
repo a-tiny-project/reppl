@@ -1,0 +1,20 @@
+.{
+    .name = .reppl_native,
+    .fingerprint = 0xb75e358d65ce7f5e,
+    .version = "26.11.0",
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .accy = .{ .path = "../../deps/lib/compiler/accy" },
+        .build_api = .{ .path = "../../deps/build/api" },
+        .coremath = .{ .path = "../../deps/lib/math/coremath" },
+        .philox = .{ .path = "../../deps/lib/math/philox" },
+        .pluck = .{ .path = "../../deps/lib/research/pluck" },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "build",
+        "src",
+        "ffi",
+    },
+}

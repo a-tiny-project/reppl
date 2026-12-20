@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const backend = @import("backend.zig");
+const capacity = @import("capacity.zig");
 const incremental = @import("incremental.zig");
 const module = @import("module.zig");
 const resource = @import("resource.zig");
@@ -82,7 +83,7 @@ pub const Options = struct {
     jobs: ?u32 = null,
     /// Null keeps the build runner's default, which lists only failures.
     summary: ?Summary = null,
-    resource_class: ?resource.Class = null,
+    resource_runner: ?resource.Runner = null,
     name: ?[]const u8 = null,
     iteration: ?incremental.Observation = null,
 };
@@ -122,7 +123,7 @@ pub fn append(
     run: *std.Build.Step.Run,
     options: Options,
 ) *std.Build.Step.Run {
-    std.debug.assert(options.resource_class == null);
+    std.debug.assert(options.resource_runner == null);
     std.debug.assert(options.launcher == null);
     switch (options.arguments) {
         .promoted_test_filters => unreachable,
@@ -146,8 +147,8 @@ fn addCommand(
         else => false,
     };
     const uses_transport = options.launcher != null or promoted_filters;
-    const run = if (options.resource_class) |class|
-        resource.addDependencyRun(b, class)
+    const run = if (options.resource_runner) |runner|
+        resource.addRun(b, runner)
     else if (uses_transport)
         b.addRunArtifact(
             b.dependency("build_api", .{}).artifact(
@@ -156,7 +157,7 @@ fn addCommand(
         )
     else
         b.addSystemCommand(&.{zig_exe});
-    if (uses_transport and options.resource_class != null) {
+    if (uses_transport and options.resource_runner != null) {
         run.addArtifactArg(b.dependency("build_api", .{}).artifact(
             transport_artifact_name,
         ));
@@ -172,7 +173,7 @@ fn addCommand(
     } else if (promoted_filters) {
         run.addArg(transport_mode);
         run.addArg(zig_exe);
-    } else if (options.resource_class != null) {
+    } else if (options.resource_runner != null) {
         run.addArg(zig_exe);
     }
     return configureCommand(b, run, options, lifetime);
@@ -341,7 +342,7 @@ fn transportCommand(
 ) ![]const []const u8 {
     if (arguments.len == 0) return error.MissingTransportMode;
     if (std.mem.eql(u8, arguments[0], transport_mode)) {
-        return promotedCommand(allocator, arguments);
+        return promotedCommand(allocator, environment, arguments);
     }
     if (std.mem.eql(u8, arguments[0], launcher_transport_mode)) {
         return launcherCommand(
@@ -457,7 +458,12 @@ fn launcherCommand(
         command_index += 1;
     }
     std.debug.assert(command_index == command.len);
-    return command;
+    return applyRuntimeResources(
+        allocator,
+        command,
+        environment,
+        leaseProtocol(environment) == .current,
+    );
 }
 
 fn findSeparator(arguments: []const []const u8) ?usize {
@@ -477,6 +483,7 @@ fn countCacheMarkers(arguments: []const []const u8) u32 {
 
 fn promotedCommand(
     allocator: std.mem.Allocator,
+    environment: *const std.process.Environ.Map,
     arguments: []const []const u8,
 ) ![]const []const u8 {
     if (arguments.len == 0) return error.MissingTransportMode;
@@ -513,7 +520,101 @@ fn promotedCommand(
         command_index += 1;
     }
     std.debug.assert(command_index == command.len);
-    return command;
+    return applyRuntimeResources(allocator, command, environment, false);
+}
+
+const RuntimeResources = struct {
+    cpu_count: ?u32,
+    max_rss: ?u64,
+};
+
+fn runtimeResources(environment: *const std.process.Environ.Map) RuntimeResources {
+    const cpu_count = if (environment.get(capacity.effective_cpu_environment)) |text| blk: {
+        const parsed = std.fmt.parseUnsigned(u32, text, 10) catch break :blk null;
+        break :blk if (parsed == 0) null else parsed;
+    } else null;
+    const max_rss = if (environment.get(capacity.effective_tree_environment)) |text| blk: {
+        const tree_mib = std.fmt.parseUnsigned(u64, text, 10) catch break :blk null;
+        if (tree_mib == 0) break :blk null;
+        const tree_bytes = std.math.mul(u64, tree_mib, 1024 * 1024) catch break :blk null;
+        const effective_total_bytes = if (environment.get(capacity.effective_memory_environment)) |mem_text| mb: {
+            const mem_mib = std.fmt.parseUnsigned(u64, mem_text, 10) catch break :mb null;
+            if (mem_mib == 0) break :mb null;
+            break :mb std.math.mul(u64, mem_mib, 1024 * 1024) catch null;
+        } else null;
+        const profile: capacity.MemoryProfile = if (environment.get(capacity.memory_profile_environment)) |profile_text|
+            capacity.parseMemoryProfile(profile_text) orelse .standard
+        else
+            .standard;
+        if (effective_total_bytes != null or profile == .toaster) {
+            var cap = capacity.Capacity.init(
+                cpu_count orelse 1,
+                effective_total_bytes orelse capacity.constrained_threshold_bytes,
+            );
+            if (profile == .toaster or cap.memory_bytes <= capacity.constrained_threshold_bytes) {
+                cap.profile = .toaster;
+            }
+            break :blk capacity.treeBudgetBytesFor(tree_bytes, cap);
+        }
+        break :blk capacity.treeBudgetBytes(tree_bytes);
+    } else null;
+    return .{
+        .cpu_count = cpu_count,
+        .max_rss = max_rss,
+    };
+}
+
+fn applyRuntimeResources(
+    allocator: std.mem.Allocator,
+    command: [][]const u8,
+    environment: *const std.process.Environ.Map,
+    through_lease_launcher: bool,
+) ![]const []const u8 {
+    if (command.len < 2 or !std.mem.eql(u8, command[1], "build")) return command;
+    const resources = runtimeResources(environment);
+    if (resources.cpu_count == null and (through_lease_launcher or resources.max_rss == null)) {
+        return command;
+    }
+    var has_jobs = false;
+    var has_max_rss = false;
+    for (command[2..]) |*argument| {
+        if (std.mem.eql(u8, argument.*, "--")) break;
+        if (std.mem.eql(u8, argument.*, "--maxrss") or
+            std.mem.startsWith(u8, argument.*, "--maxrss="))
+        {
+            has_max_rss = true;
+            continue;
+        }
+        if (std.mem.cutPrefix(u8, argument.*, "-j")) |digits| {
+            has_jobs = true;
+            if (resources.cpu_count) |limit| {
+                const requested = std.fmt.parseUnsigned(u32, digits, 10) catch continue;
+                if (requested > limit) {
+                    argument.* = try std.fmt.allocPrint(allocator, "-j{d}", .{limit});
+                }
+            }
+        }
+    }
+    const inject_jobs = !through_lease_launcher and !has_jobs and resources.cpu_count != null;
+    const inject_max_rss = !through_lease_launcher and !has_max_rss and resources.max_rss != null;
+    const extra: usize = @as(usize, @intFromBool(inject_jobs)) +
+        (@as(usize, @intFromBool(inject_max_rss)) * 2);
+    if (extra == 0) return command;
+    const expanded = try allocator.alloc([]const u8, command.len + extra);
+    expanded[0] = command[0];
+    expanded[1] = command[1];
+    var cursor: usize = 2;
+    if (inject_jobs) {
+        expanded[cursor] = try std.fmt.allocPrint(allocator, "-j{d}", .{resources.cpu_count.?});
+        cursor += 1;
+    }
+    if (inject_max_rss) {
+        expanded[cursor] = "--maxrss";
+        expanded[cursor + 1] = try std.fmt.allocPrint(allocator, "{d}", .{resources.max_rss.?});
+        cursor += 2;
+    }
+    @memcpy(expanded[cursor..], command[2..]);
+    return expanded;
 }
 
 fn countInheritedTestFilters(arguments: []const []const u8) usize {
@@ -568,7 +669,7 @@ fn relayTermination(term: std.process.Child.Term) u8 {
 
 fn transportDiagnostic(err: anyerror) void {
     var buffer: [512]u8 = undefined;
-    var writer = std.Io.File.stderr().writer(fs_io, &buffer);
+    var writer = std.Io.File.stderr().writerStreaming(fs_io, &buffer);
     switch (err) {
         error.MissingTestFilterValue, error.EmptyTestFilterValue => writer.interface.writeAll(
             "delegated test filter: --test-filter needs a non-empty value; " ++

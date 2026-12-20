@@ -1,6 +1,4 @@
-const std = @import("std");
-const alloc_arena = @import("alloc_arena");
-const ir = @import("../core/root.zig");
+const ir = @import("core");
 
 pub const BuiltinDialect = struct {
     pub const name = "builtin";

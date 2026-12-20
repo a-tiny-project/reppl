@@ -1,16 +1,23 @@
 const model = @import("../root.zig");
-const product = @import("../../../product/root.zig");
+const product = @import("product");
 const verification = @import("root.zig");
 
 pub fn verify(module: *const model.CompositionModule) verification.Error!void {
     try module.source_module.verify();
+    if (module.linkage) |*value| {
+        try value.verify(&module.source_module);
+        for (module.fragments.items) |fragment| for (value.data.products) |row| {
+            if (row.partition.value == fragment.partition.value and
+                !row.key.eql(fragment.pipeline_input)) return error.InvalidLinkageProduct;
+        };
+    }
     for (module.fragments.items, 0..) |*fragment_value, index| {
         for (module.fragments.items[0..index]) |previous| {
             if (previous.id.value == fragment_value.id.value) return error.DuplicateFragment;
             try verifyCompatibleProductKeys(previous.pipeline_input, fragment_value.pipeline_input);
         }
         const partition_value = module.source_module.partition(fragment_value.partition) orelse return error.MissingPartition;
-        if (partition_value.pipeline != fragment_value.pipeline) return error.PipelineMismatch;
+        if (!partition_value.pipeline.eql(fragment_value.pipeline)) return error.PipelineMismatch;
         if (!partition_value.product.eql(fragment_value.pipeline_input.ref)) return error.ProductIdentityMismatch;
         fragment_value.pipeline_input.validate() catch return error.ProductIdentityMismatch;
         try verification.fragment.verifyValue(fragment_value);

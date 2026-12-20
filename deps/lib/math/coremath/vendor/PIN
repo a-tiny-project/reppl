@@ -1,0 +1,10 @@
+# CORE-MATH ff2f71f635e95d395a6646b7e7b2c72e7b03a5d8, https://gitlab.inria.fr/core-math/core-math
+# src/binary64/<function>/ copied byte for byte. Check with: sha256sum -c PIN
+66c42937fc9b17c7102d4484c2655782aa3d6a1f37d5711606302f615c017630  exp/exp.c
+922af9ae4b4bd009bf13238ac8a20c1be25d1fee912b0c35dbfd4962c1572497  log/log.c
+0da80a15d311bb1e550035f98edc2266ef31828cd423aec3a2e4507d2dad5e0e  log/dint.h
+068da268a928d8f18792e6a9ae8a0c54291925788b4e8c3b3c3c33daac220666  log1p/log1p.c
+aadebd47cc82571731a4ae5e85501caf6b30b3ef4820f6f659d7033cacf157bb  log1p/dint.h
+f33b7d36cdfe319d52d57cb048d8f72ccaf1e9b7038dd74672e0c8ee6a99c033  expm1/expm1.c
+cd772a06d75d1bb8bb4374847065acfab28d5a06c7fb81be3b36127f65d8b1c2  sin/sin.c
+04bffbc8b483c886f78f2c9ab3f2a1ca318dda78ab637a2983a4a9d82374e9d9  cos/cos.c

@@ -4,15 +4,15 @@
     .fingerprint = 0x9e07ed22c6470306,
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
-        .alloc_observe_channel = .{ .path = "../../base/alloc/observe/channel" },
-        .alloc_phase = .{ .path = "../../base/alloc/phase" },
+        .alloc_observe_channel = .{ .path = "../alloc/observe/channel" },
+        .alloc_phase = .{ .path = "../alloc/phase" },
         .build_api = .{ .path = "../../../build/api" },
+        .macho = .{ .path = "../../format/macho" },
     },
     .paths = .{
         "build.zig",
         "build.zig.zon",
         "build",
         "src",
-        "tools",
     },
 }

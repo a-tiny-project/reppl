@@ -1,4 +1,3 @@
-const std = @import("std");
 const escape = @import("escape.zig");
 const scalar = @import("scalar.zig");
 

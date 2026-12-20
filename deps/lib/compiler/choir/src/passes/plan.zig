@@ -298,19 +298,19 @@ fn noopPass(_: *pass_mod.PassContext) pass_mod.PassResult {
 }
 
 const test_pass = pass_mod.Pass{
-    .name = "choir-plan-test-pass",
+    .name = .of("choir-plan-test-pass"),
     .description = "test pass for pass plans",
     .run_fn = noopPass,
 };
 
 const test_other_pass = pass_mod.Pass{
-    .name = "choir-plan-test-other-pass",
+    .name = .of("choir-plan-test-other-pass"),
     .description = "second test pass for pass plans",
     .run_fn = noopPass,
 };
 
 const test_option_pass = pass_mod.Pass{
-    .name = "choir-plan-test-option-pass",
+    .name = .of("choir-plan-test-option-pass"),
     .description = "test pass for pass plan options",
     .run_fn = noopPass,
 };
@@ -341,19 +341,19 @@ fn buildTestPipeline(manager: *pass_mod.OpPassManager) anyerror!void {
 }
 
 const test_pass_registration = registry_mod.PassRegistration{
-    .name = test_pass.name,
+    .name = test_pass.name.slice(),
     .description = test_pass.description,
     .pass = test_pass,
 };
 
 const test_other_pass_registration = registry_mod.PassRegistration{
-    .name = test_other_pass.name,
+    .name = test_other_pass.name.slice(),
     .description = test_other_pass.description,
     .pass = test_other_pass,
 };
 
 const test_option_pass_registration = registry_mod.PassRegistration{
-    .name = test_option_pass.name,
+    .name = test_option_pass.name.slice(),
     .description = test_option_pass.description,
     .pass = test_option_pass,
     .options = &test_option_specs,

@@ -6,85 +6,32 @@ const spec = @import("spec.zig");
 const OwnerShape = owner.OwnerShape;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
-/// This validator limit specifies a maximum of 16 covered storage records in
-/// `SourceEnvelope.storage.covered`, requiring a valid list to be non-empty.
 pub const covered_max: usize = 16;
-/// This validator limit defines a maximum of 16 excluded descriptive strings in
-/// a valid non-empty list, without enforcing a uniqueness check.
 pub const excluded_max: usize = 16;
-/// This validator limit defines a maximum of 8 canonical dependency
-/// identifiers, permitting an empty list.
 pub const dependencies_max: usize = 8;
-/// This validator limit specifies a maximum of 24 named obligation records,
-/// requiring a valid list to be non-empty.
 pub const obligations_max: usize = 24;
-/// This validator limit specifies a maximum of 512 bytes for descriptive
-/// detail, work, or exclusion text, requiring at least 1 byte and excluding
-/// NUL, CR, and LF characters. This bound measures raw byte length rather than
-/// Unicode character count.
 pub const text_bytes_max: usize = 512;
-/// This validator limit specifies a maximum of 64 bytes for canonical dotted
-/// claim, dependency, or trust identifiers, under the root alias
-/// `claim_id_bytes_max`.
 pub const id_bytes_max: usize = 64;
-/// This validator limit specifies a maximum of 64 bytes for local
-/// covered-region and obligation keys, which must begin with a lowercase letter
-/// followed by lowercase letters, digits, or underscores.
 pub const local_id_bytes_max: usize = 64;
-/// This constant defines the 32-byte SHA-256 output digest size corresponding
-/// to the root alias `declaration_envelope_digest_bytes`. This value reflects
-/// the fixed digest output length rather than the input envelope size.
 pub const digest_bytes: usize = Sha256.digest_length;
-/// This hash domain specifies the exact string
-/// `tiny.alloc.claim-declaration/v2` used to separate framed format inputs. The
-/// domain tag provides input framing separation but does not offer a
-/// collision-proof guarantee.
 pub const digest_domain = "tiny.alloc.claim-declaration/v2";
 
-/// `Kind` specifies source classification as either `startup_static` or
-/// `phase_static`. Validation of `phase_static` requires valid seal and
-/// teardown bindings. In contrast, `startup_static` does not require or inspect
-/// optional phase bindings in `validateBindings`. The tag describes a claim and
-/// does not govern actual allocation behavior or enforce an operational
-/// lifetime.
 pub const Kind = enum {
     startup_static,
     phase_static,
 };
 
-/// LimitSource indicates whether memory capacity limits originate from the
-/// caller or from application defaults. Selecting caller forbids supplying a
-/// default_limits selector binding. Selecting application_default requires
-/// supplying a selector struct containing a public declaration member. The
-/// declaration validator verifies that this selector struct exists, but it
-/// checks no signature or value compatibility between that declaration and the
-/// owner limits.
 pub const LimitSource = enum {
     caller,
     application_default,
 };
 
-/// StorageLifetime labels the operational stage of a covered storage region
-/// using the initialization, steady, or transferred tags. These values provide
-/// descriptive metadata about when an owner uses a memory region. The enum
-/// performs no runtime lifetime tracking, memory management, or ownership
-/// operations.
 pub const StorageLifetime = enum {
     initialization,
     steady,
     transferred,
 };
 
-/// OverloadKind defines the policy an owner follows when an operation exceeds
-/// capacity. Compatibility depends on the storage source and shape of the
-/// owner. Exact shapes accept reject_before_seal or not_applicable. For
-/// rejecting shapes, allocator-backed owners accept reject_before_mutation,
-/// replace, drop, or terminal, while caller-provisioned owners accept only
-/// reject_before_mutation. The accompanying detail string describes which
-/// internal state is protected, such as allowing submitted and rejected
-/// counters to increment in a full fixture. Validation checks compatibility
-/// between the enum tag and the owner shape without inspecting operation
-/// bodies.
 pub const OverloadKind = enum {
     reject_before_seal,
     reject_before_mutation,
@@ -94,103 +41,42 @@ pub const OverloadKind = enum {
     not_applicable,
 };
 
-/// RiskStatus describes whether an identified hazard has evidentiary coverage
-/// through the witnessed, excluded, or open tags. Setting status to witnessed
-/// requires declaring a matching risk role obligation in the source envelope,
-/// but it does not establish that a test passed. Setting status to excluded
-/// documents that the hazard falls outside the operational scope of the claim.
-/// Setting status to open documents an unresolved claim status without
-/// satisfying an obligation requirement.
 pub const RiskStatus = enum {
     witnessed,
     excluded,
     open,
 };
 
-/// CoveredStorage describes a discrete memory region covered by an owner claim
-/// through its id, lifetime, and detail fields. The id string must contain 1 to
-/// 64 bytes, starting with a lowercase ASCII letter and followed only by
-/// lowercase ASCII letters, digits, or underscores. Each id must be unique
-/// within the containing covered list. The lifetime field holds a
-/// StorageLifetime tag, and the detail string must contain 1 to 512 single-line
-/// bytes without null bytes, carriage returns, or line feeds. The struct
-/// borrows these slices without owning allocations or enforcing lifetimes at
-/// runtime.
 pub const CoveredStorage = struct {
     id: []const u8,
     lifetime: StorageLifetime,
     detail: []const u8,
 };
 
-/// Storage specifies the memory coverage boundaries of a claim using covered
-/// and excluded slices, rather than holding the backing storage buffer of an
-/// owner. The covered list accepts 1 to 16 CoveredStorage records with unique
-/// local identifiers. The excluded list accepts 1 to 16 descriptive strings,
-/// each bounded to 1 to 512 single-line bytes excluding null bytes, carriage
-/// returns, and line feeds. Excluded entries are not checked for uniqueness,
-/// and their presence makes no claim that other process memory is absent. The
-/// struct holds borrowed slices rather than copying text or managing memory.
 pub const Storage = struct {
     covered: []const CoveredStorage,
     excluded: []const []const u8,
 };
 
-/// `Overload` describes declared overload behavior through its `kind` and
-/// `detail` fields, where `detail` identifies protected state. Full declaration
-/// validation checks that `kind` is compatible with `OwnerShape` and verifies
-/// that `detail` contains 1 to 512 bytes excluding NUL, LF, and CR characters.
-/// Merely constructing the record validates nothing and installs no dynamic
-/// policy.
 pub const Overload = struct {
     kind: OverloadKind,
     detail: []const u8,
 };
 
-/// Risk pairs a RiskStatus tag with a descriptive detail string explaining an
-/// operational boundary hazard. The detail string must contain 1 to 512
-/// single-line bytes without null characters, carriage returns, or line feeds.
-/// Declaration validation inspects the detail text grammar and verifies that
-/// any risk marked witnessed has a corresponding obligation role declared in
-/// the source envelope. The struct retains these values as source metadata
-/// without executing checks at runtime.
 pub const Risk = struct {
     status: RiskStatus,
     detail: []const u8,
 };
 
-/// Risks groups the operational hazards of an owner into transitive and foreign
-/// Risk records. The transitive field documents risks originating within
-/// callees or subsidiary components, while the foreign field documents risks
-/// arising from external resources. The descriptive details define the actual
-/// scope of each hazard. Declaration validation enforces grammar and witnessed
-/// obligations for both fields, but it does not compute or audit a transitive
-/// closure across components.
 pub const Risks = struct {
     transitive: Risk,
     foreign: Risk,
 };
 
-/// `Work` defines an `equation` field consisting of descriptive work bound text
-/// between 1 and 512 bytes long, excluding NUL, LF, and CR characters. It is
-/// required whenever an owner uses a caller-provisioned shape, and its presence
-/// requires declaring an obligation with the work_bound role. The equation text
-/// provides descriptive documentation that is neither parsed nor evaluated
-/// during validation. This record differs from the WorkLimits structure, which
-/// supplies concrete numeric limits.
 pub const Work = struct {
     equation: []const u8,
 };
 
-/// ObligationRole classifies the evidentiary purpose of a named obligation
-/// within a claim. Roles identify evidence requirements including
-/// capacity_model, overload, work_bound, transitive_risk, foreign_risk, seal,
-/// and teardown. Declaration validation enforces role presence rules for
-/// selected source fields, requiring capacity_model for every claim, overload
-/// unless overload handling is not applicable, work_bound when a work equation
-/// is present, and matching risk roles when transitive or foreign risks are
-/// witnessed. Assigning a role classifies the requirement within the
-/// declaration but does not establish that evidence exists or that any test
-/// passed.
 pub const ObligationRole = enum {
     capacity_model,
     acquisition,
@@ -205,45 +91,17 @@ pub const ObligationRole = enum {
     custom,
 };
 
-/// Obligation pairs a claim-local identifier key with an ObligationRole tag.
-/// The key string must contain 1 to 64 bytes, beginning with a lowercase ASCII
-/// letter and containing only lowercase letters, digits, or underscores. The
-/// source envelope accepts a list of 1 to 24 obligations, and every key must be
-/// unique within that list. Validation mandates the capacity_model role in
-/// every claim, the overload role unless overload is not applicable,
-/// appropriate risk roles for witnessed risks, and the work_bound role when a
-/// work equation is declared. Keys remain local to the enclosing claim rather
-/// than resolving globally.
 pub const Obligation = struct {
     key: []const u8,
     role: ObligationRole,
 };
 
-/// `WitnessAnnotation` holds `claim_id` and `obligation_key` slices alongside a
-/// `role` value. The `witness` operation requires `Owner.claim` to have the
-/// exact type `Declaration` and verifies that the obligation key exists, but it
-/// does not validate the whole claim. Passing the returned annotation to
-/// `record` associates it with the enclosing test. Constructing the annotation
-/// alone does not record an association with a test or prove that a test
-/// passed, and it performs no test execution or assertion inspection.
 pub const WitnessAnnotation = struct {
     claim_id: []const u8,
     obligation_key: []const u8,
     role: ObligationRole,
 };
 
-/// SourceEnvelope contains the primary specification metadata of a claim,
-/// gathering its id, kind, limit_source, storage, capacity, overload, risks,
-/// optional work, dependencies, and obligations. The `id` must be a canonical
-/// identifier of 1 to 64 bytes consisting of at least two non-empty dot
-/// segments composed of lowercase letters, digits, or underscores, where
-/// leading digits and underscores are permitted. The `capacity` field is a
-/// typed `Spec` with semantic type fields requiring a compile-time
-/// representation rather than expression evaluation. The `dependencies` slice
-/// accepts up to 8 canonical identifiers, rejects duplicates or
-/// self-references, and performs no registry lookup or cycle analysis. The
-/// envelope borrows its referenced slices rather than deep-copying runtime
-/// strings.
 pub const SourceEnvelope = struct {
     id: []const u8,
     kind: Kind,
@@ -253,26 +111,12 @@ pub const SourceEnvelope = struct {
     overload: Overload,
     risks: Risks,
     work: ?Work = null,
-    /// The ids of the claims whose owners this owner composes. An owner
-    /// composes another when its `Limits` or `Capacity` holds that owner's
-    /// `Limits` or `Capacity` as a field, so its own bound relies on the
-    /// other claim's bound. A dependency may have any `Kind`: a named
-    /// dependency is a region the consumer composes, so its memory lives as
-    /// long as the consumer and cannot be weaker than it. Validation here
-    /// checks only the ids. `style claims` resolves each id to a production
-    /// claim, rejects a cycle, and reports a composed owner whose claim the
-    /// list omits.
     dependencies: []const []const u8 = &.{},
     obligations: []const Obligation,
+    stack_budget: ?u64 = null,
+    demand_budget: ?u64 = null,
 };
 
-/// EnvelopeView provides a structurally uniform representation of a
-/// SourceEnvelope where the typed capacity specification is replaced by a
-/// SpecView. The remaining borrowed metadata fields, including id, kind,
-/// limit_source, storage, overload, risks, work, dependencies, and obligations,
-/// remain identical. This view enables structural serialization and digest
-/// computation without depending on semantic type coordinates. Slices
-/// referenced by the view remain borrowed and are not owned by the view struct.
 pub const EnvelopeView = struct {
     id: []const u8,
     kind: Kind,
@@ -284,14 +128,10 @@ pub const EnvelopeView = struct {
     work: ?Work = null,
     dependencies: []const []const u8 = &.{},
     obligations: []const Obligation,
+    stack_budget: ?u64 = null,
+    demand_budget: ?u64 = null,
 };
 
-/// PremiseClass names the form of basis that supports a phase binding. Its tags
-/// distinguish between mathematical theorem domains, checked semantic or path
-/// facts, certified claim summaries, and trusted user, external, or environment
-/// assertions. Selecting a tag identifies the expected authority category
-/// during premise validation, but the enum itself does not establish or
-/// evaluate the underlying evidence.
 pub const PremiseClass = enum {
     theorem_domain,
     checked_semantic_fact,
@@ -302,40 +142,18 @@ pub const PremiseClass = enum {
     trusted_environment,
 };
 
-/// ObligationSelector identifies a claim-local obligation that grounds a
-/// theorem premise through its key field. Validation checks that the key is a
-/// valid local identifier and that it matches an obligation declared in the
-/// current source envelope. The check enforces no role restriction on the
-/// targeted obligation and performs no evaluation of the theorem.
 pub const ObligationSelector = struct {
     key: []const u8,
 };
 
-/// ClaimSelector designates an external claim supporting a certified summary
-/// premise through its id field. Validation confirms that the id string
-/// satisfies the syntax of a canonical dotted identifier containing at least
-/// two segments. The check verifies identifier syntax only and does not look up
-/// or confirm the existence of the referenced claim.
 pub const ClaimSelector = struct {
     id: []const u8,
 };
 
-/// TrustDeclarationSelector identifies a trust declaration supporting a trusted
-/// user, external component, or environment premise through its id field.
-/// Validation checks that the id string conforms to canonical dotted identifier
-/// syntax. The validator performs no resolution of the external identifier and
-/// does not validate the underlying trust declaration.
 pub const TrustDeclarationSelector = struct {
     id: []const u8,
 };
 
-/// PremiseAuthority specifies the justifying source for a premise as a tagged
-/// union over checker, theorem, certified_claim, and trusted variants. Each
-/// variant carries its respective selector, except checker, which carries no
-/// payload. The authority must pair with a compatible PremiseClass during
-/// validation: checker requires checked_semantic_fact or checked_path_fact,
-/// theorem requires theorem_domain, certified_claim requires certified_summary,
-/// and trusted requires trusted_user, trusted_extern, or trusted_environment.
 pub const PremiseAuthority = union(enum) {
     checker,
     theorem: ObligationSelector,
@@ -343,40 +161,16 @@ pub const PremiseAuthority = union(enum) {
     trusted: TrustDeclarationSelector,
 };
 
-/// Premise pairs a PremiseClass category with a PremiseAuthority variant to
-/// justify a phase lifecycle binding. The validatePremise function checks that
-/// the class and authority are mutually compatible, that selector identifiers
-/// follow required canonical or local syntax, and that local theorem keys exist
-/// within the source obligations. Validation confirms structural and syntactic
-/// compatibility but produces no proof of the underlying fact.
 pub const Premise = struct {
     class: PremiseClass,
     authority: PremiseAuthority,
 };
 
-/// PhaseBinding associates a lifecycle transition with an implementation seam
-/// and an evidentiary premise through its family and premise fields. Both
-/// fields default to null, but validating a phase_static declaration requires
-/// both to be present. The family field must be a selector struct containing a
-/// public declaration member that resolves to a function. Validation does not
-/// inspect the function signature or body, nor does it require the function to
-/// match Owner.activate or Owner.deinit. The struct stores compile-time type
-/// and premise descriptors rather than a runtime callable closure.
 pub const PhaseBinding = struct {
     family: ?type = null,
     premise: ?Premise = null,
 };
 
-/// Bindings gathers compile-time type coordinates and lifecycle phase bindings
-/// separate from the source envelope. Fields include owner, default_limits,
-/// seal, teardown, and source, which all default to null. Validation requires
-/// owner to match the Owner type supplied to validateDeclaration. The
-/// default_limits binding is required for application_default limit sources and
-/// forbidden for caller limit sources, while seal and teardown bindings are
-/// required for phase_static declarations. The optional source type is retained
-/// as metadata but is not inspected by the validator. Envelope digests exclude
-/// all bindings and premises, and the struct owns no heap memory or reference
-/// counts.
 pub const Bindings = struct {
     owner: ?type = null,
     default_limits: ?type = null,
@@ -385,24 +179,11 @@ pub const Bindings = struct {
     source: ?type = null,
 };
 
-/// Declaration couples a SourceEnvelope specification with its corresponding
-/// compile-time Bindings. The struct acts as a typed metadata container rather
-/// than a runtime resource allocation. Calling validateDeclaration checks the
-/// declaration against a specified Owner type, expected OwnerShape, and source
-/// constraints, but validating a declaration does not verify the whole owner
-/// shape by itself. Constructing or validating a declaration installs no
-/// automatic runtime enforcement.
 pub const Declaration = struct {
     source: SourceEnvelope,
     bindings: Bindings,
 };
 
-/// Violation enumerates the failure categories returned by the source
-/// declaration validator. When validation fails, the validator returns the
-/// first detected violation category rather than reporting a runtime allocation
-/// error. Malformed user types supplied in bindings may trigger Zig compile
-/// errors before validation completes. In root.zig, this type is exported under
-/// the public alias DeclarationViolation.
 pub const Violation = enum {
     id_format,
     storage_covered_missing,
@@ -450,13 +231,6 @@ pub const Violation = enum {
     premise_obligation_unknown,
 };
 
-/// selector takes any compile-time value and returns an anonymous struct type
-/// containing a public constant named declaration initialized to that value.
-/// This helper allows compile-time type fields to transport typed references
-/// and values. The requirement that declaration resolve to a function is not
-/// checked by selector itself, but is imposed only when validating a phase
-/// binding family. The function neither validates the wrapped value nor creates
-/// a callable runtime closure.
 pub fn selector(comptime value: anytype) type {
     return struct {
         pub const declaration = value;
@@ -483,6 +257,8 @@ pub fn sourceView(comptime value: SourceEnvelope) EnvelopeView {
         .work = value.work,
         .dependencies = value.dependencies,
         .obligations = value.obligations,
+        .stack_budget = value.stack_budget,
+        .demand_budget = value.demand_budget,
     };
 }
 
@@ -508,17 +284,17 @@ pub fn envelopeDigest(value: EnvelopeView) [digest_bytes]u8 {
     addWork(&builder, value.work);
     addTextList(&builder, "dependencies", value.dependencies);
     addObligations(&builder, value.obligations);
+    if (value.stack_budget) |budget| {
+        builder.addFramed("stack_budget");
+        builder.addU64(budget);
+    }
+    if (value.demand_budget) |budget| {
+        builder.addFramed("demand_budget");
+        builder.addU64(budget);
+    }
     return builder.finish();
 }
 
-/// declarationEnvelopeDigest computes the digest of a compile-time Declaration
-/// by converting its source envelope through sourceView and hashing the
-/// resulting EnvelopeView with envelopeDigest. Because the view omits bindings,
-/// changes to bindings such as the owner type, seam functions, or premises do
-/// not affect the digest. The underlying capacity digest also omits semantic
-/// types and sizing facts. The resulting hash establishes a content identity
-/// for selected source specification fields rather than an identity for the
-/// whole implementation or its evidence.
 pub fn declarationEnvelopeDigest(comptime value: Declaration) [digest_bytes]u8 {
     return envelopeDigest(sourceView(value.source));
 }
@@ -559,12 +335,6 @@ pub fn validate(
     return null;
 }
 
-/// require is a public function within declaration.zig that is not re-exported
-/// from root.zig. It executes the same compile-time checks as validate, but it
-/// sets the evaluation branch quota to 1,000,000 and emits a compile error
-/// containing the violation tag name upon failure instead of returning an
-/// optional value. The function performs validation enforcement during
-/// compilation and does not record claim metadata or test annotations.
 pub fn require(
     comptime Owner: type,
     comptime value: Declaration,
@@ -576,14 +346,6 @@ pub fn require(
     }
 }
 
-/// witness extracts a WitnessAnnotation for a specified Owner type and
-/// obligation key at compile time. It requires that Owner declare a public
-/// member named claim whose type is exactly Declaration, and that the
-/// obligation key exists within the claim obligations list, failing compilation
-/// if either condition is not met. It returns a WitnessAnnotation containing
-/// the claim id, obligation key, and associated obligation role from the source
-/// envelope. The function does not run full declaration validation, inspect
-/// test logic, or execute tests.
 pub fn witness(
     comptime Owner: type,
     comptime obligation_key: []const u8,
@@ -604,20 +366,10 @@ pub fn witness(
     };
 }
 
-/// `record` marks a witness annotation in the enclosing test for `style claims`
-/// while `witness` checks the obligation key at compile time.
 pub inline fn record(comptime annotation: WitnessAnnotation) void {
     comptime observer.witness(annotation);
 }
 
-/// `validatePremise` accepts a compile-time `SourceEnvelope` and premise pair
-/// and returns the first optional `Violation` or null. It checks classification
-/// and authority compatibility between the supplied entities. For `theorem`,
-/// the function validates the local key and its existence in source obligations
-/// without applying role restrictions. Both `certified_claim` and `trusted`
-/// validate canonical `id` syntax without performing a registry lookup. The
-/// function does not validate the whole `SourceEnvelope` or inspect underlying
-/// evidence.
 pub fn validatePremise(
     comptime source: SourceEnvelope,
     comptime premise: Premise,
@@ -649,20 +401,11 @@ pub fn validatePremise(
     return null;
 }
 
-/// declareWarmRetained declares a weak capacity owner associated with warm
-/// retained memory. It checks at compile time that the provided id satisfies
-/// canonical dotted identifier syntax and discards the Owner type parameter.
-/// The function records no observer claims and performs no actual
-/// retention policy, owner shape, or capacity bound checks.
 pub fn declareWarmRetained(comptime id: []const u8, comptime Owner: type) void {
     requireCanonicalId(id);
     _ = Owner;
 }
 
-/// The current implementation of `declareDynamicUnbounded` checks a canonical
-/// dotted `id` at compile time and discards `Owner`. It does not inspect
-/// whether `Owner` actually allocates, install behavior, record observer
-/// metadata, or register a proven bound.
 pub fn declareDynamicUnbounded(comptime id: []const u8, comptime Owner: type) void {
     requireCanonicalId(id);
     _ = Owner;
@@ -873,13 +616,6 @@ fn localIdentifierValid(value: []const u8) bool {
     return true;
 }
 
-/// identifierValid checks whether a byte slice adheres to canonical dotted
-/// identifier grammar, returning true on success. The slice must contain 1 to
-/// 64 bytes divided into at least two non-empty segments separated by dots.
-/// Segment characters are restricted to lowercase ASCII letters, digits, and
-/// underscores, and segments may begin with a digit or underscore. The function
-/// validates canonical identifier syntax only, without performing external
-/// registry lookups or enforcing claim-local key grammar.
 pub fn identifierValid(id: []const u8) bool {
     if (id.len == 0 or id.len > id_bytes_max) return false;
     var segments: usize = 1;

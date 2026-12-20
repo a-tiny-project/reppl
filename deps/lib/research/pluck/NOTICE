@@ -1,0 +1,8 @@
+pluck
+Copyright 2025 McCoy R. Becker (femtomc)
+
+This project is a Zig implementation of:
+
+- Pluck.jl (https://github.com/mlb2251/Pluck.jl)
+  Copyright Matthew Bowers and Contributors
+  Apache License 2.0

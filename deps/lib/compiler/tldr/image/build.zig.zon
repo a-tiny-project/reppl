@@ -1,0 +1,22 @@
+.{
+    .name = .tldr_image,
+    .version = "26.6.2",
+    .fingerprint = 0x77ee19070e604ef2,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .alloc_phase = .{ .path = "../../../base/alloc/phase" },
+        .build_api = .{ .path = "../../../../build/api" },
+        .cursor = .{ .path = "../../../base/cursor" },
+        .elf = .{ .path = "../../../format/elf" },
+        .isa = .{ .path = "../../isa" },
+        .macho = .{ .path = "../../../format/macho" },
+        .pe = .{ .path = "../../../format/pe" },
+        .sys = .{ .path = "../../../base/sys" },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "build",
+        "src",
+    },
+}

@@ -1,6 +1,5 @@
 const std = @import("std");
-const alloc_arena = @import("alloc_arena");
-const ir = @import("../core/root.zig");
+const ir = @import("core");
 const graph_mod = @import("graph.zig");
 
 const ClassId = graph_mod.ClassId;
@@ -256,7 +255,7 @@ pub fn applyRule(
     return graph.merge(class, rhs_class);
 }
 
-const test_dialect_mod = @import("../dialects/fixture/root.zig");
+const test_dialect_mod = @import("dialects_fixture");
 
 fn testClassify(ty: ir.Type) TypeClass {
     const name = ty.getDialectTypeName() orelse return .other;

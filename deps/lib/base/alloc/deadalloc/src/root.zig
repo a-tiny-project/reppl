@@ -1,0 +1,20 @@
+const allocator_mod = @import("allocator.zig");
+const exterminator_mod = @import("exterminator.zig");
+const report_mod = @import("report.zig");
+
+pub const Config = allocator_mod.Config;
+pub const DeadAllocator = allocator_mod.DeadAllocator;
+pub const DiagnosticConfig = allocator_mod.DiagnosticConfig;
+pub const Issue = allocator_mod.Issue;
+pub const IssueKind = allocator_mod.IssueKind;
+pub const IssueLog = report_mod.IssueLog;
+pub const Mode = allocator_mod.Mode;
+pub const Report = allocator_mod.Report;
+pub const RepairPolicy = exterminator_mod.RepairPolicy;
+pub const RepairTable = exterminator_mod.RepairTable;
+pub const class_sizes = allocator_mod.class_sizes;
+pub const max_issues = report_mod.max_issues;
+pub const max_repair_entries = exterminator_mod.max_repair_entries;
+pub const max_small_size = allocator_mod.max_small_size;
+pub const min_alignment = allocator_mod.min_alignment;
+pub const page_size = allocator_mod.page_size;

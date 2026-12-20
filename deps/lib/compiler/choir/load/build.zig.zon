@@ -1,0 +1,16 @@
+.{
+    .name = .choir_load,
+    .version = "26.10.1",
+    .fingerprint = 0xd1ef8049c26846b5,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .build_api = .{ .path = "../../../../build/api" },
+        .tldr_image = .{ .path = "../../tldr/image" },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "build",
+        "src",
+    },
+}

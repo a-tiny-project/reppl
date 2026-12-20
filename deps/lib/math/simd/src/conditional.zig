@@ -1,4 +1,3 @@
-const std = @import("std");
 const arithmetic = @import("arithmetic.zig");
 
 pub fn ifThenElse(comptime D: type, mask: D.Mask, yes: D.Vector, no: D.Vector) D.Vector {

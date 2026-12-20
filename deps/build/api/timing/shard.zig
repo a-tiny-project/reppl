@@ -63,7 +63,6 @@ pub const Worker = struct {
         return .{ .mode = .{ .indexed = .{ .count = count, .index = index } }, .total = total };
     }
 
-    /// Walks a shard's own precomputed order, every position once.
     pub fn single(total: usize) Worker {
         return .{ .mode = .{ .indexed = .{ .count = 1, .index = 0 } }, .total = total };
     }
@@ -91,8 +90,6 @@ pub const Position = struct {
     index: usize,
 };
 
-/// The shard count and index an externally sharded run was given. A run without them is
-/// the only shard.
 pub fn externalPosition(environ: sys.process.Environ) !Position {
     const count = requestedCount(environ);
     const index_text = sys.process.Environ.getPosix(environ, index_env) orelse "0";
@@ -302,7 +299,7 @@ fn requestedCount(environ: sys.process.Environ) usize {
 
 pub fn writeCoordinatorError(err: anyerror) void {
     var buffer: [4096]u8 = undefined;
-    var writer = std.Io.File.stderr().writer(std.Options.debug_io, &buffer);
+    var writer = sys.stdio.stderr().writer(std.Options.debug_io, &buffer);
     defer writer.interface.flush() catch {};
     var scratch: [4096]u8 = undefined;
     var scratch_state = std.heap.FixedBufferAllocator.init(&scratch);
@@ -313,7 +310,7 @@ pub fn writeCoordinatorError(err: anyerror) void {
 
 pub fn writeSuccess(test_count: usize, worker_count: usize) void {
     var buffer: [4096]u8 = undefined;
-    var writer = std.Io.File.stderr().writer(std.Options.debug_io, &buffer);
+    var writer = sys.stdio.stderr().writer(std.Options.debug_io, &buffer);
     defer writer.interface.flush() catch {};
     var scratch: [4096]u8 = undefined;
     var scratch_state = std.heap.FixedBufferAllocator.init(&scratch);
@@ -324,7 +321,7 @@ pub fn writeSuccess(test_count: usize, worker_count: usize) void {
 
 fn writeFailure(worker_index: usize, worker_count: usize, term: sys.process.Termination) void {
     var buffer: [4096]u8 = undefined;
-    var writer = std.Io.File.stderr().writer(std.Options.debug_io, &buffer);
+    var writer = sys.stdio.stderr().writer(std.Options.debug_io, &buffer);
     defer writer.interface.flush() catch {};
     var scratch: [4096]u8 = undefined;
     var scratch_state = std.heap.FixedBufferAllocator.init(&scratch);

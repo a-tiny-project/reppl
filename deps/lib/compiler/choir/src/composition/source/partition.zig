@@ -1,17 +1,15 @@
 const std = @import("std");
-const product = @import("../../product/root.zig");
+const product = @import("product");
 const source = @import("root.zig");
 
 const Allocator = std.mem.Allocator;
 
-/// Borrowed facts for one closed semantic region selected by the source compiler.
-/// Captures, results, effects, and cross-partition boundaries must already be explicit.
 pub const PartitionSpec = struct {
     id: source.PartitionId,
     name: []const u8,
-    pipeline: source.Pipeline,
-    inputs: []const source.BoundaryId = &.{},
-    outputs: []const source.BoundaryId = &.{},
+    pipeline: source.pipeline.Identity,
+    inputs: []const source.Port = &.{},
+    outputs: []const source.Port = &.{},
     product: product.ProductRef,
     effect: Effect,
     provenance: source.ProvenanceSpec,
@@ -25,13 +23,12 @@ pub const Effect = enum(u8) {
     unknown,
 };
 
-/// An owned semantic region with a frontend-stable identity and source provenance.
 pub const Partition = struct {
     id: source.PartitionId,
     name: []const u8,
-    pipeline: source.Pipeline,
-    inputs: []const source.BoundaryId,
-    outputs: []const source.BoundaryId,
+    pipeline: source.pipeline.Identity,
+    inputs: []const source.Port,
+    outputs: []const source.Port,
     product: product.ProductRef,
     effect: Effect,
     provenance: source.Provenance,
@@ -39,16 +36,18 @@ pub const Partition = struct {
     pub fn init(allocator: Allocator, spec: PartitionSpec) Allocator.Error!Partition {
         const name = try allocator.dupe(u8, spec.name);
         errdefer allocator.free(name);
-        const inputs = try source.slice.dupeOrEmpty(source.BoundaryId, allocator, spec.inputs);
-        errdefer source.slice.freeOrEmpty(source.BoundaryId, allocator, inputs);
-        const outputs = try source.slice.dupeOrEmpty(source.BoundaryId, allocator, spec.outputs);
-        errdefer source.slice.freeOrEmpty(source.BoundaryId, allocator, outputs);
+        const inputs = try source.slice.dupeOrEmpty(source.Port, allocator, spec.inputs);
+        errdefer source.slice.freeOrEmpty(source.Port, allocator, inputs);
+        const outputs = try source.slice.dupeOrEmpty(source.Port, allocator, spec.outputs);
+        errdefer source.slice.freeOrEmpty(source.Port, allocator, outputs);
+        const pipeline = try allocator.dupe(u8, spec.pipeline.name);
+        errdefer allocator.free(pipeline);
         const product_ref = try product.cloneProductRef(allocator, spec.product);
         errdefer product.deinitProductRef(allocator, product_ref);
         return .{
             .id = spec.id,
             .name = name,
-            .pipeline = spec.pipeline,
+            .pipeline = .{ .name = pipeline, .version = spec.pipeline.version },
             .inputs = inputs,
             .outputs = outputs,
             .product = product_ref,
@@ -78,8 +77,9 @@ pub const Partition = struct {
     pub fn deinit(self: *Partition, allocator: Allocator) void {
         self.provenance.deinit(allocator);
         product.deinitProductRef(allocator, self.product);
-        source.slice.freeOrEmpty(source.BoundaryId, allocator, self.outputs);
-        source.slice.freeOrEmpty(source.BoundaryId, allocator, self.inputs);
+        allocator.free(self.pipeline.name);
+        source.slice.freeOrEmpty(source.Port, allocator, self.outputs);
+        source.slice.freeOrEmpty(source.Port, allocator, self.inputs);
         allocator.free(self.name);
         self.* = undefined;
     }

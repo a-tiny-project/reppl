@@ -1,33 +1,21 @@
 const std = @import("std");
 const manifest = @import("root.zig");
 
-/// Ceilings and defaults for one configure. `Walks.init` accepts no limit above
-/// its ceiling, so these bound what a caller can make it allocate. The largest use over the root configure and the
-/// gate's 13 Nix profiles is lib/research/chic: 158 roots, 1,233 directories, 8,827
-/// remembered files and 173,768 walk bytes. Each default is over ten times that.
 pub const maximum_roots: u32 = 4096;
 pub const maximum_directories: u32 = 16384;
 pub const maximum_remembered: u32 = 4 * manifest.model.maximum_entries;
 pub const maximum_walk_bytes: u32 = 4 * 1024 * 1024;
 
-/// Capacities of one configure's remembered walks. Callers size them, read
-/// them back from `Walks.limits`, and compare them with `Walks.use`.
 pub const Limits = struct {
-    /// Distinct directories that compile units name as a source root.
     roots: u32 = maximum_roots,
-    /// Distinct directories registered as configure dependencies.
     directories: u32 = maximum_directories,
-    /// Files remembered across all roots.
     remembered: u32 = maximum_remembered,
-    /// Working bytes of one walk, reused by every walk.
     walk_bytes: u32 = maximum_walk_bytes,
-    /// Runs of one unit's file list, one per call that appends files.
     runs: u32 = maximum_runs,
 };
 
 pub const Limit = enum { roots, directories, remembered, walk_bytes };
 
-/// The request that did not fit, kept for the refusal that names it.
 pub const Overload = struct {
     limit: Limit,
     capacity: u64,
@@ -75,10 +63,6 @@ const Root = struct {
     }
 };
 
-/// One configure's source enumeration. Each root is walked once and each
-/// directory is registered once; every compile unit that names the root reads
-/// the same sorted entries. A failed walk keeps only the directories it
-/// registered before it failed, which `Limits.directories` bounds.
 pub const Walks = struct {
     limits: Limits,
     roots: std.HashMapUnmanaged(Key, []const Entry, KeyContext, 80) = .empty,
@@ -189,8 +173,6 @@ pub const Walks = struct {
         return remembered;
     }
 
-    /// Everything allocated here lives in the walk's scratch, so a walk that
-    /// fails late leaves nothing behind but the directories it registered.
     fn scan(
         self: *Walks,
         b: *std.Build,
@@ -225,8 +207,6 @@ pub const Walks = struct {
     }
 };
 
-/// Bump storage for one walk. Nothing is reclaimed before the walk ends, so
-/// `end` is the walk's high-water mark and a refusal knows its request.
 const scratch_alignment: std.mem.Alignment = .@"16";
 
 const Scratch = struct {
@@ -240,7 +220,6 @@ const Scratch = struct {
 
     fn alloc(context: *anyopaque, len: usize, alignment: std.mem.Alignment, _: usize) ?[*]u8 {
         const self: *Scratch = @ptrCast(@alignCast(context));
-        // Offsets align within the buffer, so a walk's use does not depend on its address.
         std.debug.assert(alignment.compare(.lte, scratch_alignment));
         const start = alignment.forward(self.end);
         if (start > self.buffer.len or len > self.buffer.len - start) {
@@ -276,8 +255,6 @@ const Refusal = error{
     CompilerSourceWalkBytesExceeded,
 };
 
-/// The registered path itself is the key, so the configure dependencies are
-/// the earlier list with its repeats dropped.
 fn directoryKey(path: std.Build.LazyPath) Key {
     return switch (path) {
         .src_path => |source| .{ .owner = source.owner, .path = source.sub_path },
@@ -290,9 +267,6 @@ fn lessName(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.lessThan(u8, a, b);
 }
 
-/// Enumerate source names during configuration; hashing remains a make-phase job.
-/// Directory dependencies invalidate additions, removals and renames. Individual
-/// LazyPath file inputs invalidate content edits without rerunning configuration.
 pub fn collect(
     walks: *Walks,
     b: *std.Build,
@@ -336,26 +310,20 @@ pub fn append(b: *std.Build, files: *std.ArrayList(manifest.File), input: manife
     try files.append(b.graph.arena, input);
 }
 
-/// One more than a unit's references: qualification adds the captured
-/// snapshot as one run beside the references it counts.
 pub const maximum_runs: u32 = manifest.model.maximum_references + 1;
 
-/// The files one call appended to a unit, as a stretch of the unit's list.
 pub const Run = struct { start: u32, len: u32 };
 
-/// The runs of one unit's file list in append order, in caller-owned storage.
 pub const Runs = struct {
     storage: []Run,
     len: usize = 0,
 
-    /// Claim the next descriptor before its files are appended.
     pub fn begin(self: *Runs, files: *const std.ArrayList(manifest.File)) !u32 {
         std.debug.assert(self.len <= self.storage.len);
         if (self.len == self.storage.len) return error.CompilerInputRunCountExceeded;
         return @intCast(files.items.len);
     }
 
-    /// Record the files appended since `begin`. An empty run records nothing.
     pub fn end(self: *Runs, files: *const std.ArrayList(manifest.File), start: u32) void {
         std.debug.assert(self.len < self.storage.len);
         std.debug.assert(files.items.len >= start);
@@ -369,7 +337,6 @@ pub const Runs = struct {
     }
 };
 
-/// How many units and files took each path through `merge`.
 pub const Merged = struct {
     fast_units: u32 = 0,
     fast_files: u64 = 0,
@@ -377,12 +344,6 @@ pub const Merged = struct {
     fallback_files: u64 = 0,
 };
 
-/// Put one unit's files in the order `sort` gives them. `runs` partition
-/// `files` in append order. When every run is sorted and the runs, ordered by
-/// first identity, end strictly before the next begins, their concatenation is
-/// that order: no identity repeats across runs, and a run keeps its own ties.
-/// Any other shape takes `sort` over the untouched append order. `runs` is
-/// reordered either way. `scratch` holds the unit's files during the copy.
 pub fn merge(files: []manifest.File, runs: []Run, scratch: []manifest.File, merged: *Merged) void {
     std.debug.assert(files.len <= manifest.model.maximum_entries);
     std.debug.assert(files.len <= scratch.len);
@@ -412,8 +373,6 @@ pub fn merge(files: []manifest.File, runs: []Run, scratch: []manifest.File, merg
     if (moved) @memcpy(files, scratch[0..files.len]);
 }
 
-/// Orders `runs` by first identity and reports whether each is sorted and
-/// ends strictly before the next begins. `files` is only read.
 fn separable(files: []const manifest.File, runs: []Run) bool {
     for (runs) |run| {
         const run_files = files[run.start..][0..run.len];

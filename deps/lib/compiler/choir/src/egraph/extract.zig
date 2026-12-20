@@ -1,5 +1,5 @@
 const std = @import("std");
-const ir = @import("../core/root.zig");
+const ir = @import("core");
 const rewrite = ir.rewrite;
 const graph_mod = @import("graph.zig");
 
@@ -44,7 +44,6 @@ pub const Extraction = struct {
     model: CostModel,
     choices: []Choice,
 
-    /// Choice-table storage. Temporary materialization paths are charged separately.
     pub fn choiceStorageBound(classes: u64, blocks: u64) !u64 {
         const bytes = try std.math.mul(u64, classes, @sizeOf(Choice));
         return std.math.add(u64, bytes, try std.math.mul(u64, blocks, @alignOf(Choice)));

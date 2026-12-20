@@ -1,5 +1,3 @@
-const std = @import("std");
-const alloc_phase = @import("alloc_phase");
 const Operation = @import("../root.zig").Operation;
 const interfaces = @import("../root.zig").interfaces;
 const dialect_ctx = @import("dialects.zig");
@@ -19,9 +17,6 @@ pub fn lookupOperation(
     return ctx.dialect_registry.operation_registry.lookup(op_name);
 }
 
-/// The registration `name` has in this Context now, by one probe of the
-/// operation registry. A static name carries its hash, so the probe compares
-/// bytes and hashes nothing.
 pub fn lookupOperationName(
     ctx: anytype,
     name: Operation.OperationName,
@@ -32,10 +27,6 @@ pub fn lookupOperationName(
     return registry.lookup(name.name);
 }
 
-/// Resolve `name` for one creation or one properties check: load its dialect
-/// when that is still owed, and return its registration or null. The record
-/// is borrowed for that call. Nothing is kept across calls, so a removal or a
-/// later registration is seen by the next one.
 pub fn resolveOperation(
     ctx: anytype,
     name: Operation.OperationName,
@@ -50,8 +41,6 @@ pub fn resolveOperation(
 
     try dialect_ctx.ensureDialectForName(ctx, name, static_name);
     const info = lookupOperationName(ctx, name, static_name) orelse return null;
-    // The record is shared by every lane, so only the single owner publishes
-    // the proof, and only once. A lane preparing properties reads it.
     if (settled and !info.dialect_load_complete and !ctx.isMultithreadedExecution()) {
         info.dialect_load_complete = true;
     }

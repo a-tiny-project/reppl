@@ -1,6 +1,7 @@
 const std = @import("std");
 const binding = @import("root.zig");
 const build = @import("../../root.zig");
+const own = build.own;
 
 const prefix = "tiny.compiled-binding-exposure/v1/";
 const helper_key = "tiny.compiled-binding-exposure-helper/v1";
@@ -11,8 +12,6 @@ pub const Exposure = struct {
     record: std.Build.LazyPath,
 };
 
-/// Register only explicit roles. Each consumer depends on this original Run;
-/// its argv/environment and cache wrapper remain the consumer owner's policy.
 pub fn add(b: *std.Build, compile: *std.Build.Step.Compile, selected: binding.model.Selection) Exposure {
     return checked(b, compile, selected) catch |err|
         std.debug.panic("compiler binding exposure: {s}", .{@errorName(err)});
@@ -55,10 +54,6 @@ pub fn checked(b: *std.Build, compile: *std.Build.Step.Compile, selected: bindin
     return .{ .step = run, .locator = locator, .record = record_path };
 }
 
-/// Native generated-file indices are graph-wide and append-only. Registration
-/// first creates its emitted/export paths; index zero then permanently anchors
-/// one Build owner for the shared install-prefix registry and helper lifetime.
-/// Every participating caller uses this same anchor, regardless of its package.
 fn registryOwner(graph: *std.Build.Graph) *std.Build {
     std.debug.assert(graph.generated_files.items.len > 0);
     return graph.generated_files.items[0].owner;
@@ -87,18 +82,28 @@ pub fn framingSource(b: *std.Build) std.Build.LazyPath {
 
 fn sourceMode(b: *std.Build, tests: bool, framing: bool) std.Build.LazyPath {
     const files = b.addWriteFiles();
-    _ = files.add("binding/expose.zig", @embedFile("expose.zig"));
-    _ = files.add("binding/transport.zig", @embedFile("transport.zig"));
-    _ = files.add("binding/lifetime.zig", @embedFile("lifetime.zig"));
-    _ = files.add("binding/framing.zig", @embedFile("framing.zig"));
-    _ = files.add("binding/mode.zig", if (framing) "pub const framing = true;\n" else "pub const framing = false;\n");
-    _ = files.add("binding/model.zig", @embedFile("model.zig"));
-    _ = files.add("binding/root.zig", "pub const model = @import(\"model.zig\");\n");
-    _ = files.add("root.zig", "pub const model = @import(\"model.zig\");\n");
-    _ = files.add("model.zig", @embedFile("../model.zig"));
+    _ = own.mirror(b, files, "src/manifest/binding/expose.zig");
+    _ = own.mirror(b, files, "src/manifest/binding/transport.zig");
+    _ = own.mirror(b, files, "src/manifest/binding/lifetime.zig");
+    _ = own.mirror(b, files, "src/manifest/binding/framing.zig");
+    _ = own.mirror(b, files, "src/manifest/binding/model.zig");
+    _ = files.add("manifest/binding/root.zig", "pub const model = @import(\"model.zig\");\n");
+    _ = files.add("manifest/root.zig", "pub const model = @import(\"model.zig\");\n");
+    _ = own.mirror(b, files, "src/manifest/model.zig");
     if (tests) {
-        _ = files.add("binding/exposuretest.zig", @embedFile("exposuretest.zig"));
-        return files.add("test.zig", "test { _ = @import(\"binding/exposuretest.zig\"); _ = @import(\"binding/lifetime.zig\"); }\n");
+        _ = own.mirror(b, files, "src/manifest/binding/exposuretest.zig");
+        return files.add("test.zig", "test { _ = @import(\"manifest/binding/exposuretest.zig\"); " ++
+            "_ = @import(\"manifest/binding/lifetime.zig\"); }\n");
     }
-    return files.add("main.zig", "pub const main = @import(\"binding/expose.zig\").main;\n");
+    if (framing) return files.add("main.zig", framing_entry);
+    return files.add("main.zig", "pub const main = @import(\"manifest/binding/expose.zig\").main;\n");
 }
+
+const framing_entry =
+    \\const std = @import("std");
+    \\
+    \\pub fn main(init: std.process.Init) !void {
+    \\    return @import("manifest/binding/framing.zig").run(init, std.Io.File.stdout());
+    \\}
+    \\
+;

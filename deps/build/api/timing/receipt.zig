@@ -221,9 +221,21 @@ fn writeJson(
     const hex = std.fmt.bytesToHex(digest, .lower);
     var total_test_ns: i128 = 0;
     var total_teardown_ns: i128 = 0;
+    var total_cpu_ns: u64 = 0;
+    var total_off_cpu_ns: u64 = 0;
+    var total_vcsw: u64 = 0;
+    var total_ivcsw: u64 = 0;
+    var any_usage = false;
     for (rows) |row| {
         total_test_ns += row.test_ns;
         total_teardown_ns += row.teardown_ns;
+        if (row.usage_observed) {
+            any_usage = true;
+            total_cpu_ns +|= row.cpu_ns;
+            total_off_cpu_ns +|= row.off_cpu_ns;
+            total_vcsw +|= row.voluntary_csw;
+            total_ivcsw +|= row.involuntary_csw;
+        }
     }
     try out.beginObject();
     try field(out, "schema", schema);
@@ -240,6 +252,10 @@ fn writeJson(
     try field(out, "failed_test_count", counts.failed);
     try field(out, "test_ns_observed", total_test_ns);
     try field(out, "teardown_ns_observed", total_teardown_ns);
+    try field(out, "cpu_ns_observed", if (any_usage) @as(?u64, total_cpu_ns) else null);
+    try field(out, "off_cpu_ns_observed", if (any_usage) @as(?u64, total_off_cpu_ns) else null);
+    try field(out, "voluntary_context_switches", if (any_usage) @as(?u64, total_vcsw) else null);
+    try field(out, "involuntary_context_switches", if (any_usage) @as(?u64, total_ivcsw) else null);
     try field(out, "semantic_sha256", hex[0..]);
     try out.objectField("tests");
     try out.beginArray();
@@ -250,6 +266,10 @@ fn writeJson(
         try field(out, "leaked", row.leaked);
         try field(out, "test_ns_observed", row.test_ns);
         try field(out, "teardown_ns_observed", row.teardown_ns);
+        try field(out, "cpu_ns_observed", if (row.usage_observed) @as(?u64, row.cpu_ns) else null);
+        try field(out, "off_cpu_ns_observed", if (row.usage_observed) @as(?u64, row.off_cpu_ns) else null);
+        try field(out, "voluntary_context_switches", if (row.usage_observed) @as(?u64, row.voluntary_csw) else null);
+        try field(out, "involuntary_context_switches", if (row.usage_observed) @as(?u64, row.involuntary_csw) else null);
         try out.endObject();
     }
     try out.endArray();

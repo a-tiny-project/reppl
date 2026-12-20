@@ -1,6 +1,6 @@
 const std = @import("std");
 const alloc_observe = @import("alloc_observe");
-const ir = @import("../../core/root.zig");
+const ir = @import("core");
 const passes = @import("../root.zig");
 const pass_mod = passes.pass;
 const registry_mod = passes.pipeline;
@@ -19,7 +19,7 @@ pub const common_subexpression_elimination_pass_description =
 
 pub fn createCommonSubexpressionEliminationPass() Pass {
     return .{
-        .name = common_subexpression_elimination_pass_name,
+        .name = .of(common_subexpression_elimination_pass_name),
         .description = common_subexpression_elimination_pass_description,
         .run_fn = run,
         .mutation_scope = .isolated,
@@ -37,14 +37,15 @@ pub fn run(ctx: *PassContext) PassResult {
     var stack_buffer: [cse.inline_workspace_bytes]u8 = undefined;
     var stack_fallback = alloc_observe.buffer.First.init(&stack_buffer, ctx.allocator);
     const workspace_allocator = stack_fallback.allocator();
-    var workspace = Workspace.initForRoot(workspace_allocator, ctx.op) catch
-        return .failure;
+    var workspace = Workspace.initForRoot(workspace_allocator, ctx.op) catch |err|
+        return ctx.fail(err, null, "sizing the expression workspace");
     defer workspace.deinit(workspace_allocator);
     const dominance: ?*const control_flow.DominanceAnalysis = if (workspace.requiresDominance())
-        control_flow.getDominanceAnalysis(ctx, ctx.op) catch return .failure
+        control_flow.getDominanceAnalysis(ctx, ctx.op) catch |err|
+            return ctx.fail(err, null, "computing dominance")
     else
         null;
-    workspace.activate() catch return .failure;
+    workspace.activate() catch |err| return ctx.fail(err, null, "activating the expression workspace");
 
     var modified = false;
     var replacements: u64 = 0;

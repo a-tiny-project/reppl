@@ -1,5 +1,4 @@
 const std = @import("std");
-const alloc_phase = @import("alloc_phase");
 const metadata_storage = @import("storage.zig");
 const revision = @import("root.zig").revision;
 
@@ -175,8 +174,6 @@ pub const ProductStamp = struct {
 
 pub const ProductRef = revision.record.Address;
 
-/// Borrows an owner-interned exact record. Graphs and reports retain it.
-/// Equality describes metadata; reuse still requires Builder.admitReuse.
 pub const ProductKey = struct {
     ref: ProductRef,
     record: *const revision.Record,

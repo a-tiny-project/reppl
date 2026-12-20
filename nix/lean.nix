@@ -19,24 +19,45 @@ let
       throw "Lean toolchains disagree: ${lib.concatStringsSep ", " versions}"
     else
       builtins.head versions;
-  sources = {
-    x86_64-linux = {
-      platform = "linux";
-      hash = "sha256-R79LvXj3DC6WcFmKtxJNkrbvtzMP8z5fu0Aw9v1y5OQ=";
+  releases = {
+    "4.34.1" = {
+      x86_64-linux = {
+        platform = "linux";
+        hash = "sha256-R79LvXj3DC6WcFmKtxJNkrbvtzMP8z5fu0Aw9v1y5OQ=";
+      };
+      aarch64-linux = {
+        platform = "linux_aarch64";
+        hash = "sha256-/bl0ws20Yn4JDV1AB7kT4J0TxIaHIPtVlOIoCLPenjc=";
+      };
+      x86_64-darwin = {
+        platform = "darwin";
+        hash = "sha256-wv7nAlBETkbBEGonvd/vlI0eVj7vQx6qwFu5RrL3PTo=";
+      };
+      aarch64-darwin = {
+        platform = "darwin_aarch64";
+        hash = "sha256-ZfIqTwR3OOx0JmezJH6Daobr8G6rwSZVw97gBjfjeGY=";
+      };
     };
-    aarch64-linux = {
-      platform = "linux_aarch64";
-      hash = "sha256-/bl0ws20Yn4JDV1AB7kT4J0TxIaHIPtVlOIoCLPenjc=";
-    };
-    x86_64-darwin = {
-      platform = "darwin";
-      hash = "sha256-wv7nAlBETkbBEGonvd/vlI0eVj7vQx6qwFu5RrL3PTo=";
-    };
-    aarch64-darwin = {
-      platform = "darwin_aarch64";
-      hash = "sha256-ZfIqTwR3OOx0JmezJH6Daobr8G6rwSZVw97gBjfjeGY=";
+    "4.35.0" = {
+      x86_64-linux = {
+        platform = "linux";
+        hash = "sha256-colZekRUMkbJInuMrlAXZ+CVzhf21Ei5X8So3Jcmj20=";
+      };
+      aarch64-linux = {
+        platform = "linux_aarch64";
+        hash = "sha256-yPD4o5IOg5cYsTQ+Z4H9gKPpsQJPvNcHjrMPVOgGsCg=";
+      };
+      x86_64-darwin = {
+        platform = "darwin";
+        hash = "sha256-C0O+XH7Ps2AWVmpBAFq2K9sEdD5r/Vg35F95bvR1C04=";
+      };
+      aarch64-darwin = {
+        platform = "darwin_aarch64";
+        hash = "sha256-wMbzTzW6HcxcSl/RBv76uetehGlxJiTdLIaNUbYxd8I=";
+      };
     };
   };
+  sources = releases.${version} or (throw "unsupported Lean release: ${version}");
   system = pkgs.stdenv.hostPlatform.system;
   source = sources.${system} or (throw "unsupported Lean host system: ${system}");
 in
@@ -64,7 +85,10 @@ pkgs.stdenvNoCC.mkDerivation {
     runHook postInstall
   '';
   postFixup = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-    for executable in cadical clang lake ld.lld lean leanc leanchecker leanir llvm-ar; do
+    for executable in cadical clang lake ld.lld lean leanc leanchecker leanir llvm-ar ${
+      lib.optionalString (lib.versionAtLeast version "4.35.0")
+        "con-leche con-ron lean4lean leanchecker-paranoid leanexport nanoda_bin"
+    }; do
       patchelf --set-interpreter ${pkgs.stdenv.cc.bintools.dynamicLinker} \
         "$out/bin/$executable"
     done

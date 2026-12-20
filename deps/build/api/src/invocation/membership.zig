@@ -1,31 +1,16 @@
-//! The repository membership validation reads: tracked paths and the untracked
-//! paths Git does not ignore, sorted, each NUL-terminated. Its inputs are the
-//! index, ignore rules and directory listings, which Zig's configuration cache
-//! cannot track. A launcher derives it, stores it under its digest, and names
-//! the file in a `-D` option, which the cache does key on.
-//!
-//! Deriving it walks the worktree, 50 to 90 ms, nearly all of it Git's search
-//! for untracked files. A launcher does so only where a configuration asked:
-//! the configuration that reads membership without the option leaves a request
-//! in its working directory, naming the checkout.
 const std = @import("std");
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
 pub const option = "tiny-membership";
 pub const schema = "tiny.membership/v1";
-/// Below the working directory of the build that reads membership.
 pub const directory = ".zig-cache/tiny/membership";
-/// The request file inside `directory`; it holds the checkout root.
 pub const request_name = "request";
 const root_bytes_max = 4096;
 pub const bytes_max = 32 * 1024 * 1024;
 pub const entries_max = 32 * 1024;
-/// Each distinct membership leaves one file of about a megabyte at today's
-/// 21,000 paths. Publication evicts the oldest beyond this count.
 pub const retained_max = 16;
 pub const Digest = [Sha256.digest_length * 2]u8;
 
-/// The Git query validation runs for a whole checkout.
 pub fn arguments(root: []const u8) [10][]const u8 {
     std.debug.assert(std.fs.path.isAbsolute(root));
     return .{
@@ -34,7 +19,6 @@ pub fn arguments(root: []const u8) [10][]const u8 {
     };
 }
 
-/// Sorts Git's NUL-separated output into the canonical form.
 pub fn canonical(allocator: std.mem.Allocator, raw: []const u8) ![]u8 {
     if (raw.len > bytes_max) return error.MembershipTooLarge;
     var paths: std.ArrayList([]const u8) = .empty;
@@ -60,8 +44,6 @@ fn less(_: void, left: []const u8, right: []const u8) bool {
     return std.mem.lessThan(u8, left, right);
 }
 
-/// Refuses bytes that are not sorted NUL-terminated paths, since validation
-/// searches them as sorted records. Git lists an unmerged path once per stage.
 pub fn check(bytes: []const u8) !void {
     if (bytes.len > bytes_max) return error.MembershipTooLarge;
     if (bytes.len != 0 and bytes[bytes.len - 1] != 0) return error.MembershipNotCanonical;
@@ -85,9 +67,6 @@ pub const Membership = struct {
     paths: []const u8,
 };
 
-/// The stored form names its checkout, so a configure for another root never
-/// reads it as its own. The writer proves the order once; a reader holds the
-/// same bytes, by their digest.
 pub fn encode(allocator: std.mem.Allocator, membership: Membership) ![]u8 {
     try checkRoot(membership.root);
     try check(membership.paths);
@@ -105,7 +84,6 @@ pub fn decode(bytes: []const u8) !Membership {
         return error.MembershipNotCanonical;
     const decoded = Membership{ .root = rest[0..root_end], .paths = rest[root_end + 1 ..] };
     try checkRoot(decoded.root);
-    // Walking the order again would cost a Debug configurer about 10 ms.
     const paths = decoded.paths;
     if (paths.len != 0 and paths[paths.len - 1] != 0) return error.MembershipNotCanonical;
     return decoded;
@@ -123,11 +101,9 @@ pub fn digest(bytes: []const u8) Digest {
     return std.fmt.bytesToHex(raw, .lower);
 }
 
-/// Stores encoded membership in `store` under its digest. A file already there
-/// has the same bytes; its time is refreshed so eviction keeps what a launch
-/// is about to name. The oldest files beyond `retained_max` are removed.
 pub fn publish(io: std.Io, store: std.Io.Dir, encoded: []const u8) !Digest {
     const name = digest(encoded);
+    var created = false;
     if (store.access(io, &name, .{})) |_| {
         try store.setTimestampsNow(io, &name, .{});
     } else |err| switch (err) {
@@ -136,17 +112,17 @@ pub fn publish(io: std.Io, store: std.Io.Dir, encoded: []const u8) !Digest {
             defer atomic.deinit(io);
             try atomic.file.writeStreamingAll(io, encoded);
             try atomic.replace(io);
+            created = true;
         },
         else => |e| return e,
     }
-    try evict(io, store, &name);
+    if (created) try evict(io, store, &name);
     return name;
 }
 
 const Retained = struct { name: Digest, modified: std.Io.Timestamp };
 
 fn evict(io: std.Io, store: std.Io.Dir, kept: *const Digest) !void {
-    // Besides the kept file, the newest `retained_max - 1` others survive.
     var retained: [retained_max - 1]Retained = undefined;
     var count: usize = 0;
     var iterator = store.iterate();
@@ -191,8 +167,6 @@ fn remove(io: std.Io, store: std.Io.Dir, name: []const u8) !void {
     };
 }
 
-/// Reads a membership a launcher named by path. The file's name must be the
-/// digest of its bytes.
 pub fn load(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !Membership {
     const name = std.fs.path.basename(path);
     if (name.len != @sizeOf(Digest)) return error.MembershipUnnamed;
@@ -203,17 +177,12 @@ pub fn load(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !Members
     return decode(bytes);
 }
 
-/// Whether a launcher in `working_directory` derives membership of `root`:
-/// only for the checkout it builds in.
 pub fn contains(root: []const u8, working_directory: []const u8) bool {
     if (!std.mem.startsWith(u8, working_directory, root)) return false;
     const rest = working_directory[root.len..];
     return rest.len == 0 or rest[0] == '/' or std.mem.endsWith(u8, root, "/");
 }
 
-/// Asks the launcher of later builds in `working_directory` to derive the
-/// membership of `root`. A request already naming `root` is left untouched,
-/// and none is made for a checkout outside the working directory.
 pub fn request(io: std.Io, working_directory: []const u8, root: []const u8) !void {
     try checkRoot(root);
     if (!contains(root, working_directory)) return;
@@ -235,9 +204,6 @@ pub fn request(io: std.Io, working_directory: []const u8, root: []const u8) !voi
     try atomic.replace(io);
 }
 
-/// The launcher's half: when a build in `working_directory` requested it,
-/// derives the membership with the build's environment, publishes it, and
-/// returns the stored file's absolute path. Null means no request.
 pub fn derive(
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -277,5 +243,65 @@ pub fn derive(
     const encoded = try encode(allocator, .{ .root = root, .paths = paths });
     defer allocator.free(encoded);
     const name = try publish(io, store, encoded);
-    return try std.fs.path.join(allocator, &.{ working_directory, directory, &name });
+    const path = try std.fs.path.join(allocator, &.{ working_directory, directory, &name });
+    recordRecent(io, root, path);
+    return path;
+}
+
+const recent_ttl_ns: i128 = 2 * std.time.ns_per_s;
+
+const RecentState = struct {
+    lock: std.atomic.Value(bool) = .init(false),
+    valid: bool = false,
+    recorded_ns: i128 = 0,
+    root_len: usize = 0,
+    path_len: usize = 0,
+    root: [root_bytes_max]u8 = undefined,
+    path: [std.fs.max_path_bytes]u8 = undefined,
+
+    fn acquire(self: *RecentState) void {
+        while (self.lock.cmpxchgWeak(false, true, .acquire, .monotonic) != null) {
+            std.atomic.spinLoopHint();
+        }
+    }
+
+    fn release(self: *RecentState) void {
+        self.lock.store(false, .release);
+    }
+};
+
+var recent_state: RecentState = .{};
+
+fn recordRecent(io: std.Io, root: []const u8, path: []const u8) void {
+    if (root.len == 0 or root.len > recent_state.root.len) return;
+    if (path.len == 0 or path.len > recent_state.path.len) return;
+    const now = std.Io.Clock.real.now(io).nanoseconds;
+    recent_state.acquire();
+    defer recent_state.release();
+    @memcpy(recent_state.root[0..root.len], root);
+    @memcpy(recent_state.path[0..path.len], path);
+    recent_state.root_len = root.len;
+    recent_state.path_len = path.len;
+    recent_state.recorded_ns = now;
+    recent_state.valid = true;
+}
+
+pub fn takeRecentPath(
+    io: std.Io,
+    root: []const u8,
+    storage: *[std.fs.max_path_bytes]u8,
+) ?[]const u8 {
+    if (root.len == 0 or root.len > recent_state.root.len) return null;
+    const now = std.Io.Clock.real.now(io).nanoseconds;
+    recent_state.acquire();
+    defer recent_state.release();
+    if (!recent_state.valid) return null;
+    if (!std.mem.eql(u8, recent_state.root[0..recent_state.root_len], root)) return null;
+    recent_state.valid = false;
+    if (now < recent_state.recorded_ns or now - recent_state.recorded_ns > recent_ttl_ns) {
+        return null;
+    }
+    const len = recent_state.path_len;
+    @memcpy(storage[0..len], recent_state.path[0..len]);
+    return storage[0..len];
 }

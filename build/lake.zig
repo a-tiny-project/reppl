@@ -1,20 +1,9 @@
-//! The Lean half of this graph: `lake -q build RePPL`, then `lake -q test`,
-//! then a session check that captures the session figure from the built
-//! library and compares it with the files on disk. A separate closure gate
-//! builds every test module and the axiom audit.
-//!
-//! Warning-tolerant builds share machine-local artifacts through `build/cache`,
-//! on Linux and Darwin. Lake 4.34.1 omits warning logs on fresh cache hits.
-//! `-Dlean-warnings=fail` selects a cache-free sweep and Lake's `--wfail`.
-//! `dev/Cache.sh` checks the script's leases, detachment, descriptor
-//! publication and cancellation against a recording `lake`, with no Lean run.
-
 const std = @import("std");
+const build_api = @import("build_api");
 
 pub const Warnings = enum { tolerated, fail };
 
 pub const Registration = struct {
-    warnings: Warnings,
     library: *std.Build.Step.Run,
     tests: *std.Build.Step.Run,
     closure: *std.Build.Step.Run,
@@ -26,7 +15,6 @@ pub const ChoirMonteCarlo = struct {
     hoisting: *std.Build.Step.Run,
 };
 
-/// Lake may rebuild the executable's dependencies before running either mode.
 pub fn registerChoirMonteCarlo(b: *std.Build, warnings: Warnings) ChoirMonteCarlo {
     const plain = choirMonteCarlo(b, warnings);
     const hoisting = choirMonteCarlo(b, warnings);
@@ -35,47 +23,43 @@ pub fn registerChoirMonteCarlo(b: *std.Build, warnings: Warnings) ChoirMonteCarl
 }
 
 fn choirMonteCarlo(b: *std.Build, warnings: Warnings) *std.Build.Step.Run {
-    const run = command(b, "choir", warnings, &.{ "exe", "churchMonteCarlo" });
-    run.setEnvironmentVariable("LEAN_NUM_THREADS", "1");
+    const run = command(b, "runtime/church", warnings, &.{ "exe", "churchMonteCarlo" });
+    build_api.environment.set(run, "LEAN_NUM_THREADS", "1");
     run.has_side_effects = true;
     return run;
 }
 
-/// Each fixed source elaborates in its own process, outside its imports.
 pub fn adevHeartbeats(b: *std.Build) *std.Build.Step.Run {
-    const run = b.addSystemCommand(&.{ "lake", "env", "sh" });
-    run.addFileArg(b.path("dev/Heartbeats.sh"));
+    const run = leased(b, &.{ "env", "sh" });
+    run.addFileArg(b.path("dev/tools/Heartbeats/run"));
     run.addArgs(&.{
-        "RePPL/Ag/Continuous/ADEV/Dual.lean",
-        "RePPL/Ag/Continuous/ADEV/PAP.lean",
-        "RePPL/Ag/Continuous/ADEV/Rules.lean",
-        "RePPL/Ag/Continuous/ADEV/Sound.lean",
-        "RePPL/Ag/Continuous/ADEV/Plan.lean",
-        "RePPL/Distributions/Normal/ADEV.lean",
-        "Tests/ADEVPlan.lean",
-        "Tests/TemplateCapstone.lean",
+        "RePPL/Inference/ADEV/Dual.lean",
+        "RePPL/Inference/ADEV/PAP.lean",
+        "RePPL/Inference/ADEV/Rules.lean",
+        "RePPL/Inference/ADEV/Sound.lean",
+        "RePPL/Inference/ADEV/Plan.lean",
+        "RePPL/Inference/ADEV/Distributions/Normal.lean",
+        "Tests/Inference/ADEV/Plan.lean",
+        "Tests/Inference/SMC/Capstone.lean",
     });
     run.setCwd(b.path("."));
-    run.setEnvironmentVariable("LEAN_NUM_THREADS", "1");
+    build_api.environment.set(run, "LEAN_NUM_THREADS", "1");
     run.has_side_effects = true;
     return run;
 }
 
-/// Captures Linkage's `inference` with `dev/Session.lean` and compares the
-/// record and figure with those on disk. The capture imports the library's
-/// modules, so it runs after `built`, a step that builds them.
 pub fn sessionFigure(b: *std.Build, built: *std.Build.Step) *std.Build.Step.Run {
-    const run = b.addSystemCommand(&.{ "lake", "env", "lean", "--run" });
-    run.addFileArg(b.path("dev/Session.lean"));
+    const run = leased(b, &.{ "env", "lean", "--run" });
+    run.addFileArg(b.path("dev/figures/Session/Main.lean"));
     run.addArgs(&.{
-        "RePPL/Examples/Linkage.lean",
+        "Examples/Linkage.lean",
         "inference",
-        "docs/figures/session.json",
-        "docs/figures/session.svg",
+        "dev/figures/Session/session.json",
+        "dev/figures/Session/session.svg",
         "--check",
     });
     run.setCwd(b.path("."));
-    run.setEnvironmentVariable("LEAN_NUM_THREADS", "1");
+    build_api.environment.set(run, "LEAN_NUM_THREADS", "1");
     run.has_side_effects = true;
     run.step.dependOn(built);
     return run;
@@ -87,46 +71,41 @@ pub const C2cHeartbeats = struct {
     regular: *std.Build.Step.Run,
 };
 
-/// The paired chunks share tooling while the regular fixture is candidate-only.
 pub fn registerC2cHeartbeats(b: *std.Build) C2cHeartbeats {
     return .{
         .first = fixedHeartbeats(b, &.{
-            "RePPL/Ag/Continuous/ADEV/Plan.lean",
-            "RePPL/Ag/Continuous/ADEV/Rules.lean",
-            "RePPL/Ag/Continuous/ADEV/Sound.lean",
-            "RePPL/Ag/Continuous/ADEVSummary.lean",
-            "RePPL/Ag/Continuous/Differentiation.lean",
-            "RePPL/Ag/Continuous/Parameters.lean",
-            "RePPL/Ag/Continuous/Registry.lean",
-            "RePPL/Ag/Reflection/Standard.lean",
+            "RePPL/Inference/ADEV/Plan.lean",
+            "RePPL/Inference/ADEV/Rules.lean",
+            "RePPL/Inference/ADEV/Sound.lean",
+            "RePPL/Inference/ADEV/Summary.lean",
+            "RePPL/Inference/ADEV/Requests/Directional.lean",
+            "RePPL/Inference/ADEV/Requests/Parameters.lean",
+            "RePPL/Inference/Density/Registry.lean",
         }),
         .second = fixedHeartbeats(b, &.{
-            "RePPL/Ag/Trace.lean",
-            "../../verification/problib/Problib/Analysis/Real/Interchange.lean",
-            "../../verification/problib/Problib/Analysis/Real/Leibniz.lean",
-            "../../verification/problib/Problib/Analysis/Real/Sided.lean",
-            "../../verification/problib/Problib/Inference/" ++
+            "RePPL/Inference/Derive/Trace.lean",
+            "proofs/probability/Probability/Analysis/Real/Interchange.lean",
+            "proofs/probability/Probability/Analysis/Real/Leibniz.lean",
+            "proofs/probability/Probability/Analysis/Real/Sided.lean",
+            "proofs/probability/Probability/Inference/" ++
                 "Derivative/Continuous/Estimate.lean",
-            "../../verification/problib/Problib/Inference/" ++
+            "proofs/probability/Probability/Inference/" ++
                 "Derivative/Continuous/Interchange.lean",
-            "RePPL/Distributions/Normal/ADEV.lean",
-            "Tests/TemplateCapstone.lean",
+            "RePPL/Inference/ADEV/Distributions/Normal.lean",
+            "Tests/Inference/SMC/Capstone.lean",
         }),
         .regular = fixedHeartbeats(b, &.{
-            "Tests/ADEVTargetRegular.lean",
+            "Tests/Inference/ADEV/TargetRegular.lean",
         }),
     };
 }
 
-/// The final common chunk also captures uniform and directional derivation consumers.
 pub fn c2cHeartbeatsThird(b: *std.Build) *std.Build.Step.Run {
     return fixedHeartbeats(b, &.{
-        "RePPL/Ag/Derive/ADEV.lean",
-        "Tests/Positive.lean",
-        "RePPL/Axioms.lean",
-        "Tests/Axioms.lean",
-        "Tests/ADEVUniform.lean",
-        "Tests/DirectionalDerive.lean",
+        "RePPL/Inference/Derive/ADEV.lean",
+        "Tests/Inference/Requests/Derivative/Positive.lean",
+        "Tests/Inference/ADEV/Rules/Uniform.lean",
+        "Tests/Inference/Derive/Continuous/Directional.lean",
     });
 }
 
@@ -136,28 +115,25 @@ fn fixedHeartbeats(
 ) *std.Build.Step.Run {
     std.debug.assert(sources.len >= 1);
     std.debug.assert(sources.len <= 8);
-    const run = b.addSystemCommand(&.{ "lake", "env", "sh" });
-    run.addFileArg(b.path("dev/Heartbeats.sh"));
+    const run = leased(b, &.{ "env", "sh" });
+    run.addFileArg(b.path("dev/tools/Heartbeats/run"));
     run.addArgs(sources);
     run.setCwd(b.path("."));
-    run.setEnvironmentVariable("LEAN_NUM_THREADS", "1");
+    build_api.environment.set(run, "LEAN_NUM_THREADS", "1");
     run.has_side_effects = true;
     return run;
 }
 
-/// Registers correctness roots and the independent fixed ADEV counter.
-pub fn register(b: *std.Build) Registration {
-    const warnings = warningPolicy(b);
+pub fn register(b: *std.Build, warnings: Warnings) Registration {
     const library = command(b, ".", warnings, &.{ "build", "RePPL" });
     const tests = command(b, ".", warnings, &.{"test"});
     tests.step.dependOn(&library.step);
-    const closure = command(b, ".", warnings, &.{ "build", "RePPLTests", "RePPLRunTests", "RePPL.Axioms" });
+    const closure = command(b, ".", warnings, &.{ "build", "RePPLTests", "RePPLRunTests" });
     for ([_]*std.Build.Step.Run{ library, tests, closure }) |run| {
-        run.setEnvironmentVariable("LEAN_NUM_THREADS", "4");
+        build_api.environment.set(run, "LEAN_NUM_THREADS", "4");
     }
     const adev_heartbeats = adevHeartbeats(b);
     return .{
-        .warnings = warnings,
         .library = library,
         .tests = tests,
         .closure = closure,
@@ -165,7 +141,7 @@ pub fn register(b: *std.Build) Registration {
     };
 }
 
-fn warningPolicy(b: *std.Build) Warnings {
+pub fn warningPolicy(b: *std.Build) Warnings {
     return b.option(
         Warnings,
         "lean-warnings",
@@ -173,18 +149,23 @@ fn warningPolicy(b: *std.Build) Warnings {
     ) orelse .tolerated;
 }
 
-/// Runs `build/cache` against a recording `lake` in temporary trees. It
-/// starts no Lean process, so it needs no Lake build first.
-pub fn cacheTest(b: *std.Build) *std.Build.Step.Run {
+const runner: ?[]const u8 = null;
+
+fn lake(b: *std.Build, mode: []const u8) *std.Build.Step.Run {
+    const path = runner orelse return b.addSystemCommand(&.{"lake"});
     const run = b.addSystemCommand(&.{"sh"});
-    run.addFileArg(b.path("dev/Cache.sh"));
-    run.addFileInput(b.path("build/cache"));
-    run.setCwd(b.path("."));
-    run.has_side_effects = true;
+    run.addFileArg(b.path(path));
+    run.addArgs(&.{ mode, "--", "lake" });
     return run;
 }
 
-/// Every build entry point carries the same warning/cache policy.
+fn leased(b: *std.Build, arguments: []const []const u8) *std.Build.Step.Run {
+    std.debug.assert(arguments.len != 0);
+    const run = lake(b, "off");
+    run.addArgs(arguments);
+    return run;
+}
+
 pub fn command(
     b: *std.Build,
     directory: []const u8,
@@ -193,12 +174,11 @@ pub fn command(
 ) *std.Build.Step.Run {
     std.debug.assert(directory.len != 0);
     std.debug.assert(arguments.len != 0);
-    const run = b.addSystemCommand(&.{"sh"});
-    run.addFileArg(b.path("build/cache"));
-    run.addArgs(&.{ switch (warnings) {
+    const run = lake(b, switch (warnings) {
         .tolerated => "run",
         .fail => "sweep",
-    }, "--", "lake", "-q" });
+    });
+    run.addArg("-q");
     switch (warnings) {
         .tolerated => {},
         .fail => run.addArg("--wfail"),
@@ -208,20 +188,48 @@ pub fn command(
     return run;
 }
 
+const Dependencies = struct {
+    steps: [4]*std.Build.Step = undefined,
+    len: usize = 0,
+};
+
+fn dependencies(run: *std.Build.Step.Run) Dependencies {
+    var result: Dependencies = .{};
+    for (run.step.dependencies.items) |dependency| {
+        if (build_api.environment.isLauncher(dependency)) continue;
+        std.debug.assert(result.len < result.steps.len);
+        result.steps[result.len] = dependency;
+        result.len += 1;
+    }
+    return result;
+}
+
+fn leasedCommand(run: *std.Build.Step.Run) ![]const std.Build.Step.Run.Arg {
+    const argv = build_api.environment.command(run);
+    try std.testing.expect(argv.len > 5);
+    try std.testing.expectEqualStrings("sh", argv[0].bytes);
+    try std.testing.expectEqualStrings(runner.?, argv[1].lazy_path.lazy_path.src_path.sub_path);
+    for ([_][]const u8{ "off", "--", "lake" }, argv[2..5]) |expected, actual| {
+        try std.testing.expectEqualStrings(expected, actual.bytes);
+    }
+    return argv[5..];
+}
+
 fn expectCachedCommand(
     run: *std.Build.Step.Run,
     mode: []const u8,
     arguments: []const []const u8,
 ) !void {
-    try std.testing.expectEqual(6 + arguments.len, run.argv.items.len);
-    try std.testing.expectEqualStrings("sh", run.argv.items[0].bytes);
-    const script = run.argv.items[1].lazy_path.lazy_path.src_path.sub_path;
-    try std.testing.expectEqualStrings("build/cache", script);
+    const argv = build_api.environment.command(run);
+    try std.testing.expectEqual(6 + arguments.len, argv.len);
+    try std.testing.expectEqualStrings("sh", argv[0].bytes);
+    const script = argv[1].lazy_path.lazy_path.src_path.sub_path;
+    try std.testing.expectEqualStrings(runner.?, script);
     const prefix = [_][]const u8{ mode, "--", "lake", "-q" };
-    for (prefix, run.argv.items[2..6]) |expected, actual| {
+    for (prefix, argv[2..6]) |expected, actual| {
         try std.testing.expectEqualStrings(expected, actual.bytes);
     }
-    for (arguments, run.argv.items[6..]) |expected, actual| {
+    for (arguments, argv[6..]) |expected, actual| {
         try std.testing.expectEqualStrings(expected, actual.bytes);
     }
 }

@@ -1,6 +1,6 @@
 const std = @import("std");
-const ir = @import("../core/root.zig");
-const dialects = @import("../dialects/root.zig");
+const ir = @import("core");
+const dialects = @import("dialects");
 
 const ArithDialect = dialects.arith.ArithDialect;
 const MemrefDialect = dialects.memref.MemrefDialect;
@@ -87,28 +87,25 @@ const MemrefViewLegalizer = struct {
     }
 
     fn handleOp(self: *MemrefViewLegalizer, op: *ir.Operation) LegalizeError!HandleResult {
-        const name = op.name.name;
-        if (std.mem.eql(u8, name, MemrefDialect.LoadOp.operation_name)) {
+        if (op.isOp(MemrefDialect.LoadOp)) {
             try self.rewriteLoad(op);
             return .kept;
         }
-        if (std.mem.eql(u8, name, MemrefDialect.StoreOp.operation_name)) {
+        if (op.isOp(MemrefDialect.StoreOp)) {
             try self.rewriteStore(op);
             return .kept;
         }
-        if (std.mem.eql(u8, name, MemrefDialect.CopyOp.operation_name)) {
+        if (op.isOp(MemrefDialect.CopyOp)) {
             if (try self.rewriteCopy(op)) {
                 return .removed;
             }
             return .kept;
         }
-        if (std.mem.eql(u8, name, MemrefDialect.DeallocOp.operation_name)) {
+        if (op.isOp(MemrefDialect.DeallocOp)) {
             try self.rewriteDealloc(op);
             return .kept;
         }
-        if (std.mem.eql(u8, name, MemrefDialect.SubviewOp.operation_name) or
-            std.mem.eql(u8, name, MemrefDialect.TransposeOp.operation_name))
-        {
+        if (op.isOp(MemrefDialect.SubviewOp) or op.isOp(MemrefDialect.TransposeOp)) {
             _ = try self.getViewInfo(op.getResult(0).?);
             return .kept;
         }
@@ -233,8 +230,8 @@ const MemrefViewLegalizer = struct {
         const def_op_opaque = value.getDefiningOp() orelse return null;
         const def_op: *ir.Operation = @ptrCast(@alignCast(def_op_opaque));
 
-        const is_subview = std.mem.eql(u8, def_op.name.name, MemrefDialect.SubviewOp.operation_name);
-        const is_transpose = std.mem.eql(u8, def_op.name.name, MemrefDialect.TransposeOp.operation_name);
+        const is_subview = def_op.isOp(MemrefDialect.SubviewOp);
+        const is_transpose = def_op.isOp(MemrefDialect.TransposeOp);
         if (!is_subview and !is_transpose) return null;
 
         if (is_subview) {
@@ -427,8 +424,8 @@ const MemrefViewLegalizer = struct {
             if (!value.hasNoUses()) continue;
             const def_op_opaque = value.getDefiningOp() orelse continue;
             const def_op: *ir.Operation = @ptrCast(@alignCast(def_op_opaque));
-            if (!std.mem.eql(u8, def_op.name.name, MemrefDialect.SubviewOp.operation_name) and
-                !std.mem.eql(u8, def_op.name.name, MemrefDialect.TransposeOp.operation_name))
+            if (!def_op.isOp(MemrefDialect.SubviewOp) and
+                !def_op.isOp(MemrefDialect.TransposeOp))
             {
                 continue;
             }

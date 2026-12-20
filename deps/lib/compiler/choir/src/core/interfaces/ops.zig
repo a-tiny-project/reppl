@@ -2,7 +2,6 @@ const std = @import("std");
 const base = @import("base.zig");
 const registry_entry = @import("entry.zig");
 const traits = @import("traits.zig");
-const format = @import("../root.zig").format;
 const IrAttribute = @import("../root.zig").Attribute;
 const IrBlock = @import("../root.zig").Block;
 const IrOperation = @import("../root.zig").Operation;
@@ -16,9 +15,17 @@ const InterfaceEntries = base.InterfaceEntries;
 const TraitId = traits.TraitId;
 const OperationTraits = traits.OperationTraits;
 const AttributeNameList = registry_entry.InlineList([]const u8, 0);
+const RegistryAdmissionFailure = error{ RegistrySealed, OperationKindCapacityExceeded };
 
 fn name_less_than(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.order(u8, a, b) == .lt;
+}
+
+fn assertNamesStrictlyIncrease(names: []const []const u8) void {
+    if (names.len < 2) return;
+    for (names[0 .. names.len - 1], names[1..]) |lhs, rhs| {
+        std.debug.assert(name_less_than({}, lhs, rhs));
+    }
 }
 
 fn type_constraint_less_than(
@@ -137,7 +144,6 @@ pub const OperationPropertiesModel = struct {
     name: []const u8,
     size: usize,
     alignment: std.mem.Alignment,
-    /// Only owner-defined complete representations qualify immutable capture.
     serialization: enum { unsupported, single_attribute } = .unsupported,
 
     init: *const fn (storage: *anyopaque, allocator: std.mem.Allocator) anyerror!void,
@@ -255,16 +261,60 @@ pub fn singleAttributePropertiesModel(
     return single_attribute_properties_model_adapter(model_name, attr_name).model;
 }
 
-pub const OperationInfo = struct {
-    pub const dynamic_trait_inline_capacity = traits.TraitIds.inline_capacity;
-    pub const interface_inline_capacity = InterfaceEntries.inline_capacity;
+pub const OperationKindId = enum(u32) {
+    invalid = std.math.maxInt(u32),
+    _,
+};
 
-    pub const AttributeNameCapacity = struct {
-        inherent: usize = 0,
-        required: usize = 0,
-    };
-
+pub const OperationKind = struct {
+    registry: *const SealedOperationRegistry,
+    id: OperationKindId,
     name: []const u8,
+
+    pub fn belongsTo(self: OperationKind, registry: ?*const SealedOperationRegistry) bool {
+        return registry == self.registry;
+    }
+};
+
+pub const OperationNameKey = enum(u64) {
+    _,
+
+    const seed: u64 = 0x6b696e645f6b6579;
+
+    pub fn of(name: []const u8) OperationNameKey {
+        @setEvalBranchQuota(100_000);
+        return @fromBackingInt(std.hash.Wyhash.hash(seed, name));
+    }
+};
+
+pub const SealedOperationRegistry = struct {
+    operations: []const *OperationInfo,
+
+    pub fn resolve(self: *const SealedOperationRegistry, name: []const u8) OperationKind {
+        var low: usize = 0;
+        var high = self.operations.len;
+        while (low < high) {
+            const mid = low + (high - low) / 2;
+            switch (std.mem.order(u8, self.operations[mid].name, name)) {
+                .lt => low = mid + 1,
+                .gt => high = mid,
+                .eq => return .{
+                    .registry = self,
+                    .id = self.operations[mid].kind_id,
+                    .name = self.operations[mid].name,
+                },
+            }
+        }
+        return .{ .registry = self, .id = .invalid, .name = name };
+    }
+};
+
+pub const OperationInfo = struct {
+    name: []const u8,
+
+    kind_id: OperationKindId = .invalid,
+    name_key: OperationNameKey,
+    sealed_registry: ?*const SealedOperationRegistry = null,
 
     traits: OperationTraits = .{},
 
@@ -288,9 +338,15 @@ pub const OperationInfo = struct {
 
     properties_model: ?OperationPropertiesModel = null,
 
-    /// Registration alone does not prove that the dialect's loader completed.
-    /// Every active transaction still takes the checked loading path.
     dialect_load_complete: bool = false,
+
+    pub const dynamic_trait_inline_capacity = traits.TraitIds.inline_capacity;
+    pub const interface_inline_capacity = InterfaceEntries.inline_capacity;
+
+    pub const AttributeNameCapacity = struct {
+        inherent: usize = 0,
+        required: usize = 0,
+    };
 
     pub const AddTraitError = error{DuplicateTrait} || std.mem.Allocator.Error;
 
@@ -319,7 +375,7 @@ pub const OperationInfo = struct {
     } || std.mem.Allocator.Error;
 
     pub fn init(name: []const u8) OperationInfo {
-        return .{ .name = name };
+        return .{ .name = name, .name_key = .of(name) };
     }
 
     pub fn initEntryStorage(
@@ -331,6 +387,7 @@ pub const OperationInfo = struct {
     ) OperationInfo {
         return .{
             .name = name,
+            .name_key = .of(name),
             .dynamic_trait_ids = traits.TraitIds.initInline(trait_storage),
             .interfaces = InterfaceEntries.initInline(interface_storage),
             .inherent_attribute_names = initAttributeNameList(inherent_attribute_storage),
@@ -406,12 +463,13 @@ pub const OperationInfo = struct {
 
         try self.inherent_attribute_names.append(allocator, owned_name);
 
-        std.mem.sort(
+        std.mem.sortUnstable(
             []const u8,
             self.inherent_attribute_names.valuesMut(),
             {},
             name_less_than,
         );
+        assertNamesStrictlyIncrease(self.inherent_attribute_names.values());
     }
 
     pub fn addInherentAttributeNames(
@@ -447,12 +505,13 @@ pub const OperationInfo = struct {
 
         try self.required_attribute_names.append(allocator, owned_name);
 
-        std.mem.sort(
+        std.mem.sortUnstable(
             []const u8,
             self.required_attribute_names.valuesMut(),
             {},
             name_less_than,
         );
+        assertNamesStrictlyIncrease(self.required_attribute_names.values());
     }
 
     pub fn addRequiredAttributeNames(
@@ -610,7 +669,7 @@ pub const OperationInfo = struct {
             .type_name = owned_name,
             .allow_parameterized = constraint.allow_parameterized,
         });
-        std.mem.sort(OperationTypeConstraint, list.items, {}, type_constraint_less_than);
+        std.mem.sortUnstable(OperationTypeConstraint, list.items, {}, type_constraint_less_than);
     }
 
     pub fn getOperandTypeConstraints(self: *const OperationInfo) []const OperationTypeConstraint {
@@ -655,27 +714,32 @@ pub const OperationRegistry = struct {
 
     ops: std.StringHashMapUnmanaged(*OperationInfo),
     batch_regions: ?*BatchEntryStorage.RegionOwner,
+    identity: *SealedOperationRegistry,
+    kind_storage: std.ArrayListUnmanaged(*OperationInfo) = .empty,
+    sealed: ?*SealedOperationRegistry = null,
 
     allow_unregistered_operations: bool,
+
+    pub const maximum_kind_count: usize = @backingInt(OperationKindId.invalid);
 
     pub const RegisterPropertiesModelError = OperationInfo.SetPropertiesModelError || GetOrCreateError;
     pub const RegisterShapeError = OperationInfo.SetShapeError || GetOrCreateError;
     pub const RegisterSegmentSpecError = OperationInfo.SetSegmentSpecError || GetOrCreateError;
     pub const RegisterTypeConstraintError = OperationInfo.AddTypeConstraintError || GetOrCreateError;
 
-    pub const GetOrCreateError: type = std.mem.Allocator.Error;
+    pub const GetOrCreateError: type = std.mem.Allocator.Error || RegistryAdmissionFailure;
 
     pub const GetOrCreateResult = struct {
         info: *OperationInfo,
         created: bool,
     };
 
-    pub const RegisterTraitError: type = OperationInfo.AddTraitError;
-    pub const RegisterInterfaceError: type = OperationInfo.AddInterfaceError;
+    pub const RegisterTraitError: type = OperationInfo.AddTraitError || GetOrCreateError;
+    pub const RegisterInterfaceError: type = OperationInfo.AddInterfaceError || GetOrCreateError;
     pub const RegisterInherentAttributeNameError: type =
-        OperationInfo.AddInherentAttributeNameError;
+        OperationInfo.AddInherentAttributeNameError || GetOrCreateError;
     pub const RegisterRequiredAttributeNameError: type =
-        OperationInfo.AddRequiredAttributeNameError;
+        OperationInfo.AddRequiredAttributeNameError || GetOrCreateError;
 
     const EntryStorage: type = registry_entry.InlineStorage(
         OperationInfo,
@@ -688,8 +752,23 @@ pub const OperationRegistry = struct {
     );
     const BatchEntryStorage: type = EntryStorage.BatchStorage;
 
-    pub fn init(allocator: std.mem.Allocator) OperationRegistry {
+    pub const PrehashedContext = struct {
+        hash_value: u64,
+
+        pub fn hash(self: PrehashedContext, _: []const u8) u64 {
+            return self.hash_value;
+        }
+
+        pub fn eql(_: PrehashedContext, requested: []const u8, stored: []const u8) bool {
+            return std.mem.eql(u8, requested, stored);
+        }
+    };
+
+    pub fn init(allocator: std.mem.Allocator) std.mem.Allocator.Error!OperationRegistry {
+        const identity = try allocator.create(SealedOperationRegistry);
+        identity.* = .{ .operations = &.{} };
         return .{
+            .identity = identity,
             .allocator = allocator,
             .ops = .{},
             .batch_regions = null,
@@ -698,6 +777,8 @@ pub const OperationRegistry = struct {
     }
 
     pub fn deinit(self: *OperationRegistry) void {
+        self.kind_storage.deinit(self.allocator);
+        self.allocator.destroy(self.identity);
         var it = self.ops.valueIterator();
         while (it.next()) |info_ptr| {
             const info = info_ptr.*;
@@ -719,17 +800,30 @@ pub const OperationRegistry = struct {
         return self.ops.get(op_name);
     }
 
-    pub const PrehashedContext = struct {
-        hash_value: u64,
+    pub fn isSealed(self: *const OperationRegistry) bool {
+        return self.sealed != null;
+    }
 
-        pub fn hash(self: PrehashedContext, _: []const u8) u64 {
-            return self.hash_value;
+    pub fn seal(self: *OperationRegistry) *const SealedOperationRegistry {
+        if (self.sealed) |sealed| return sealed;
+        std.debug.assert(self.kind_storage.items.len == self.count());
+        const operations = self.kind_storage.items;
+        std.mem.sortUnstable(*OperationInfo, operations, {}, operationNameLessThan);
+        for (operations, 0..) |info, index| {
+            if (index != 0) {
+                std.debug.assert(operationNameLessThan({}, operations[index - 1], info));
+            }
+            info.kind_id = @fromBackingInt(@intCast(index));
+            info.sealed_registry = self.identity;
         }
+        self.identity.operations = operations;
+        self.sealed = self.identity;
+        return self.identity;
+    }
 
-        pub fn eql(_: PrehashedContext, requested: []const u8, stored: []const u8) bool {
-            return std.mem.eql(u8, requested, stored);
-        }
-    };
+    fn operationNameLessThan(_: void, left: *OperationInfo, right: *OperationInfo) bool {
+        return std.mem.order(u8, left.name, right.name) == .lt;
+    }
 
     pub fn lookupHashed(self: *const OperationRegistry, op_name: []const u8, hash: u64) ?*OperationInfo {
         return self.ops.getAdapted(op_name, PrehashedContext{ .hash_value = hash });
@@ -748,10 +842,15 @@ pub const OperationRegistry = struct {
         op_name: []const u8,
         capacity: OperationInfo.AttributeNameCapacity,
     ) GetOrCreateError!GetOrCreateResult {
+        if (self.isSealed()) return error.RegistrySealed;
         if (self.ops.get(op_name)) |existing| {
             return .{ .info = existing, .created = false };
         }
 
+        if (self.count() == maximum_kind_count) {
+            return error.OperationKindCapacityExceeded;
+        }
+        try self.kind_storage.ensureUnusedCapacity(self.allocator, 1);
         const info = try EntryStorage.create(
             self.allocator,
             op_name,
@@ -767,6 +866,7 @@ pub const OperationRegistry = struct {
         }
 
         gop.value_ptr.* = info;
+        self.kind_storage.appendAssumeCapacity(info);
         return .{ .info = info, .created = true };
     }
 
@@ -774,6 +874,7 @@ pub const OperationRegistry = struct {
         self: *OperationRegistry,
         operation_specs: anytype,
     ) GetOrCreateError!void {
+        if (self.isSealed()) return error.RegistrySealed;
         var capacity_value: BatchEntryStorage.Capacity = .{};
         for (operation_specs) |op| {
             if (self.ops.get(op.name) != null) continue;
@@ -789,6 +890,9 @@ pub const OperationRegistry = struct {
             capacity_value.entry_count,
         ) orelse return error.OutOfMemory;
 
+        const remaining = maximum_kind_count - self.count();
+        if (capacity_value.entry_count > remaining) return error.OperationKindCapacityExceeded;
+        try self.kind_storage.ensureUnusedCapacity(self.allocator, capacity_value.entry_count);
         const allocation = try BatchEntryStorage.create(
             self.allocator,
             capacity_value,
@@ -805,6 +909,7 @@ pub const OperationRegistry = struct {
                 op.required_attribute_names.len,
             );
             self.ops.putAssumeCapacityNoClobber(info.name, info);
+            self.kind_storage.appendAssumeCapacity(info);
         }
         std.debug.assert(cursor.offset <= allocation.entries.len);
 
@@ -935,8 +1040,18 @@ pub const OperationRegistry = struct {
     }
 
     pub fn removeOperation(self: *OperationRegistry, op_name: []const u8) bool {
+        if (self.isSealed()) @panic("operation removed from a sealed registry");
         const removed = self.ops.fetchRemove(op_name) orelse return false;
         const info = removed.value;
+        var index = self.kind_storage.items.len;
+        while (index != 0) {
+            index -= 1;
+            if (self.kind_storage.items[index] == info) {
+                _ = self.kind_storage.swapRemove(index);
+                break;
+            }
+        }
+        std.debug.assert(self.kind_storage.items.len == self.count());
         std.debug.assert(removed.key.ptr == info.name.ptr);
         if (self.findBatchRegionLink(info)) |region_link| {
             const region = region_link.*.?;
@@ -1125,6 +1240,8 @@ pub const FunctionOpInterface = struct {
         getEntryBlock: *const fn (op: *const anyopaque) ?*IrBlock,
         getArgumentCount: *const fn (op: *const anyopaque) usize,
         getResultCount: *const fn (op: *const anyopaque) usize,
+        getArgumentType: *const fn (op: *const anyopaque, index: usize) ?IrType,
+        getResultType: *const fn (op: *const anyopaque, index: usize) ?IrType,
     };
 
     pub fn entry(vtable: *const VTable) InterfaceEntry {
@@ -1348,6 +1465,12 @@ pub const EvalError = error{
 };
 
 pub const EvalContext = struct {
+    pub const IndexLayout = struct {
+        word: enum { u32, u64 } = .u64,
+        for_order: std.builtin.Signedness = .signed,
+    };
+
+    index_layout: IndexLayout = .{},
     state: *anyopaque,
     allocator: std.mem.Allocator,
     emitDiagnostic: *const fn (state: *anyopaque, kind: DiagnosticKind, message: []const u8) EvalError!void,

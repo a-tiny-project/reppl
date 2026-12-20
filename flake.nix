@@ -9,7 +9,6 @@
         release.systems or [
           "x86_64-linux"
           "aarch64-linux"
-          "x86_64-darwin"
           "aarch64-darwin"
         ];
       eachSystem = nixpkgs.lib.genAttrs systems;
@@ -18,9 +17,9 @@
         import ./nix/product.nix {
           pkgs = import nixpkgs {
             inherit system;
-            config.allowDeprecatedx86_64Darwin = true;
           };
           src = self;
+          compilerRoot = ./nix;
           inherit release;
         }
       );

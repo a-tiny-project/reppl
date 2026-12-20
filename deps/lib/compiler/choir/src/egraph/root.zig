@@ -3,6 +3,7 @@ pub const graph = @import("graph.zig");
 pub const rules = @import("rules.zig");
 pub const pattern = @import("pattern.zig");
 pub const extract = @import("extract.zig");
+pub const arith = @import("arith.zig");
 
 pub const ClassId = node.ClassId;
 pub const ValueEntry = node.ValueEntry;

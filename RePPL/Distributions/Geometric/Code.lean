@@ -1,45 +1,80 @@
-import RePPL.Ch.Surface
-import RePPL.Ch.HigherOrder.Primitive
-import Problib.Analysis.Count.Geometric
-import Trust.Claim
+module
+
+public import RePPL.Api
+public import RePPL.Ch.Surface
+public import RePPL.Ch.Meaning.Space.Primitive
+public import Probability.Analysis.Count.Geometric
+meta import Trust.Claim
+
+@[expose] public section
 
 /-! # The geometric sampler
 
-`geometric p` counts the failures before the first success of trials that
-succeed with probability `p`. It draws `u` from the primitive uniform and
-returns `natFloor(log1p(-u) / log1p(-p))`, which is
-`natFloor(log(1 - u) / log(1 - p))`. It is loop-free: one uniform draw, two
-logarithms, one division and one floor.
+`geometric p` counts failures before the first success. On the interior
+`0 < p < 1`, it draws `u` from Uniform and returns
+`natFloor(log1p(-u) / log1p(-p))`. Each logarithm reads a classified operand
+above `-1`, and division reads a classified nonzero divisor. The cast of
+`-u` fails only at the Uniform-null endpoint `u = 1`.
 
-At `0 < p < 1` the quotient is the exponential quantile at rate `-log(1 - p)`,
-so its floor has Problib's geometric law (`Count.Geometric.law`), which puts
-`p(1 - p)^k` on each count `k`. The library logarithm is zero at zero, `log1p`
-is zero at `-1`, and division by zero is zero, so at `p = 1` and at `p = 0` the
-quotient is zero and the sampler returns zero. At `p = 1` that is the geometric
-law. At `p = 0` no trial succeeds and the count has no law on the naturals, so
-the law there is the Dirac law at zero, the one the code gives.
+At `p = 1` the source explicitly returns zero. At `p = 0` it fails: no
+finite natural counts failures before a success that never occurs. The raw
+s-finite source has zero law there; promotion is safe on positive-parameter
+regions and has no global safety claim over the closed unit interval.
 
-Native code keeps both conventions: Choir's division selects zero at a zero
-divisor, and `real_log1p` answers zero at `-1`, so the native sampler also
-answers zero at `p = 0` and at `p = 1`. The divisor is `log1p(-p)` rather than
-`log(1 - p)` because below `p = 2^-54` the float `1 - p` rounds to one, its
-logarithm is zero, and the native call would answer zero on every draw where
-the law puts only `p` on zero. `log1p(-p)` is correctly rounded and nonzero at
-every positive `p`. The numerator is `log1p(-u)` for the same reason: the
-native uniform is finer than `2^-53` near zero, where `1 - u` would round.
-`natFloor` refuses a quotient at or above `2^64`, which a draw reaches with
-probability about `e^(-p 2^64)`.
+The source uses `log1p(-p)` so small positive parameters do not lose their
+positive rate when floating `1-p` rounds to one. Native calls still refuse
+a count outside the natural word's range. These value laws do not assert a
+native outcome contract.
 -/
 
 set_option autoImplicit false
 
-namespace RePPL.Distributions.Geometric
+namespace RePPL.Distributions.Geometric.Code
 
-open RePPL.Ch RePPL.Ch.HigherOrder
+open RePPL.Ch RePPL.Ch.Meaning.Space.Monad RePPL.Ch.Meaning.Space.Primitive RePPL.Ch.Meaning.Space.Types RePPL.Ch.Surface.Derived.Fold RePPL.Ch.Surface.Derived.Retry RePPL.Ch.Surface.Derived.RetryWithin
 
-/-- The geometric sampler at a success probability. -/
-@[trust_claim] ch def geometric (p : 𝕀) ⊢ Prob ℕ := do
+/-- The sampler after its draw: failure at zero success probability, zero
+failures at certain success, and the certified quotient on the interior. -/
+@[trust_claim] ch def finish (p : 𝕀) (u : 𝕀) ⊢ Measure ℕ :=
+  match (if 0 < toReal p then
+      (if toReal p < 1 then inr () else inl ())
+    else inl () : Unit ⊕ Unit) with
+  | inl boundary =>
+      match toPositive? (toReal p) with
+      | inl zeroSuccess => fail
+      | inr certainSuccess => lift (pure 0)
+  | inr interior => do
+      let drawn ← (match toAboveMinusOne? (-toReal u) with
+        | inl endpoint => fail
+        | inr above => lift (pure above))
+      let success ← (match toAboveMinusOne? (-toReal p) with
+        | inl outside => fail
+        | inr above => lift (pure above))
+      let divisor ← (match toNonzero? (log1p success) with
+        | inl zeroRate => fail
+        | inr nonzero => lift (pure nonzero))
+      lift (pure (natFloor (log1p drawn / divisor)))
+
+/-- The unpromoted sampler has zero law at `p = 0` and mass one at positive
+success parameters. -/
+@[trust_claim] ch def rawGeometric (p : 𝕀) ⊢ Measure ℕ := do
   let u ← uniform
-  return natFloor (log1p (-toReal u) / log1p (-toReal p))
+  finish
 
-end RePPL.Distributions.Geometric
+/-- Draws the number of independent failures (`0, 1, 2, ...`) before the first
+success when each trial succeeds with probability `p`, modeling waiting counts
+or discrete trial-to-criterion durations.
+
+Implemented on natural counts (`Prob ℕ`) by promoting a single uniform inverse-CDF
+draw from `rawGeometric`.
+
+**Obligations.** The unpromoted law has total mass `1` only where `p > 0` (at
+`p = 0` it carries zero mass), so semantic law theorems require positivity of
+`p`.
+
+**Surface spelling.** `let k ← RePPL.Distributions.Geometric.Code.geometric p`
+inside a `ch def` `do`-block. -/
+@[api distributions, trust_claim] ch def geometric (p : 𝕀) ⊢ Prob ℕ :=
+  promote rawGeometric
+
+end RePPL.Distributions.Geometric.Code

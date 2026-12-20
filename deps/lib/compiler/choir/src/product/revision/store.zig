@@ -2,7 +2,7 @@ const std = @import("std");
 const simd = @import("simd");
 const revision = @import("root.zig");
 const record = revision.record;
-const receipt = revision.receipt;
+const vocabulary = @import("work");
 
 const Bytes = simd.ScalableTag(u8);
 
@@ -25,8 +25,6 @@ pub const Limits = struct {
     screening_bytes: u32,
 };
 
-/// The compiler manifest is owner-interned and arrives beside the record, since
-/// no record carries the compiler that produced it.
 pub const GateInput = struct {
     exact: record.Exact,
     compiler_manifest: []const u8,
@@ -34,14 +32,14 @@ pub const GateInput = struct {
 };
 
 pub const Gate = struct {
-    identity: record.Version,
+    identity: vocabulary.Version,
     definition: []const u8,
     scratch_bytes: u32,
     run: *const fn (GateInput, []u8) anyerror!record.EntityCounts,
 };
 
 pub const KindContract = struct {
-    identity: record.Version,
+    identity: vocabulary.Version,
     schema: Gate,
     gates: []const Gate,
 };
@@ -68,12 +66,10 @@ pub const View = struct {
     bucket: u64,
     event: Event,
     entities: record.EntityCounts,
-    work: receipt.WorkReceiptV1,
+    work: vocabulary.WorkReceiptV1,
     gate_manifest: []const u8,
 };
 
-/// Exact transport metadata has no publication, gate, entity or reuse authority.
-/// Retaining this handle keeps the store's immutable record allocation alive.
 pub const Record = opaque {
     pub fn retain(self: *const Record) !*const Record {
         try recordData(self).owner.retain();
@@ -100,7 +96,6 @@ pub const Record = opaque {
         return record.decodeInputs(self.view().inputs) catch unreachable;
     }
 
-    /// The owner-interned bytes this record was admitted under.
     pub fn compilerManifest(self: *const Record) []const u8 {
         return recordData(self).compiler_manifest;
     }
@@ -115,7 +110,6 @@ pub const Record = opaque {
     }
 };
 
-/// This reference owns one retain on the revision's storage allocation.
 pub const Entity = struct {
     revision: *const Revision,
     namespace: record.Namespace,
@@ -132,9 +126,6 @@ pub const Entity = struct {
 };
 
 pub const Revision = opaque {
-    /// The returned reference is borrowed from this sealed revision. One handle
-    /// stands for one record under one compiler, so a revision whose bytes a
-    /// foreign compiler also produced still answers under its own.
     pub fn metadata(self: *const Revision) *const Record {
         const value = entry(self);
         return @ptrCast(value.owner.findRecordUnder(value.semantic, value.compiler_manifest).?);
@@ -177,7 +168,7 @@ pub const Revision = opaque {
         for (value.references) |reference| {
             const dependency = (dependencies.next() catch unreachable).?;
             if (!std.mem.eql(u8, dependency.role, role)) continue;
-            if (simd.equal(Bytes, reference, input.view().semantic_record)) return;
+            if (simd.algo.equal(Bytes, reference, input.view().semantic_record)) return;
         }
         return error.UndeclaredProductInput;
     }
@@ -187,7 +178,7 @@ pub const Revision = opaque {
         return .{ .revision = try self.retain(), .namespace = namespace, .ordinal = ordinal };
     }
 
-    pub fn requireGates(self: *const Revision, required: []const record.Version) !void {
+    pub fn requireGates(self: *const Revision, required: []const vocabulary.Version) !void {
         const kind = entry(self).kind;
         for (required) |identity| {
             if (kind.schema.identity.eql(identity)) continue;
@@ -209,10 +200,6 @@ pub const Store = opaque {
         storage(self).release();
     }
 
-    /// Copies and structurally validates restored metadata under explicit bounds.
-    /// A matching record is interned, but this operation never creates a Revision.
-    /// No record names its compiler, so the caller states which one produced these
-    /// bytes and the store interns it exactly as it interns a draft's.
     pub fn importRecord(
         self: *Store,
         bytes: []const u8,
@@ -231,11 +218,10 @@ pub const Store = opaque {
         storage(self).frozen = true;
     }
 
-    pub fn begin(self: *Store, request: Request, limits: receipt.Limits) !*Builder {
+    pub fn begin(self: *Store, request: Request, limits: vocabulary.Limits) !*Builder {
         return Draft.create(storage(self), request, limits);
     }
 
-    /// Candidates are borrowed until store release; lookup grants no reuse authority.
     pub fn lookup(
         self: *Store,
         bucket_hint: u64,
@@ -263,7 +249,6 @@ pub const Store = opaque {
 pub const State = enum { open, captured, gated, sealed, aborted };
 
 pub const Builder = opaque {
-    /// The lease keeps unpublished working bytes alive independently of this builder.
     pub fn acquireWorkspace(self: *Builder, region: WorkspaceRegion) !WorkspaceLease {
         const state = draft(self);
         if (state.state != .open) return error.InvalidBuilderState;
@@ -271,7 +256,6 @@ pub const Builder = opaque {
         return state.workspace.?.acquire(region);
     }
 
-    /// A live lease binds producer storage to the request that reserved it.
     pub fn ownsWorkspace(self: *Builder, lease: WorkspaceLease) bool {
         const state = draft(self);
         std.debug.assert(state.state == .open);
@@ -284,14 +268,13 @@ pub const Builder = opaque {
         return record.decodeInputs(state.inputs) catch unreachable;
     }
 
-    /// The owner-interned bytes this draft was admitted under.
     pub fn compilerManifest(self: *Builder) []const u8 {
         const state = draft(self);
         std.debug.assert(state.state == .open);
         return state.compiler_manifest;
     }
 
-    pub fn accounting(self: *Builder) *receipt.AccountingV1 {
+    pub fn accounting(self: *Builder) *vocabulary.AccountingV1 {
         std.debug.assert(draft(self).state == .open);
         return draft(self).work;
     }
@@ -303,7 +286,7 @@ pub const Builder = opaque {
         if (state.work.view().outcome != .running) return error.TerminalWorkOutcome;
         for (state.dependencies) |dependency| {
             if (!std.mem.eql(u8, dependency.role, role)) continue;
-            if (simd.equal(Bytes, dependency.exact, input.view().semantic_record)) return;
+            if (simd.algo.equal(Bytes, dependency.exact, input.view().semantic_record)) return;
         }
         return error.UndeclaredProductInput;
     }
@@ -318,16 +301,11 @@ pub const Builder = opaque {
         return draft(self).seal(kind);
     }
 
-    /// A mismatch is screened before compiler obligations. Exhaustion is terminal.
     pub fn admitReuse(self: *Builder, candidate: *const Revision) !?Reuse {
         errdefer draft(self).work.fail(.rejected);
         return draft(self).admitReuse(candidate);
     }
 
-    /// A matching restored record only binds a comparison against fresh cold work.
-    /// It cannot authorize replay; capture must reproduce its complete image.
-    /// Restored bytes do not name their compiler, so the caller states which one
-    /// produced them and a draft admitted under another compiler declines.
     pub fn screenRestored(
         self: *Builder,
         bytes: []const u8,
@@ -337,7 +315,7 @@ pub const Builder = opaque {
         return draft(self).screenRestored(bytes, compiler_manifest);
     }
 
-    pub fn abort(self: *Builder, outcome: receipt.Outcome) ?Failure {
+    pub fn abort(self: *Builder, outcome: vocabulary.Outcome) ?Failure {
         const state = draft(self);
         std.debug.assert(state.state != .sealed);
         std.debug.assert(state.state != .aborted);
@@ -352,7 +330,6 @@ pub const Builder = opaque {
 pub const WorkspaceRegion = enum { producer, scratch };
 pub const Workspace = opaque {};
 
-/// Exclusive mutable byte storage; it never becomes a revision view.
 pub const WorkspaceLease = struct {
     owner: *Workspace,
     region: WorkspaceRegion,
@@ -411,7 +388,7 @@ fn workspaceData(handle: *Workspace) *WorkspaceData {
 pub const Reuse = struct {
     allocator: std.mem.Allocator,
     revision: *const Revision,
-    work: receipt.WorkReceiptV1,
+    work: vocabulary.WorkReceiptV1,
 
     pub fn deinit(self: *Reuse) void {
         self.revision.release();
@@ -424,7 +401,7 @@ pub const Failure = struct {
     allocator: std.mem.Allocator,
     address: []const u8,
     inputs: []const u8,
-    work: receipt.WorkReceiptV1,
+    work: vocabulary.WorkReceiptV1,
 
     fn capture(state: *const Draft) !Failure {
         const allocator = state.owner.allocator;
@@ -433,7 +410,7 @@ pub const Failure = struct {
         const inputs = try allocator.dupe(u8, state.inputs);
         errdefer allocator.free(inputs);
         var work = state.work.view();
-        work.events = try allocator.dupe(receipt.Event, work.events);
+        work.events = try allocator.dupe(vocabulary.Event, work.events);
         return .{ .allocator = allocator, .address = address, .inputs = inputs, .work = work };
     }
 
@@ -494,15 +471,12 @@ const Storage = struct {
         return @ptrCast(self);
     }
 
-    /// Returns this store's copy of the given compiler manifest, admitting a new
-    /// one only while the declared capacity has room. Interned bytes live until
-    /// the store dies, because sealed records reference them and never re-copy.
     fn internManifest(self: *Storage, bytes: []const u8) ![]const u8 {
         std.debug.assert(self.manifest_count <= self.manifests.len);
         if (bytes.len == 0) return error.MissingCompilerManifest;
         if (bytes.len > self.limits.record_bytes) return error.RecordLimit;
         for (self.manifests[0..self.manifest_count]) |existing| {
-            if (simd.equal(Bytes, existing, bytes)) return existing;
+            if (simd.algo.equal(Bytes, existing, bytes)) return existing;
         }
         if (self.manifest_count == self.manifests.len) return error.CompilerManifestLimit;
         const copy = try self.allocator.dupe(u8, bytes);
@@ -534,20 +508,16 @@ const Storage = struct {
         allocator.destroy(self);
     }
 
-    /// Finds equal bytes regardless of compiler, which is what sharing one
-    /// immutable buffer needs. Identity asks `findRecordUnder` instead.
     fn findRecord(self: *Storage, bytes: []const u8) ?*const RecordData {
         for (self.records[0..self.record_count]) |item| {
-            if (simd.equal(Bytes, item.semantic, bytes)) return item;
+            if (simd.algo.equal(Bytes, item.semantic, bytes)) return item;
         }
         for (self.entries[0..self.count]) |item| {
-            if (simd.equal(Bytes, item.semantic, bytes)) return &item.metadata;
+            if (simd.algo.equal(Bytes, item.semantic, bytes)) return &item.metadata;
         }
         return null;
     }
 
-    /// Every record this store holds names a manifest this store interned, so
-    /// equal manifests are one address and the screen costs a pointer compare.
     fn findRecordUnder(
         self: *Storage,
         bytes: []const u8,
@@ -555,11 +525,11 @@ const Storage = struct {
     ) ?*const RecordData {
         for (self.records[0..self.record_count]) |item| {
             if (item.compiler_manifest.ptr != manifest.ptr) continue;
-            if (simd.equal(Bytes, item.semantic, bytes)) return item;
+            if (simd.algo.equal(Bytes, item.semantic, bytes)) return item;
         }
         for (self.entries[0..self.count]) |item| {
             if (item.metadata.compiler_manifest.ptr != manifest.ptr) continue;
-            if (simd.equal(Bytes, item.semantic, bytes)) return &item.metadata;
+            if (simd.algo.equal(Bytes, item.semantic, bytes)) return &item.metadata;
         }
         return null;
     }
@@ -624,7 +594,7 @@ const Storage = struct {
 
 const KindData = struct {
     owner: *Storage,
-    identity: record.Version,
+    identity: vocabulary.Version,
     manifest: []u8,
     schema: Gate,
     gates: []Gate,
@@ -688,7 +658,7 @@ const Entry = struct {
     event: Event,
     entities: record.EntityCounts,
     kind: *const KindData,
-    work: receipt.WorkReceiptV1,
+    work: vocabulary.WorkReceiptV1,
 
     fn view(self: *const Entry) View {
         return .{
@@ -728,20 +698,20 @@ const Draft = struct {
     output: ?[]u8 = null,
     workspace: ?*WorkspaceData = null,
     parent: ?ParentEvent,
-    work: *receipt.AccountingV1,
+    work: *vocabulary.AccountingV1,
     entities: record.EntityCounts = @splat(0),
     screened_candidates: u32 = 0,
     screened_bytes: u64 = 0,
     restored: bool = false,
 
-    fn create(owner: *Storage, request: Request, limits: receipt.Limits) !*Builder {
+    fn create(owner: *Storage, request: Request, limits: vocabulary.Limits) !*Builder {
         if (!owner.frozen) return error.RegistrationOpen;
         const kind = kindData(request.kind);
         if (kind.owner != owner) return error.ForeignKind;
         if (owner.builder_count == owner.limits.builders) return error.BuilderLimit;
         const input_bound = try inspectRequest(request, owner.limits.record_bytes);
         const input_capacity = try requestCapacity(request, input_bound);
-        const work = try receipt.AccountingV1.create(
+        const work = try vocabulary.AccountingV1.create(
             owner.allocator,
             limits,
             request.inputs.pipeline,
@@ -774,7 +744,7 @@ const Draft = struct {
         owner: *Storage,
         kind: *const KindData,
         request: Request,
-        work: *receipt.AccountingV1,
+        work: *vocabulary.AccountingV1,
     ) !*Draft {
         const allocator = owner.allocator;
         const compiler_manifest = try owner.internManifest(request.inputs.compiler_manifest);
@@ -842,7 +812,7 @@ const Draft = struct {
         errdefer self.work.finish(token, .rejected, .{}) catch {};
         try record.validateObservations(self.facts, observations);
         if (self.expected_image) |expected| {
-            if (!simd.equal(Bytes, bytes, expected)) return error.UnexpectedImage;
+            if (!simd.algo.equal(Bytes, bytes, expected)) return error.UnexpectedImage;
         }
         self.image = try self.owner.allocator.dupe(u8, bytes);
         self.state = .captured;
@@ -898,7 +868,7 @@ const Draft = struct {
         if (owner.references == std.math.maxInt(u64)) return error.ReferenceOverflow;
         const length = try record.exactSize(self.address.len, self.inputs.len, self.image.?.len);
         const references = try capacityMul(self.dependencies.len, @sizeOf([]const u8));
-        const events = try capacityMul(self.work.view().events.len + 1, @sizeOf(receipt.Event));
+        const events = try capacityMul(self.work.view().events.len + 1, @sizeOf(vocabulary.Event));
         const metadata = try capacityAdd(try capacityAdd(@sizeOf(Entry), references), events);
         const token = try self.work.begin(.output, .{
             .identity = .{ .name = "revision-output-v1", .version = 1 },
@@ -949,7 +919,7 @@ const Draft = struct {
             .image = self.image.?,
         });
         var work = self.work.view();
-        work.events = try allocator.dupe(receipt.Event, work.events);
+        work.events = try allocator.dupe(vocabulary.Event, work.events);
         const digest_value = owner.digest_fn(self.image.?);
         published.* = .{
             .owner = owner,
@@ -978,27 +948,25 @@ const Draft = struct {
         return published;
     }
 
-    /// Producer bounds may depend on either exposed workspace region's capacity.
-    /// A different reservation needs its own cold trace before it can authorize reuse.
     fn admitReuse(self: *Draft, candidate: *const Revision) !?Reuse {
         if (self.restored) return error.RestoredCandidateRequiresExecution;
         const prior = entry(candidate);
         if (!try self.screen(prior.semantic.len)) return null;
-        if (!simd.equal(Bytes, prior.compiler_manifest, self.compiler_manifest)) return null;
-        if (!simd.equal(Bytes, prior.kind.manifest, self.kind.manifest)) return null;
-        if (!simd.equal(Bytes, prior.exact.address, self.address)) return null;
+        if (!simd.algo.equal(Bytes, prior.compiler_manifest, self.compiler_manifest)) return null;
+        if (!simd.algo.equal(Bytes, prior.kind.manifest, self.kind.manifest)) return null;
+        if (!simd.algo.equal(Bytes, prior.exact.address, self.address)) return null;
         if (!self.eqlInputs(prior)) return null;
         if (prior.work.limits.workspace != self.work.view().limits.workspace) return null;
         if (prior.owner.limits.gate_scratch_bytes != self.owner.limits.gate_scratch_bytes) {
             return null;
         }
         if (self.expected_image) |expected| {
-            if (!simd.equal(Bytes, expected, prior.exact.image)) return null;
+            if (!simd.algo.equal(Bytes, expected, prior.exact.image)) return null;
         }
         try self.work.replay(prior.work, 4);
         const allocator = self.owner.allocator;
         var work = self.work.view();
-        work.events = try allocator.dupe(receipt.Event, work.events);
+        work.events = try allocator.dupe(vocabulary.Event, work.events);
         errdefer allocator.free(work.events);
         const retained = try candidate.retain();
         errdefer retained.release();
@@ -1032,12 +1000,12 @@ const Draft = struct {
             if (start != @intFromPtr(right.exact.ptr) - @intFromPtr(second.ptr)) return false;
             if (left.exact.len != right.exact.len) return false;
             std.debug.assert(offset <= start);
-            if (!simd.equal(Bytes, first[offset..start], second[offset..start])) return false;
+            if (!simd.algo.equal(Bytes, first[offset..start], second[offset..start])) return false;
             const retained = self.dependencyRevision(right.role);
-            if (!simd.equal(Bytes, reference, retained.view().semantic_record)) return false;
+            if (!simd.algo.equal(Bytes, reference, retained.view().semantic_record)) return false;
             offset = start + left.exact.len;
         }
-        return simd.equal(Bytes, first[offset..], second[offset..]);
+        return simd.algo.equal(Bytes, first[offset..], second[offset..]);
     }
 
     fn referenceDependencies(self: *const Draft, inputs: []const u8, output: [][]const u8) void {
@@ -1080,12 +1048,12 @@ const Draft = struct {
     fn screenRestored(self: *Draft, bytes: []const u8, compiler_manifest: []const u8) !bool {
         if (self.restored) return error.RestoredCandidateAlreadyBound;
         if (!try self.screen(bytes.len)) return false;
-        if (!simd.equal(Bytes, self.compiler_manifest, compiler_manifest)) return false;
+        if (!simd.algo.equal(Bytes, self.compiler_manifest, compiler_manifest)) return false;
         const restored = record.decodeExact(bytes) catch return false;
-        if (!simd.equal(Bytes, restored.address, self.address) or
-            !simd.equal(Bytes, restored.inputs, self.inputs)) return false;
+        if (!simd.algo.equal(Bytes, restored.address, self.address) or
+            !simd.algo.equal(Bytes, restored.inputs, self.inputs)) return false;
         if (self.expected_image) |expected| {
-            if (!simd.equal(Bytes, expected, restored.image)) return false;
+            if (!simd.algo.equal(Bytes, expected, restored.image)) return false;
         } else {
             self.expected_image = try self.owner.allocator.dupe(u8, restored.image);
         }
@@ -1117,7 +1085,7 @@ const Draft = struct {
     }
 };
 
-fn transport(work: *receipt.AccountingV1, limits: Limits) !void {
+fn transport(work: *vocabulary.AccountingV1, limits: Limits) !void {
     const token = try work.begin(.transport, .{
         .identity = .{ .name = "revision-screen-v1", .version = 1 },
         .work = .{
@@ -1142,7 +1110,7 @@ fn releaseUntouched(allocator: std.mem.Allocator, bytes: []u8) void {
     allocator.rawFree(bytes, .of(u8), @returnAddress());
 }
 
-fn reserveOutput(owner: *Storage, work: *receipt.AccountingV1) ![]u8 {
+fn reserveOutput(owner: *Storage, work: *vocabulary.AccountingV1) ![]u8 {
     const capacity = owner.limits.record_bytes;
     const token = try work.begin(.reservation, .{
         .identity = .{ .name = "revision-output-reservation-v1", .version = 1 },
@@ -1157,7 +1125,7 @@ fn reserveOutput(owner: *Storage, work: *receipt.AccountingV1) ![]u8 {
     return bytes;
 }
 
-fn reserveWorkspace(owner: *Storage, work: *receipt.AccountingV1) !*WorkspaceData {
+fn reserveWorkspace(owner: *Storage, work: *vocabulary.AccountingV1) !*WorkspaceData {
     const capacity = std.math.cast(usize, work.view().limits.workspace) orelse {
         work.fail(.exhausted);
         return error.WorkOverflow;
@@ -1190,11 +1158,8 @@ fn internImage(published: *Entry) void {
     }
 }
 
-/// A revision's identity is its exact bytes under its owner-interned compiler
-/// manifest. Manifests intern per store, so revisions that share one meet at a
-/// single address and settle in constant time; across stores the bytes decide.
 fn sameIdentity(self: *const RecordData, other: *const RecordData) bool {
-    if (!simd.equal(Bytes, self.compiler_manifest, other.compiler_manifest)) return false;
+    if (!simd.algo.equal(Bytes, self.compiler_manifest, other.compiler_manifest)) return false;
     return self.exact.eql(other.exact);
 }
 
@@ -1312,7 +1277,7 @@ fn inspectRequest(request: Request, limit: u32) !u64 {
 fn requestCapacity(request: Request, encoded_bound: u64) !u64 {
     var size = try capacityMul(encoded_bound, 4);
     const tables = [_]struct { count: usize, item_bytes: usize }{
-        .{ .count = request.inputs.versions.len, .item_bytes = @sizeOf(record.Version) },
+        .{ .count = request.inputs.versions.len, .item_bytes = @sizeOf(vocabulary.Version) },
         .{ .count = request.inputs.facts.len, .item_bytes = 2 * @sizeOf(record.Fact) },
         .{ .count = request.dependencies.len, .item_bytes = 2 * @sizeOf(record.Dependency) },
         .{ .count = request.dependencies.len, .item_bytes = @sizeOf(*const Revision) },
@@ -1384,7 +1349,7 @@ fn encodeManifest(allocator: std.mem.Allocator, contract: KindContract) ![]u8 {
     return writer.finish();
 }
 
-fn writeVersion(writer: *record.Writer, identity: record.Version) !void {
+fn writeVersion(writer: *record.Writer, identity: vocabulary.Version) !void {
     if (identity.version == 0 or identity.name.len == 0) return error.InvalidVersion;
     try writer.writeString(identity.name);
     try writer.writeInt(u32, identity.version);
@@ -1430,8 +1395,8 @@ const test_limits = Limits{
     .screening_bytes = 16 * 1024,
 };
 
-const test_work = receipt.Limits{
-    .allowance = receipt.WorkVector.uniform(4 * 1024 * 1024),
+const test_work = vocabulary.Limits{
+    .allowance = vocabulary.WorkVector.uniform(4 * 1024 * 1024),
     .workspace = 1024 * 1024,
     .events = 32,
 };
@@ -1560,7 +1525,7 @@ fn dependencyAllocationScenario(allocator: std.mem.Allocator, foreign: bool) !vo
     try std.testing.expectEqual(published + 1, owner.publicationCount());
 }
 
-const test_pipeline = [_]record.Version{.{ .name = "producer", .version = 1 }};
+const test_pipeline = [_]vocabulary.Version{.{ .name = "producer", .version = 1 }};
 
 fn runTestProducer(builder: *Builder) !void {
     const work = builder.accounting();
@@ -1580,18 +1545,18 @@ fn runTestProducer(builder: *Builder) !void {
 }
 
 const WorkObservation = struct {
-    outcome: receipt.Outcome,
-    charged: receipt.WorkVector,
-    executed: receipt.Executed,
+    outcome: vocabulary.Outcome,
+    charged: vocabulary.WorkVector,
+    executed: vocabulary.Executed,
 
-    fn from(work: receipt.WorkReceiptV1) WorkObservation {
+    fn from(work: vocabulary.WorkReceiptV1) WorkObservation {
         return .{ .outcome = work.outcome, .charged = work.charged, .executed = work.executed };
     }
 };
 
 const TestCandidate = union(enum) { cold, warm: *const Revision, restored: []const u8 };
 
-fn workAttempt(budget: receipt.Limits, candidate: TestCandidate) !WorkObservation {
+fn workAttempt(budget: vocabulary.Limits, candidate: TestCandidate) !WorkObservation {
     const owner = try Store.create(std.testing.allocator, test_limits);
     defer owner.release();
     const kind = try owner.register(testContract());
@@ -1653,7 +1618,7 @@ fn checkWorkspaceCandidate(candidate: *const Revision, request: WorkspaceReuseCa
     input.inputs.pipeline = &test_pipeline;
     var budget = test_work;
     budget.workspace = request.workspace;
-    budget.allowance = receipt.WorkVector.uniform(8 * 1024 * 1024);
+    budget.allowance = vocabulary.WorkVector.uniform(8 * 1024 * 1024);
     const builder = try owner.begin(input, budget);
     var open = true;
     defer if (open) {

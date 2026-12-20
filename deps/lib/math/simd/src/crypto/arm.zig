@@ -1,18 +1,3 @@
-//! Arm lowering of the crypto operations: FEAT_AES for the AES operations,
-//! and the 64-bit PMULL and PMULL2 of FEAT_PMULL for carryless
-//! multiplication.
-//!
-//! AESE and AESD add their key before ShiftRows and SubBytes, while the x86
-//! semantics these operations follow add the round key last. As Highway's
-//! NEON target does, each round issues AESE or AESD with a zero key, followed
-//! directly by AESMC or AESIMC so that cores which fuse the pair can, and adds
-//! the round key afterward. Arm has no key-generation instruction, so
-//! AESKeyGenAssist takes Highway's formulation through AESLastRound.
-//!
-//! PMULL multiplies the lower u64 lanes of two registers and PMULL2 the upper
-//! ones, each into a 128-bit product with its low half in the lower lane, as
-//! Highway's NEON CLMulLower and CLMulUpper and std.crypto's GHASH issue them.
-
 const block = @import("block.zig");
 
 const Block = @Vector(block.block_bytes, u8);

@@ -1,7 +1,6 @@
 const std = @import("std");
 const base = @import("base.zig");
 const registry_entry = @import("entry.zig");
-const format = @import("../root.zig").format;
 const IrType = @import("../root.zig").Type;
 
 const InterfaceId = base.InterfaceId;

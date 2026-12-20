@@ -1,5 +1,7 @@
 const std = @import("std");
-const sys = @import("../root.zig");
+const allocator_mod = @import("../mem/allocator.zig");
+const net = @import("../net/ops.zig");
+const time = @import("../time/time.zig");
 
 pub const AcceptError = error{
     Canceled,
@@ -35,6 +37,9 @@ pub const SendError = error{
     BrokenPipe,
     ConnectionResetByPeer,
     MessageTooLarge,
+    HostUnreachable,
+    NetworkUnreachable,
+    AccessDenied,
     Unexpected,
 };
 
@@ -45,36 +50,21 @@ pub const WriteError = error{
     Unexpected,
 };
 
-/// Record of one UDP message that arrived, read once a UDP receive completes to
-/// learn who sent the message and whether all of it arrived. A caller hands a
-/// buffer to the event loop when it arms a receive. The payload byte count
-/// reports what landed in that armed buffer and stops at its length, and a
-/// separate flag reports whether the message ran past the end of it. On Linux
-/// the flag is exact, because the kernel reports the message's full length and
-/// the receive compares it against the buffer length, while on every other host
-/// the flag is set whenever the byte count equals the armed buffer's length, so
-/// a message that exactly fills the buffer reports as truncated.
 pub const Datagram = struct {
-    address: sys.net.IpAddress,
+    address: net.IpAddress,
     bytes: usize,
     truncated: bool,
 };
 
 pub const Options = struct {
     entries: u32 = 256,
-    allocator: std.mem.Allocator = sys.allocator.processAllocator(),
-    awake_clock: sys.time.AwakeClock = .system(),
+    allocator: std.mem.Allocator = allocator_mod.processAllocator(),
+    awake_clock: time.AwakeClock = .system(),
 };
 
 pub const RunMode = enum {
-    /// Dispatch one readiness batch without waiting. Due timers run in deadline
-    /// and slot order, followed by ready descriptors in slot order.
     no_wait,
-    /// Wait for readiness or the earliest timer, then dispatch one batch.
-    /// Each surviving completion fires at most once; rearms wait for the next
-    /// batch, and callback mutations invalidate the affected pending callback.
     once,
-    /// Repeat readiness batches until every completion is disarmed.
     until_done,
 };
 
@@ -85,6 +75,7 @@ pub const CallbackAction = enum {
 
 pub const PollEvent = enum {
     read,
+    write,
 };
 
 pub const ReadBuffer = union(enum) {

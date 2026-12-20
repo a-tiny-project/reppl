@@ -1,4 +1,3 @@
-const fixture = @import("../fixture/root.zig");
 const std = @import("std");
 const source = @import("root.zig");
 const verification = @import("verification/root.zig");
@@ -7,8 +6,6 @@ const Allocator = std.mem.Allocator;
 
 pub const VerificationError = verification.Error;
 
-/// Owns verified semantic partitions, logical boundaries, call sites, and provenance.
-/// Physical placement and runtime state are deliberately absent from this product.
 pub const PartitionedModule = struct {
     allocator: Allocator,
     name: []const u8,
@@ -69,8 +66,8 @@ pub const PartitionedModule = struct {
 
     pub fn addPartition(self: *PartitionedModule, spec: source.PartitionSpec) (Allocator.Error || VerificationError)!void {
         if (self.partition(spec.id) != null) return error.DuplicatePartition;
-        for (spec.inputs) |id| if (self.boundary(id) == null) return error.MissingBoundary;
-        for (spec.outputs) |id| if (self.boundary(id) == null) return error.MissingBoundary;
+        for (spec.inputs) |id| if (self.boundary(id.boundary) == null) return error.MissingBoundary;
+        for (spec.outputs) |id| if (self.boundary(id.boundary) == null) return error.MissingBoundary;
         try verification.verifyPartitionSpec(self, spec);
         var partition_value = try source.Partition.init(self.allocator, spec);
         errdefer partition_value.deinit(self.allocator);

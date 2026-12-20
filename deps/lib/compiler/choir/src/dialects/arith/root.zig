@@ -1,11 +1,9 @@
-const ir = @import("../../core/root.zig");
+const ir = @import("core");
 const rewrite = ir.rewrite;
-const egraph = @import("../../egraph/root.zig");
 
 pub const types = @import("types.zig");
 pub const folds = @import("folds.zig");
 pub const patterns = @import("patterns.zig");
-pub const rules = @import("rules.zig");
 pub const scalar = @import("scalar.zig");
 pub const eval = @import("eval.zig");
 pub const effects = @import("effects.zig");
@@ -24,12 +22,14 @@ pub const scalarTypeName = types.scalarTypeName;
 pub const scalarTypeSuffix = types.scalarTypeSuffix;
 pub const scalarKindFromTypeName = types.scalarKindFromTypeName;
 pub const scalarKindFromType = types.scalarKindFromType;
+pub const elementKindFromType = types.elementKindFromType;
 pub const scalarKindFromSuffix = types.scalarKindFromSuffix;
 pub const scalarKindIsInteger = types.scalarKindIsInteger;
 pub const scalarKindIsSignedInteger = types.scalarKindIsSignedInteger;
 pub const scalarKindIsUnsignedInteger = types.scalarKindIsUnsignedInteger;
 pub const scalarKindIsFloat = types.scalarKindIsFloat;
 pub const scalarBitWidth = types.scalarBitWidth;
+pub const canonicalNanBits = types.canonicalNanBits;
 pub const vectorTypeName = types.vectorTypeName;
 pub const vectorTypeNameForElement = types.vectorTypeNameForElement;
 pub const parseVectorTypeName = types.parseVectorTypeName;
@@ -37,7 +37,6 @@ pub const CmpPredicate = predicate.CmpPredicate;
 pub const ArithDialect = ops.ArithDialect;
 
 const pattern_set = patterns.Patterns(ArithDialect);
-const rule_set = rules.Rules(ArithDialect);
 pub const canonicalization_patterns = pattern_set.canonicalization_patterns;
 
 pub const spec = ir.dialects.dialectSpec(ArithDialect, .{
@@ -52,7 +51,3 @@ pub const spec = ir.dialects.dialectSpec(ArithDialect, .{
         .{ .id = ir.interfaces.Evaluatable.id, .fallback = eval.fallback },
     },
 });
-
-pub fn populateEGraphRules(rewrite_set: *egraph.RewriteSet) anyerror!void {
-    try rule_set.populateEGraphRules(rewrite_set);
-}

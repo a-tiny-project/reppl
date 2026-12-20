@@ -1,0 +1,15 @@
+.{
+    .name = .cursor,
+    .version = "26.11.0",
+    .fingerprint = 0xc57f6a8ee92df975,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .build_api = .{ .path = "../../../build/api" },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "build",
+        "src",
+    },
+}

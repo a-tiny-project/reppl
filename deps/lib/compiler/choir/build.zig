@@ -5,6 +5,7 @@ const graph = @import("build/root.zig");
 pub const Configuration = graph.Configuration;
 pub const Inputs = graph.Inputs;
 pub const createModule = graph.createModule;
+pub const createBackendsTestModule = graph.createBackendsTestModule;
 pub const resolveRequested = graph.resolveRequested;
 pub const profilingConfiguration = graph.profilingConfiguration;
 

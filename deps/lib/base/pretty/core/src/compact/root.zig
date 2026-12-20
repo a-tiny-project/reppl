@@ -1,6 +1,3 @@
-//! Bounded tables for compact terminal and agent output.
-//! `Table` retains caller-sized storage; `table` returns one caller-owned allocation.
-
 const cap = @import("cap.zig");
 const table_mod = @import("table.zig");
 

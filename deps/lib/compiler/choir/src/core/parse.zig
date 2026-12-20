@@ -1,6 +1,6 @@
 const std = @import("std");
-const alloc_arena = @import("alloc_arena");
 
+const attribute_module = @import("attribute.zig");
 const Attribute = @import("attribute.zig").Attribute;
 const context_mod = @import("context/root.zig");
 const Context = context_mod.Context;
@@ -10,7 +10,6 @@ const Operation = @import("operation/root.zig").Operation;
 const Region = @import("region.zig").Region;
 const Type = @import("type.zig").Type;
 const Value = @import("value.zig").Value;
-const dump = @import("dump.zig");
 const interfaces = @import("interfaces/root.zig");
 
 pub const ParseError = error{
@@ -62,7 +61,6 @@ pub fn operation(ctx: *Context, text: []const u8) anyerror!*Operation {
     return source(ctx, .{ .name = "<string>", .text = text });
 }
 
-/// Parses named text with Context-owned filenames and half-open byte ranges.
 pub fn source(ctx: *Context, input: Source) anyerror!*Operation {
     var parser = try Parser.init(ctx, input);
     defer parser.deinit();
@@ -342,7 +340,7 @@ const Parser = struct {
 
     fn parseAttributes(self: *Parser, attrs: *std.ArrayListUnmanaged(NamedAttribute)) !void {
         try self.expectByte('{');
-        self.skipSpaces();
+        self.skipBlankLines();
         if (self.consumeByte('}')) return;
 
         while (true) {
@@ -355,10 +353,10 @@ const Parser = struct {
                 .name = name,
                 .value = attr,
             });
-            self.skipSpaces();
+            self.skipBlankLines();
             if (self.consumeByte('}')) return;
             try self.expectByte(',');
-            self.skipSpaces();
+            self.skipBlankLines();
         }
     }
 
@@ -412,25 +410,32 @@ const Parser = struct {
 
     fn parseSymbolRefAttr(self: *Parser) !Attribute {
         try self.expectByte('@');
-        const root = try self.parseSymbolSegment();
+        var owned: std.ArrayListUnmanaged([]u8) = .empty;
+        defer {
+            for (owned.items) |segment| self.allocator.free(segment);
+            owned.deinit(self.allocator);
+        }
+        const root = try self.parseSymbolSegment(&owned);
         var nested: std.ArrayListUnmanaged([]const u8) = .empty;
         defer nested.deinit(self.allocator);
 
         while (self.consumeLiteral("::")) {
             try self.expectByte('@');
-            try nested.append(self.allocator, try self.parseSymbolSegment());
+            try nested.append(self.allocator, try self.parseSymbolSegment(&owned));
         }
 
         return try self.ctx.getSymbolRefAttr(root, nested.items);
     }
 
-    fn parseSymbolSegment(self: *Parser) ![]const u8 {
-        const start = self.index;
-        while (!self.atEnd()) {
-            const byte = self.peekByte();
-            if (byte == ':' or byte == ',' or byte == '}' or byte == ']' or byte == ')' or byte == ' ' or byte == '\t' or byte == '\r' or byte == '\n') break;
-            self.index += 1;
+    fn parseSymbolSegment(self: *Parser, owned: *std.ArrayListUnmanaged([]u8)) ![]const u8 {
+        if (!self.atEnd() and self.peekByte() == '"') {
+            const segment = try self.parseStringAlloc();
+            errdefer self.allocator.free(segment);
+            try owned.append(self.allocator, segment);
+            return segment;
         }
+        const start = self.index;
+        while (!self.atEnd() and !attribute_module.symbolSegmentEnds(self.peekByte())) self.index += 1;
         const segment = self.text[start..self.index];
         if (segment.len == 0) return ParseError.InvalidAttribute;
         return segment;
@@ -559,6 +564,12 @@ const Parser = struct {
                 'n' => '\n',
                 'r' => '\r',
                 't' => '\t',
+                'x' => blk: {
+                    if (self.text.len - self.index < 2) return ParseError.ExpectedString;
+                    const high = std.fmt.charToDigit(self.nextByte(), 16) catch return ParseError.ExpectedString;
+                    const low = std.fmt.charToDigit(self.nextByte(), 16) catch return ParseError.ExpectedString;
+                    break :blk (high << 4) | low;
+                },
                 else => return ParseError.ExpectedString,
             });
         }
@@ -632,8 +643,16 @@ const Parser = struct {
 
     fn peekRegionStart(self: *const Parser) bool {
         if (self.peekByte() != '{') return false;
-        const next = self.index + 1;
-        return next < self.text.len and self.text[next] == '\n';
+        var next = self.index + 1;
+        if (next == self.text.len or self.text[next] != '\n') return false;
+        while (next < self.text.len) : (next += 1) {
+            switch (self.text[next]) {
+                ' ', '\t', '\r', '\n' => {},
+                '^', '}' => return true,
+                else => return false,
+            }
+        }
+        return false;
     }
 
     fn skipBlankLines(self: *Parser) void {

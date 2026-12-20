@@ -1,25 +1,20 @@
-//! CPU scheduling priority of the calling thread and the children it spawns.
-
 const std = @import("std");
 const builtin = @import("builtin");
 
 const linux = std.os.linux;
 const native_os = builtin.os.tag;
 
-/// The largest niceness POSIX schedulers accept. Larger is lower priority.
 pub const niceness_max: u8 = 19;
+pub const niceness_min: i8 = -20;
 
 pub const PriorityError = error{
     UnsupportedPlatform,
     Unexpected,
 };
 
-/// Returns the calling thread's niceness, from -20 to 19.
-/// Linux keeps niceness per thread; Darwin keeps it per process.
 pub fn currentNiceness() PriorityError!i8 {
     switch (native_os) {
         .linux => {
-            // The raw syscall returns 20 - niceness, so a success is 1 to 40.
             const rc = linux.syscall2(.getpriority, process_scope, 0);
             if (linux.errno(rc) != .SUCCESS) return error.Unexpected;
             const encoded: isize = @bitCast(rc);
@@ -27,7 +22,6 @@ pub fn currentNiceness() PriorityError!i8 {
             return @intCast(20 - encoded);
         },
         .macos => {
-            // -1 is a valid niceness, so only a changed errno reports failure.
             std.c._errno().* = 0;
             const value = darwin.getpriority(process_scope, 0);
             if (std.c._errno().* != 0) return error.Unexpected;
@@ -38,12 +32,46 @@ pub fn currentNiceness() PriorityError!i8 {
     }
 }
 
-/// Lowers the calling thread's CPU priority to `niceness`, which threads and
-/// children it later creates inherit. Threads that already exist keep theirs
-/// on Linux, so call it before the process starts any.
-/// It never raises priority: at or above `niceness` already, it changes
-/// nothing. Raising needs a privilege an unprivileged caller lacks, so the
-/// call cannot fail for want of one.
+pub const NicenessError = error{
+    UnsupportedPlatform,
+    ProcessNotFound,
+    AccessDenied,
+    PermissionDenied,
+    InvalidArgument,
+    Unexpected,
+};
+
+pub fn nicenessOf(process_id: i32) NicenessError!i8 {
+    if (comptime native_os != .linux) return error.UnsupportedPlatform;
+    const rc = linux.syscall2(.getpriority, process_scope, processArgument(process_id));
+    try nicenessFailure(rc);
+    const encoded: isize = @bitCast(rc);
+    if (encoded < 1 or encoded > 40) return error.Unexpected;
+    return @intCast(20 - encoded);
+}
+
+pub fn setNicenessOf(process_id: i32, niceness: i8) NicenessError!void {
+    if (comptime native_os != .linux) return error.UnsupportedPlatform;
+    if (niceness < niceness_min or niceness > niceness_max) return error.InvalidArgument;
+    const value: usize = @bitCast(@as(isize, niceness));
+    try nicenessFailure(linux.syscall3(.setpriority, process_scope, processArgument(process_id), value));
+}
+
+fn processArgument(process_id: i32) usize {
+    return @bitCast(@as(isize, process_id));
+}
+
+fn nicenessFailure(rc: usize) NicenessError!void {
+    return switch (linux.errno(rc)) {
+        .SUCCESS => {},
+        .SRCH => error.ProcessNotFound,
+        .ACCES => error.AccessDenied,
+        .PERM => error.PermissionDenied,
+        .INVAL => error.InvalidArgument,
+        else => error.Unexpected,
+    };
+}
+
 pub fn lowerPriority(niceness: u8) PriorityError!void {
     std.debug.assert(niceness <= niceness_max);
     const current = try currentNiceness();
@@ -61,11 +89,19 @@ pub fn lowerPriority(niceness: u8) PriorityError!void {
     std.debug.assert(try currentNiceness() == niceness);
 }
 
-/// `PRIO_PROCESS` on Linux and Darwin. With id 0 it names the caller: the
-/// calling thread on Linux, the process on Darwin.
+pub fn backgroundThread() PriorityError!void {
+    switch (native_os) {
+        .linux => try lowerPriority(niceness_max),
+        .macos => if (darwin.setpriority(darwin.thread_scope, 0, darwin.background) != 0) return error.Unexpected,
+        else => return error.UnsupportedPlatform,
+    }
+}
+
 const process_scope = 0;
 
 const darwin = struct {
+    const thread_scope = 3;
+    const background = 0x1000;
     extern "c" fn getpriority(which: c_int, who: c_uint) c_int;
     extern "c" fn setpriority(which: c_int, who: c_uint, priority: c_int) c_int;
 };
@@ -76,19 +112,14 @@ fn lowerAndFork(outcome: *anyerror!void) void {
 
 fn lowerAndForkChecked() !void {
     const before = try currentNiceness();
-    // A runner below niceness 0 has no unsigned target here, and one already
-    // at the floor of priority has nothing left to lower.
     if (before < 0 or before == niceness_max) return error.SkipZigTest;
     const target: u8 = @intCast(@min(@as(i16, before) + 3, niceness_max));
     try lowerPriority(target);
     try std.testing.expectEqual(@as(i8, @intCast(target)), try currentNiceness());
-    // A request above the current priority changes nothing.
     try lowerPriority(@intCast(@max(before, 0)));
     try std.testing.expectEqual(@as(i8, @intCast(target)), try currentNiceness());
-    // A child forked after the call runs at the lowered priority. It reports
-    // its niceness as its exit status.
-    const forked = linux.fork();
-    if (linux.errno(forked) != .SUCCESS) return error.ForkFailed;
+    const forked = std.posix.system.fork();
+    if (std.posix.errno(forked) != .SUCCESS) return error.ForkFailed;
     if (forked == 0) {
         const observed = currentNiceness() catch linux.exit(255);
         linux.exit(observed);
@@ -99,4 +130,12 @@ fn lowerAndForkChecked() !void {
     const status: u32 = @bitCast(raw_status);
     try std.testing.expect(linux.W.IFEXITED(status));
     try std.testing.expectEqual(target, linux.W.EXITSTATUS(status));
+}
+
+fn backgroundAndRead(seen: *anyerror!i8) void {
+    backgroundThread() catch |err| {
+        seen.* = err;
+        return;
+    };
+    seen.* = currentNiceness();
 }

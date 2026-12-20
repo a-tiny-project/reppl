@@ -7,7 +7,6 @@ const cfg = @import("cfg.zig");
 pub const Block = struct {
     allocator: std.mem.Allocator,
 
-    /// Values keep their addresses until the block is deinitialized.
     arguments: std.ArrayList(*Value),
 
     argument_locations: std.ArrayList(Location),

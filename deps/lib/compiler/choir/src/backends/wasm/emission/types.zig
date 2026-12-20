@@ -1,7 +1,7 @@
 const std = @import("std");
 const binary = @import("../binary/root.zig");
-const ir = @import("../../../core/root.zig");
-const dialects = @import("../../../dialects/root.zig");
+const ir = @import("core");
+const dialects = @import("dialects");
 
 const MemrefDialect = dialects.MemrefDialect;
 

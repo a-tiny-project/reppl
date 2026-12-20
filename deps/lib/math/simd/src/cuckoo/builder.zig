@@ -608,14 +608,14 @@ fn expectDefaultBuild(key_count: usize, epsilon: f64) !void {
     const permutation = simd.hash.Triple32.initSeed(&engine, 0);
     for (keys, 0..) |*key, key_index| {
         key.* = permutation.hash(@intCast(key_index));
-        if (key.* == simd.DefaultCuckoo.empty_key) key.* = 0;
+        if (key.* == simd.cuckoo.DefaultCuckoo.empty_key) key.* = 0;
     }
-    const scratch_len = try simd.cuckooScratchLen(key_count, epsilon, .hopcroft_karp);
-    const slots_len = try simd.cuckooSlotsLen(key_count, epsilon);
+    const scratch_len = try simd.cuckoo.cuckooScratchLen(key_count, epsilon, .hopcroft_karp);
+    const slots_len = try simd.cuckoo.cuckooSlotsLen(key_count, epsilon);
     try std.testing.expect(scratch_len <= default_test_scratch.len);
     try std.testing.expect(slots_len <= default_test_slots.len);
     var stats: CuckooBuildStats = .{};
-    const table = try simd.buildCuckoo(
+    const table = try simd.cuckoo.buildCuckoo(
         default_test_scratch[0..scratch_len],
         default_test_slots[0..slots_len],
         keys,

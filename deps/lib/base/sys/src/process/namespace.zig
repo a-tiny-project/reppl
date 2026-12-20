@@ -1,33 +1,11 @@
-//! Linux descendant containment gives a caller one kill that reaches a whole
-//! process tree: a child is forked as the init process of a new PID namespace,
-//! the *PID namespace init*, so killing or exiting it ends everything below it.
-//! The caller's filesystem namespace is left as it was, so its mounts stay
-//! shared with the child.
-
 const std = @import("std");
 const builtin = @import("builtin");
-const sys = @import("../root.zig");
-const process = @import("root.zig");
+const fd = @import("../fs/fd.zig");
+const time = @import("../time/time.zig");
+const process = @import("control.zig");
 
 const linux = std.os.linux;
 
-/// Forks a child that is process id 1 inside a new PID namespace and a new user
-/// namespace, preserving the caller's real and effective user and group
-/// identity through an identity map, while on the parent side the call yields
-/// the child's process id as the host numbers it. Killing or exiting that child
-/// kills the namespace's descendants, including processes that create new
-/// sessions. The child arms the parent-death signal, which delivers `SIGKILL`
-/// to a child when its parent exits, and no-new-privileges, which stops a later
-/// exec from gaining privileges, such as through a setuid binary, while the
-/// parent waits for both over a socket pair before the call returns. The child
-/// keeps every mount the caller had, procfs among them, so a numeric path under
-/// `/proc` read inside the child resolves against the caller's process
-/// numbering, and only a program whose behavior under that mismatch is known
-/// belongs beneath this call. The child carries the same restriction any forked
-/// child carries: it reaches an exec or an exit while touching none of the
-/// runtime locks it inherited. A caller whose real and effective identity
-/// differ fails with `NamespaceIdentityUnavailable`, and a host outside Linux
-/// on x86-64 and aarch64 fails with `UnsupportedPlatform`.
 pub fn forkContained() !process.ForkResult {
     if (comptime builtin.os.tag != .linux) return error.UnsupportedPlatform;
     if (comptime builtin.cpu.arch != .x86_64 and builtin.cpu.arch != .aarch64) {
@@ -38,7 +16,7 @@ pub fn forkContained() !process.ForkResult {
     if (uid != linux.geteuid() or gid != linux.getegid()) {
         return error.NamespaceIdentityUnavailable;
     }
-    var channel: [2]sys.fd.Descriptor = undefined;
+    var channel: [2]fd.Descriptor = undefined;
     const channel_result = linux.socketpair(
         linux.AF.UNIX,
         linux.SOCK.SEQPACKET | linux.SOCK.CLOEXEC,
@@ -81,18 +59,7 @@ pub fn forkContained() !process.ForkResult {
     return .{ .parent = child };
 }
 
-/// Gives a forked, single-threaded child a private view in which `target`
-/// names the directory that `source` holds, then makes `target` its working
-/// directory. The child enters a new user namespace that maps only its own
-/// user and group, and a new mount namespace whose mounts stop propagating to
-/// the caller's. In that namespace it binds `source` over `target`. Nothing
-/// outside the child sees the bind: the caller's `target` stays the directory
-/// it was, and the bind goes away when the last process in the namespace
-/// exits. The source stays reachable by its own path in both views. The child
-/// holds its namespace capabilities only until its next exec, so this call
-/// comes before the exec it prepares. A host whose kernel refuses an
-/// unprivileged user namespace fails with `NamespacePermissionDenied`.
-pub fn enterBoundDirectory(source: sys.fd.Descriptor, target: [*:0]const u8) !void {
+pub fn enterBoundDirectory(source: fd.Descriptor, target: [*:0]const u8) !void {
     if (comptime builtin.os.tag != .linux) return error.UnsupportedPlatform;
     std.debug.assert(source >= 0);
     std.debug.assert(target[0] == '/');
@@ -101,9 +68,6 @@ pub fn enterBoundDirectory(source: sys.fd.Descriptor, target: [*:0]const u8) !vo
     if (uid != linux.geteuid() or gid != linux.getegid()) {
         return error.NamespaceIdentityUnavailable;
     }
-    // A descriptor names its mount in the caller's namespace, which a bind in
-    // the new one refuses. The working directory moves to the new namespace's
-    // copy of its mount at unshare, so the bind reads the source from there.
     if (linux.errno(linux.fchdir(source)) != .SUCCESS) return error.NamespaceDirectoryFailed;
     switch (linux.errno(linux.unshare(linux.CLONE.NEWUSER | linux.CLONE.NEWNS))) {
         .SUCCESS => {},
@@ -124,6 +88,24 @@ pub fn enterBoundDirectory(source: sys.fd.Descriptor, target: [*:0]const u8) !vo
     if (linux.errno(linux.chdir(target)) != .SUCCESS) return error.NamespaceDirectoryFailed;
 }
 
+pub fn leaveNetwork() !void {
+    if (comptime builtin.os.tag != .linux) return error.UnsupportedPlatform;
+    const uid = linux.getuid();
+    const gid = linux.getgid();
+    if (uid != linux.geteuid() or gid != linux.getegid()) {
+        return error.NamespaceIdentityUnavailable;
+    }
+    switch (linux.errno(linux.unshare(linux.CLONE.NEWUSER | linux.CLONE.NEWNET))) {
+        .SUCCESS => {},
+        .PERM, .ACCES => return error.NamespacePermissionDenied,
+        .NOMEM, .NOSPC, .USERS => return error.SystemResources,
+        else => return error.NamespaceCreationFailed,
+    }
+    try mapOwnIdentity("uid_map", uid);
+    try writeOwnControl("setgroups", "deny");
+    try mapOwnIdentity("gid_map", gid);
+}
+
 fn mapOwnIdentity(comptime name: []const u8, identity: u32) !void {
     var bytes: [32]u8 = undefined;
     const mapping = try std.fmt.bufPrint(&bytes, "{d} {d} 1\n", .{ identity, identity });
@@ -134,15 +116,15 @@ fn mapOwnIdentity(comptime name: []const u8, identity: u32) !void {
 fn writeOwnControl(comptime name: []const u8, bytes: []const u8) !void {
     std.debug.assert(bytes.len > 0);
     std.debug.assert(bytes.len <= 32);
-    const descriptor = try sys.fd.openAtZ(std.posix.AT.FDCWD, "/proc/self/" ++ name, .{
+    const descriptor = try fd.openAtZ(std.posix.AT.FDCWD, "/proc/self/" ++ name, .{
         .ACCMODE = .WRONLY,
         .CLOEXEC = true,
     }, 0);
-    defer sys.fd.close(descriptor);
-    if (try sys.fd.write(descriptor, bytes) != bytes.len) return error.NamespaceMappingFailed;
+    defer fd.close(descriptor);
+    if (try fd.write(descriptor, bytes) != bytes.len) return error.NamespaceMappingFailed;
 }
 
-fn childReady(channel: sys.fd.Descriptor) !void {
+fn childReady(channel: fd.Descriptor) !void {
     std.debug.assert(channel >= 0);
     const death_signal = linux.prctl(
         @backingInt(linux.PR.SET_PDEATHSIG),
@@ -161,15 +143,15 @@ fn childReady(channel: sys.fd.Descriptor) !void {
     try receiveReady(channel);
 }
 
-fn receiveReady(descriptor: sys.fd.Descriptor) !void {
+fn receiveReady(descriptor: fd.Descriptor) !void {
     std.debug.assert(descriptor >= 0);
     var marker: [1]u8 = undefined;
-    if (try sys.fd.read(descriptor, &marker) != 1 or marker[0] != 1) {
+    if (try fd.read(descriptor, &marker) != 1 or marker[0] != 1) {
         return error.NamespaceLaunchFailed;
     }
 }
 
-fn sendReady(descriptor: sys.fd.Descriptor) !void {
+fn sendReady(descriptor: fd.Descriptor) !void {
     std.debug.assert(descriptor >= 0);
     const marker = [1]u8{1};
     const sent = linux.sendto(
@@ -199,23 +181,23 @@ fn writeControl(child: process.ProcessId, comptime name: []const u8, bytes: []co
     std.debug.assert(bytes.len <= 32);
     var path: [64]u8 = undefined;
     const name_z = try std.fmt.bufPrintSentinel(&path, "/proc/{d}/{s}", .{ child, name }, 0);
-    const descriptor = try sys.fd.openAtZ(std.posix.AT.FDCWD, name_z, .{
+    const descriptor = try fd.openAtZ(std.posix.AT.FDCWD, name_z, .{
         .ACCMODE = .WRONLY,
         .CLOEXEC = true,
     }, 0);
-    defer sys.fd.close(descriptor);
-    if (try sys.fd.write(descriptor, bytes) != bytes.len) return error.NamespaceMappingFailed;
+    defer fd.close(descriptor);
+    if (try fd.write(descriptor, bytes) != bytes.len) return error.NamespaceMappingFailed;
 }
 
-fn closeDescriptor(descriptor: *sys.fd.Descriptor) void {
-    if (descriptor.* >= 0) sys.fd.close(descriptor.*);
+fn closeDescriptor(descriptor: *fd.Descriptor) void {
+    if (descriptor.* >= 0) fd.close(descriptor.*);
     descriptor.* = -1;
 }
 
-fn parentDeathWitness(ready: sys.fd.Descriptor) !void {
+fn parentDeathWitness(ready: fd.Descriptor) !void {
     switch (try forkContained()) {
         .parent => |child| {
-            sys.fd.close(ready);
+            fd.close(ready);
             _ = try process.waitDirect(child);
         },
         .child => {
@@ -223,10 +205,10 @@ fn parentDeathWitness(ready: sys.fd.Descriptor) !void {
                 .parent => {},
                 .child => {
                     if (linux.errno(linux.setsid()) != .SUCCESS) process.exit(91);
-                    if (try sys.fd.write(ready, &.{1}) != 1) process.exit(92);
+                    if (try fd.write(ready, &.{1}) != 1) process.exit(92);
                 },
             }
-            sys.time.sleepMilliseconds(6000);
+            time.sleepMilliseconds(6000);
             process.exit(0);
         },
     }

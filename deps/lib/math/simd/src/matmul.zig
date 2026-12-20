@@ -1,4 +1,3 @@
-const std = @import("std");
 const bfloat = @import("bfloat.zig");
 
 pub fn perBlock2x2MatMul(

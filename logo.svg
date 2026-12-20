@@ -1,4 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="RePPL: a torii gate whose portal holds two opposed lambdas">
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  width="128"
+  height="128"
+  viewBox="0 0 128 128"
+  role="img"
+  aria-label="RePPL: a torii gate whose portal holds two opposed lambdas"
+>
   <style>
     .i { fill: #111315; }
     .r { fill: #c9361a; }
@@ -10,6 +17,12 @@
       .t { fill: #3fb8b8; }
     }
   </style>
-  <path class="i" d="M64 50L36 50L32 112L64 112C60 104 56 90 64 80C72 70 68 56 64 50ZM44 66L48 66L50.4 74.4L56 66L60 66L52 80L56 94L52 94ZM72 66L76 66L84 94L80 94L77.6 85.6L72 94L68 94L76 80Z"/>
-  <path class="r" d="M8 20L120 20L112 34L16 34ZM20 42L108 42L108 50L20 50ZM26 50L36 50L32 112L20 112ZM92 50L102 50L108 112L96 112Z"/>
+  <path
+    class="i"
+    d="M64 50L36 50L32 112L64 112C60 104 56 90 64 80C72 70 68 56 64 50ZM44 66L48 66L50.4 74.4L56 66L60 66L52 80L56 94L52 94ZM72 66L76 66L84 94L80 94L77.6 85.6L72 94L68 94L76 80Z"
+  />
+  <path
+    class="r"
+    d="M8 20L120 20L112 34L16 34ZM20 42L108 42L108 50L20 50ZM26 50L36 50L32 112L20 112ZM92 50L102 50L108 112L96 112Z"
+  />
 </svg>

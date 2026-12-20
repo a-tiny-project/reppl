@@ -66,13 +66,10 @@ pub const FlatFitWriter = struct {
     }
 };
 
-/// Active Doc nodes, root included. Sampled production constructors reach14;
-/// 64 gives more than four times that observed depth in a small built-in preset.
-/// Flagship callers still need to select their own limits and storage explicitly.
 pub const default_render_depth: u32 = 64;
 
 const Mode = enum { flat, broken };
-const Phase = enum { enter, children, waiting, restore_style };
+const Phase = enum { enter, children, waiting, restore_style, restore_link };
 const RenderFrame = struct {
     doc: *const Doc,
     child_cursor: usize = 0,
@@ -80,6 +77,7 @@ const RenderFrame = struct {
     mode: Mode = .broken,
     phase: Phase = .enter,
     previous_style: ?Style = null,
+    previous_link: ?[]const u8 = null,
 };
 const FitFrame = struct {
     doc: *const Doc,
@@ -127,8 +125,6 @@ pub fn workspaceLayout(depth: u32) Error!WorkspaceLayout {
     };
 }
 
-/// Bytes for depth render frames plus depth simultaneously live fit frames.
-/// The caller aligns the region to workspace_alignment and borrows it exclusively.
 pub fn workspaceBytes(depth: u32) Error!usize {
     return std.math.cast(
         usize,
@@ -136,8 +132,6 @@ pub fn workspaceBytes(depth: u32) Error!usize {
     ) orelse error.RenderWorkspaceSizeOverflow;
 }
 
-/// Reconstructs built-in numeric evidence and root context after depth rejection.
-/// A supplied workspace has its own last_failure and is rejected by this helper.
 pub fn builtinDepthFailure(doc: Doc, workspace: ?*Workspace) Error!RenderFailure {
     if (workspace != null) return error.RenderFailureRequiresBuiltin;
     return .{
@@ -152,10 +146,6 @@ pub fn builtinDepthFailure(doc: Doc, workspace: ?*Workspace) Error!RenderFailure
     };
 }
 
-/// Keeps the allocating entrypoint's error contract. Depth alone grows caller-
-/// allocated traversal storage before output; it is never a policy refusal here.
-/// OutOfMemory includes an unrepresentable workspace or exhausted u32 depth domain,
-/// as well as physical allocation failure. Bounded callers receive typed limits.
 pub const AllocError = error{ OutOfMemory, IndentationOverflow, WriteFailed };
 
 pub fn renderAlloc(
@@ -180,9 +170,6 @@ pub fn renderAlloc(
     return try out.toOwnedSlice();
 }
 
-// Exactly26 heap capacities follow D64: 128 through2^31, then maxInt(u32).
-// A freeing allocator retains at most one workspace at a time. An arena may
-// retain the sum of all26 allocations even though every attempted region is freed.
 fn renderGrowing(
     allocator: std.mem.Allocator,
     writer: *std.Io.Writer,
@@ -227,9 +214,8 @@ fn nextAllocDepth(depth: u32) ?u32 {
 fn allocatingError(err: WriteError) AllocError {
     return switch (err) {
         error.IndentationOverflow => error.IndentationOverflow,
-        // Preserve the writer's error even when its drain failed to allocate.
         error.WriteFailed => error.WriteFailed,
-        else => unreachable, // Internally owned regions satisfy every shape invariant.
+        else => unreachable,
     };
 }
 
@@ -276,8 +262,6 @@ pub fn writeBoundedWithState(
     _ = try executeWorkspace(true, writer, doc, options, state, workspace, sink, true);
 }
 
-/// Checks every occurrence before writer mutation and returns maximum active depth.
-/// Cycles are rejected by the depth ceiling, not diagnosed as cycles.
 pub fn preflight(doc: Doc, options: LayoutOptions) Error!u32 {
     return executeBuiltin(false, null, doc, options, .{}, null);
 }
@@ -290,8 +274,6 @@ fn ExecutionError(comptime output: bool) type {
     return if (output) WriteError else Error;
 }
 
-// Only this out-of-line branch owns the built-in arrays. Supplied and grown
-// storage call executeWorkspace directly, without reserving the built-in region.
 noinline fn executeBuiltin(
     comptime output: bool,
     writer: ?*std.Io.Writer,
@@ -340,6 +322,8 @@ fn executeWorkspace(
             .writer = writer.?,
             .width = options.width,
             .color = options.color,
+            .palette = options.palette,
+            .hyperlinks = options.hyperlinks,
             .col = state.column,
             .frames = frames,
         };
@@ -480,7 +464,7 @@ fn nextChild(doc: *const Doc, cursor: *usize) ?*const Doc {
             cursor.* += 1;
             return child;
         },
-        .nest, .group, .styled => {
+        .nest, .group, .styled, .link => {
             std.debug.assert(cursor.* <= 1);
             if (cursor.* == 1) return null;
             cursor.* = 1;
@@ -488,6 +472,7 @@ fn nextChild(doc: *const Doc, cursor: *usize) ?*const Doc {
                 .nest => |nested| nested.doc,
                 .group => |grouped| grouped,
                 .styled => |styled| styled.doc,
+                .link => |linked| linked.doc,
                 else => unreachable,
             };
         },
@@ -499,9 +484,12 @@ const Renderer = struct {
     writer: *std.Io.Writer,
     width: usize,
     color: ColorMode,
+    palette: ?*const types.Palette = null,
+    hyperlinks: bool = false,
     frames: Frames,
     col: usize = 0,
     active_style: ?Style = null,
+    active_link: ?[]const u8 = null,
     used: usize = 0,
 
     fn writeDoc(self: *Renderer, doc: *const Doc, indent: usize) WriteError!void {
@@ -524,9 +512,15 @@ const Renderer = struct {
                     self.active_style = frame.previous_style;
                     self.used -= 1;
                 },
+                .restore_link => {
+                    try self.writeLinkEnd(frame.previous_link);
+                    self.active_link = frame.previous_link;
+                    self.used -= 1;
+                },
             }
         }
         std.debug.assert(self.active_style == null);
+        std.debug.assert(self.active_link == null);
     }
 
     fn push(self: *Renderer, doc: *const Doc, indent: usize, mode: Mode) void {
@@ -562,6 +556,16 @@ const Renderer = struct {
                 }
                 self.push(styled.doc, frame.indent, frame.mode);
             },
+            .link => |linked| {
+                frame.phase = .waiting;
+                if (self.hyperlinks and isSafeUrl(linked.url)) {
+                    frame.previous_link = self.active_link;
+                    try self.writeLinkStart(linked.url);
+                    self.active_link = linked.url;
+                    frame.phase = .restore_link;
+                }
+                self.push(linked.doc, frame.indent, frame.mode);
+            },
             else => {
                 try self.writeLeaf(frame);
                 self.used -= 1;
@@ -584,7 +588,7 @@ const Renderer = struct {
 
     fn writeBytes(self: *Renderer, bytes: []const u8) std.Io.Writer.Error!void {
         try self.writer.writeAll(bytes);
-        self.col = position.Summary.fromBytes(bytes).advance(.{ .column = self.col }).column;
+        self.col = position.columnAfter(bytes, self.col);
     }
 
     fn writeBreak(self: *Renderer, indent: usize) std.Io.Writer.Error!void {
@@ -615,16 +619,36 @@ const Renderer = struct {
     }
 
     fn writeStyleStart(self: *Renderer, style: Style) std.Io.Writer.Error!void {
-        if (self.color != .ansi or style == .plain) return;
-        try self.writer.writeAll(ansiCodeFor(style));
+        if (style == .plain) return;
+        switch (self.color) {
+            .none => return,
+            .ansi => try self.writer.writeAll(ansiCodeFor(style)),
+            .truecolor => {
+                const palette = self.palette orelse {
+                    try self.writer.writeAll(ansiCodeFor(style));
+                    return;
+                };
+                try writeStyleSpec(self.writer, palette.spec(style));
+            },
+        }
     }
 
     fn writeStyleEnd(self: *Renderer, previous: ?Style) std.Io.Writer.Error!void {
-        if (self.color != .ansi) return;
+        if (self.color == .none) return;
         try self.writer.writeAll(ansi_reset);
-        if (previous) |style| {
-            if (style != .plain) try self.writer.writeAll(ansiCodeFor(style));
-        }
+        if (previous) |style| try self.writeStyleStart(style);
+    }
+
+    fn writeLinkStart(self: *Renderer, url: []const u8) std.Io.Writer.Error!void {
+        try self.writer.writeAll(osc8_prefix);
+        try self.writer.writeAll(url);
+        try self.writer.writeAll(osc8_st);
+    }
+
+    fn writeLinkEnd(self: *Renderer, previous: ?[]const u8) std.Io.Writer.Error!void {
+        try self.writer.writeAll(osc8_prefix);
+        if (previous) |url| try self.writer.writeAll(url);
+        try self.writer.writeAll(osc8_st);
     }
 };
 
@@ -679,6 +703,57 @@ fn consumeLineBytes(bytes: []const u8, budget: *usize) LineFit {
 }
 
 const ansi_reset = "\x1b[0m";
+const osc8_prefix = "\x1b]8;;";
+const osc8_st = "\x1b\\";
+
+fn isSafeUrl(url: []const u8) bool {
+    if (url.len == 0) return false;
+    for (url) |byte| {
+        if (byte < 0x20 or byte >= 0x7f) return false;
+    }
+    return true;
+}
+
+fn writeU8Decimal(writer: *std.Io.Writer, value: u8) std.Io.Writer.Error!void {
+    var digits: [3]u8 = undefined;
+    var count: usize = 0;
+    var n = value;
+    while (true) {
+        digits[count] = '0' + (n % 10);
+        count += 1;
+        n /= 10;
+        if (n == 0) break;
+    }
+    while (count > 0) {
+        count -= 1;
+        try writer.writeByte(digits[count]);
+    }
+}
+
+fn writeStyleSpec(writer: *std.Io.Writer, spec: types.StyleSpec) std.Io.Writer.Error!void {
+    if (spec.isEmpty()) return;
+    try writer.writeAll("\x1b[");
+    var started = false;
+    if (spec.bold) {
+        try writer.writeByte('1');
+        started = true;
+    }
+    if (spec.dim) {
+        if (started) try writer.writeByte(';');
+        try writer.writeByte('2');
+        started = true;
+    }
+    if (spec.fg) |rgb| {
+        if (started) try writer.writeByte(';');
+        try writer.writeAll("38;2;");
+        try writeU8Decimal(writer, rgb.r);
+        try writer.writeByte(';');
+        try writeU8Decimal(writer, rgb.g);
+        try writer.writeByte(';');
+        try writeU8Decimal(writer, rgb.b);
+    }
+    try writer.writeByte('m');
+}
 
 fn ansiCodeFor(style_kind: Style) []const u8 {
     return switch (style_kind) {
@@ -692,11 +767,15 @@ fn ansiCodeFor(style_kind: Style) []const u8 {
         .type_name => "\x1b[33m",
         .attribute => "\x1b[36m",
         .block_label => "\x1b[1;35m",
-        .source => "\x1b[37m",
+        .source => "\x1b[2m",
         .punctuation => "\x1b[2m",
         .muted => "\x1b[2m",
         .accent => "\x1b[1m",
         .warning => "\x1b[1;33m",
         .danger => "\x1b[1;31m",
+        .success => "\x1b[32m",
+        .info => "\x1b[36m",
+        .label => "\x1b[2m",
+        .faint => "\x1b[2m",
     };
 }

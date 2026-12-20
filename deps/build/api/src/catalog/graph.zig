@@ -103,7 +103,6 @@ const Capture = struct {
                 .suffix = arg.suffix,
             },
             .passthru => .{ .kind = .passthru },
-            // No registered step selects a third-party executor per argument.
             .enable_darling,
             .enable_qemu,
             .enable_rosetta,

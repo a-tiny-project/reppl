@@ -1,36 +1,14 @@
-//! x86 lowering of the crypto operations: AES-NI and VAES for the AES
-//! operations, and PCLMULQDQ and VPCLMULQDQ for carryless multiplication.
-//!
-//! AESENC, AESENCLAST, AESDEC and AESDECLAST transform each 16-byte block of
-//! a register and then add that block's round key, which is the semantics the
-//! operations take from Highway. VAES widens these four instructions to 32-
-//! and 64-byte registers. AESIMC and AESKEYGENASSIST stay 16 bytes wide, so a
-//! VAES lowering reaches them on wider vectors through the round instructions,
-//! as Highway's AVX3_DL target does.
-//!
-//! PCLMULQDQ multiplies one u64 lane of each operand's 16-byte block, the
-//! lane that bits 0 and 4 of its immediate select, so the immediates 0x00 and
-//! 0x11 give CLMulLower and CLMulUpper. VPCLMULQDQ applies the immediate to
-//! every block of a 32- or 64-byte register. The assembly follows
-//! `std.crypto` in the pinned Zig standard library: the AES-NI backend of its
-//! AES and the PCLMULQDQ path of its GHASH.
-
 const std = @import("std");
 const block = @import("block.zig");
 const Lowering = @import("lowering.zig").Lowering;
 
 const Block = @Vector(block.block_bytes, u8);
 
-/// How the instructions are encoded.
 const Encoding = enum {
-    /// The SSE encoding, for targets without AVX.
     legacy,
-    /// The VEX encoding, and EVEX for 64-byte registers. AVX targets use it so
-    /// that crypto code never mixes SSE and AVX encodings.
     vex,
 };
 
-/// The encoding of an x86 lowering and the widest register it issues.
 const Form = struct {
     encoding: Encoding,
     widest_bytes: usize,
@@ -51,15 +29,11 @@ const Form = struct {
         return form;
     }
 
-    /// The bytes of one register of a vector of `D`: the whole vector, or
-    /// the widest register when the vector is wider.
     fn registerBytes(comptime form: Form, comptime D: type) usize {
         return @min(form.widest_bytes, D.byte_count);
     }
 };
 
-/// The AES operations as `with` issues them, over registers of up to its
-/// widest bytes. A wider vector splits into registers of that width.
 pub fn Aes(comptime with: Lowering) type {
     const form = comptime Form.of(with);
     return struct {
@@ -122,8 +96,6 @@ pub fn Aes(comptime with: Lowering) type {
     };
 }
 
-/// Carryless multiplication as `with` issues it, over registers of up to its
-/// widest bytes. A wider vector splits into registers of that width.
 pub fn ClMul(comptime with: Lowering) type {
     const form = comptime Form.of(with);
     return struct {
@@ -148,7 +120,6 @@ pub fn ClMul(comptime with: Lowering) type {
     };
 }
 
-/// One round instruction, `mnemonic`, over a register of `register_bytes`.
 fn Round(
     comptime encoding: Encoding,
     comptime mnemonic: []const u8,
@@ -175,7 +146,6 @@ fn Round(
     };
 }
 
-/// AESIMC over one block.
 fn InverseMixColumns(comptime encoding: Encoding) type {
     const prefix = if (encoding == .vex) "v" else "";
     return struct {
@@ -188,7 +158,6 @@ fn InverseMixColumns(comptime encoding: Encoding) type {
     };
 }
 
-/// AESKEYGENASSIST with the immediate `rcon` over one block.
 fn KeyGenAssist(comptime encoding: Encoding, comptime rcon: u8) type {
     const prefix = if (encoding == .vex) "v" else "";
     return struct {
@@ -202,9 +171,6 @@ fn KeyGenAssist(comptime encoding: Encoding, comptime rcon: u8) type {
     };
 }
 
-/// PCLMULQDQ with `immediate` over a register of `register_bytes`. The
-/// immediates this lowering issues select the same lane of both operands,
-/// so the order of the source operands does not change the product.
 fn Product(
     comptime encoding: Encoding,
     comptime immediate: u8,

@@ -1,5 +1,3 @@
-const std = @import("std");
-
 pub fn complexConj(comptime D: type, value: D.Vector) D.Vector {
     validate(D);
     var result = value;

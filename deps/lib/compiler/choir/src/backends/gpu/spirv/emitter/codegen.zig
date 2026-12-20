@@ -1,13 +1,19 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const abi = @import("gpu_abi");
-const sys = @import("sys");
-const choir = @import("../../../../root.zig");
+const choir = struct {
+    pub const dialects = @import("dialects");
+    pub const ir = @import("core");
+    pub const passes = @import("passes");
+};
 
 const ir = choir.ir;
+const PassCause = choir.passes.PassCause;
 const dialects = choir.dialects;
 const spirv_target = @import("../root.zig");
 const calls = @import("../../calls.zig");
-const gpu_target = @import("../../../../dialects/gpu/root.zig");
+const control = @import("../../control.zig");
+const gpu_target = @import("dialects").gpu;
 const binary = @import("module.zig");
 const catalog = @import("catalog.zig");
 const dialect_writer = @import("dialect.zig");
@@ -44,6 +50,7 @@ const SpirvHeader = binary.Header;
 const SpirvVersion = binary.Version;
 
 pub const SpirvCodegenError = error{
+    CapabilityMismatch,
     OutOfMemory,
     InvalidModule,
     MissingFunctionName,
@@ -57,22 +64,27 @@ pub const SpirvCodegenError = error{
     MissingValue,
     MissingAttribute,
     InvalidMemrefType,
-    /// Shaped entries require LocalSize alone, while unshaped entries need
-    /// the module-wide WorkgroupSize specialization constant.
     WorkgroupShapeMixed,
-} || gpu_target.stage.MemoryError || gpu_target.kernel.ShapeError || calls.SignatureError || calls.DepthError;
+} || @import("../../root.zig").requirements.Error || gpu_target.stage.MemoryError || gpu_target.kernel.ShapeError || calls.SignatureError || calls.DepthError;
 
-pub const FloatWidths = struct {
-    f16: bool = false,
-    f32: bool = false,
-    f64: bool = false,
-};
+pub const FloatWidths = abi.FloatControlWidths;
 
-/// Modes selected from the properties of the device that will run the module.
 pub const FloatControls = struct {
     denorm_preserve: FloatWidths = .{},
     signed_zero_inf_nan_preserve: FloatWidths = .{},
     rounding_rte: FloatWidths = .{},
+
+    pub const ieee: FloatControls = .{
+        .denorm_preserve = .{ .f16 = true, .f32 = true, .f64 = true },
+        .signed_zero_inf_nan_preserve = .{ .f16 = true, .f32 = true, .f64 = true },
+        .rounding_rte = .{ .f16 = true, .f32 = true, .f64 = true },
+    };
+
+    pub fn forPolicy(policy: ir.interfaces.effects.ArithmeticPolicy) FloatControls {
+        var controls = ieee;
+        if (policy.subnormals == .flush_permitted) controls.denorm_preserve = .{};
+        return controls;
+    }
 };
 
 const VectorKey = struct {
@@ -133,33 +145,22 @@ pub const SpirvCodegen = struct {
     extension_set: std.StringHashMapUnmanaged(void),
     void_function_type: ?u32,
     workgroup_size_constant: ?u32,
-    /// The first kernel fixes whether the module uses declared shapes or
-    /// a shared WorkgroupSize specialization constant.
     kernel_kind: ?KernelKind = null,
-    /// Declared shape of the kernel whose body is being emitted.
     kernel_shape: ?gpu_target.kernel.Shape = null,
-    /// The next buffer binding of the kernel being emitted. Each kernel
-    /// numbers its buffers from 0, because a host builds one descriptor set
-    /// layout per pipeline and binds a kernel's buffers from 0 in argument
-    /// order (lib/compiler/gpu's compute layout), whatever else the module holds.
     binding_counter: u32,
     current_block: ?u32,
-    /// Target bounds on the push-constant block.
     limits: abi.Limits = .{},
-    float_controls: FloatControls = .{},
-    /// Kernel whose push-constant layout the caller wants back.
+    float_controls: ?FloatControls = null,
+    effective_float_controls: FloatControls = .{},
+    refusal: ?*abi.Refusal = null,
+    cause: ?*?PassCause = null,
     entry_name: ?[]const u8 = null,
-    /// Layout of `entry_name`'s push-constant block once it is emitted.
     entry_push_constants: ?abi.PushConstants = null,
-    /// Interface of the stage function being emitted.
     stage_interface: ?stage_emit.Interface = null,
     sampled_image_type: ?u32 = null,
-    /// Combined image sampler variables by group and binding.
     texture_vars: std.AutoHashMapUnmanaged(stage_emit.ResourceKey, u32) = .{},
-    /// Bytes of the push-constant block that stage functions read.
     push_extent: u32 = 0,
     push_var: ?u32 = null,
-    /// Uniform blocks by group and binding.
     uniform_blocks: std.AutoHashMapUnmanaged(stage_emit.ResourceKey, stage_emit.UniformBlock) = .{},
     call_ids: std.StringHashMapUnmanaged(u32) = .{},
 
@@ -264,9 +265,9 @@ pub const SpirvCodegen = struct {
 
     pub fn emitFloatExecutionModes(self: *SpirvCodegen, func_id: u32) SpirvCodegenError!void {
         const widths = [_]u32{ 16, 32, 64 };
-        const denorm = self.float_controls.denorm_preserve;
-        const signed = self.float_controls.signed_zero_inf_nan_preserve;
-        const rounding = self.float_controls.rounding_rte;
+        const denorm = self.effective_float_controls.denorm_preserve;
+        const signed = self.effective_float_controls.signed_zero_inf_nan_preserve;
+        const rounding = self.effective_float_controls.rounding_rte;
         const denorm_flags = [_]bool{ denorm.f16, denorm.f32, denorm.f64 };
         const signed_flags = [_]bool{ signed.f16, signed.f32, signed.f64 };
         const rounding_flags = [_]bool{ rounding.f16, rounding.f32, rounding.f64 };
@@ -290,14 +291,60 @@ pub const SpirvCodegen = struct {
     }
 
     pub fn emitModuleWords(self: *SpirvCodegen, module: *ir.Operation) SpirvCodegenError![]u32 {
-        self.entry_push_constants = null;
-        if (std.mem.eql(u8, module.name.name, SpirvDialect.ModuleOp.operation_name)) {
-            return dialect_writer.emitModuleWords(self, module);
+        return self.emitModuleWordsRecording(self.allocator, module, null);
+    }
+
+    fn recordCause(self: *SpirvCodegen, op: ?*ir.Operation, err: anyerror, message: []const u8) void {
+        const slot = self.cause orelse return;
+        if (slot.* == null) {
+            slot.* = PassCause.of(.{
+                .err = err,
+                .operation = op,
+                .message = message,
+            });
         }
-        var call_plan = try calls.Plan.init(self.allocator, module, null);
-        defer call_plan.deinit();
-        try validation.validateModule(module);
-        try stage_emit.scanBlocks(self, module);
+    }
+
+    pub fn emitModuleWordsRecording(self: *SpirvCodegen, result_allocator: std.mem.Allocator, module: *ir.Operation, cause: ?*?@import("passes").PassCause) SpirvCodegenError![]u32 {
+        if (cause) |slot| slot.* = null;
+        const previous_cause = self.cause;
+        self.cause = cause;
+        defer self.cause = previous_cause;
+        const native_module = std.mem.eql(u8, module.name.name, SpirvDialect.ModuleOp.operation_name);
+        var plan_refused: []const u8 = "";
+        var plan: ?calls.Plan = if (native_module) null else calls.Plan.init(self.allocator, module, &plan_refused) catch |err| {
+            if (plan_refused.len > 0) {
+                var buf: [160]u8 = undefined;
+                const msg = std.fmt.bufPrint(&buf, "{s}: helper {s}", .{ @errorName(err), plan_refused }) catch @errorName(err);
+                self.recordCause(module, err, msg);
+            } else {
+                self.recordCause(module, err, @errorName(err));
+            }
+            return err;
+        };
+        defer if (plan) |*held| held.deinit();
+        const scope: ?*const calls.Plan = if (plan) |*held| held else null;
+        self.entry_push_constants = null;
+        if (!native_module) {
+            try validation.validateModuleRecording(module, cause);
+            try stage_emit.scanBlocks(self, module);
+        }
+        self.effective_float_controls = self.float_controls orelse FloatControls.forPolicy(module.getContext().arithmetic_policy);
+        const widths = try @import("../../root.zig").numerics.operationRequirements(self.allocator, module, scope);
+        inline for (.{ "denorm_preserve", "signed_zero_inf_nan_preserve", "rounding_rte" }) |field| {
+            @field(self.effective_float_controls, field).f16 = @field(self.effective_float_controls, field).f16 and @field(widths, field).f16;
+            @field(self.effective_float_controls, field).f32 = @field(self.effective_float_controls, field).f32 and @field(widths, field).f32;
+            @field(self.effective_float_controls, field).f64 = @field(self.effective_float_controls, field).f64 and @field(widths, field).f64;
+        }
+        try @import("../../root.zig").numerics.requireModule(self.allocator, .spirv, module, .{
+            .denorm_preserve = self.effective_float_controls.denorm_preserve,
+            .signed_zero_inf_nan_preserve = self.effective_float_controls.signed_zero_inf_nan_preserve,
+            .rounding_rte = self.effective_float_controls.rounding_rte,
+        }, self.refusal, scope);
+        try @import("../../root.zig").requirements.enterRecording(module, .spirv_codegen_words, cause);
+        if (native_module) {
+            return dialect_writer.emitModuleWordsRecording(self, result_allocator, module, cause);
+        }
         self.call_ids.clearRetainingCapacity();
 
         try self.requireCapability(SpvCapability.Shader);
@@ -306,7 +353,7 @@ pub const SpirvCodegen = struct {
         const region = module.getRegion(0) orelse return error.InvalidModule;
         const block = region.getEntryBlock() orelse return error.InvalidModule;
 
-        for (call_plan.helpers.items) |helper| try self.emitHelperFunction(helper);
+        for (plan.?.helpers.items) |helper| try self.emitHelperFunction(helper);
 
         var op_iter = block.operations.head;
         while (op_iter) |op_ptr| {
@@ -318,12 +365,13 @@ pub const SpirvCodegen = struct {
                     try self.emitStageFunction(op, stage);
                 }
             } else {
+                self.recordCause(op, error.UnsupportedOperation, "unsupported top-level operation in SPIR-V module");
                 return error.UnsupportedOperation;
             }
             op_iter = op.next_op;
         }
 
-        return self.builder.toWords(self.allocator);
+        return self.builder.toWords(result_allocator);
     }
 
     pub fn emitModuleBytes(self: *SpirvCodegen, module: *ir.Operation) SpirvCodegenError![]u8 {
@@ -511,9 +559,6 @@ pub const SpirvCodegen = struct {
         if (self.kernel_kind == .unshaped) _ = try self.getWorkgroupSizeConstant();
     }
 
-    /// Each shaped entry declares its own LocalSize. An unshaped entry needs
-    /// WorkgroupSize, which overrides every entry's LocalSize, so the two
-    /// kinds cannot share one module.
     fn claimWorkgroupShape(self: *SpirvCodegen, func_op: *const ir.Operation) SpirvCodegenError!gpu_target.kernel.Shape {
         const declared = try gpu_target.kernel.shapeOf(func_op);
         const kind: KernelKind = if (declared != null) .shaped else .unshaped;
@@ -526,9 +571,6 @@ pub const SpirvCodegen = struct {
         return declared orelse gpu_target.kernel.unit_shape;
     }
 
-    /// Emits a vertex or fragment entry. Its interface variables enter the
-    /// entry point; a fragment entry takes an upper-left origin, as Vulkan
-    /// requires.
     fn emitStageFunction(
         self: *SpirvCodegen,
         func_op: *ir.Operation,
@@ -581,11 +623,14 @@ pub const SpirvCodegen = struct {
     }
 
     fn emitOperation(self: *SpirvCodegen, op: *ir.Operation) SpirvCodegenError!void {
-        return catalog.emit(SpirvCodegenError, catalog_methods, self, op);
+        catalog.emit(SpirvCodegenError, catalog_methods, self, op) catch |err| {
+            self.recordCause(op, err, @errorName(err));
+            return err;
+        };
     }
 
     fn emitHelperFunction(self: *SpirvCodegen, func_op: *ir.Operation) SpirvCodegenError!void {
-        try validation.validateHelperOp(func_op);
+        try validation.validateHelperOpRecording(func_op, self.cause);
         const func = FuncDialect.FuncOp{ .op = func_op };
         const name = func.getName() orelse return error.MissingFunctionName;
         const results = func.getResultTypes();
@@ -672,61 +717,22 @@ pub const SpirvCodegen = struct {
         return error.UnsupportedFunctionSignature;
     }
 
-    fn emitBlockUntilYield(
-        self: *SpirvCodegen,
-        block: *ir.Block,
-        yields: *std.ArrayListUnmanaged(u32),
-    ) SpirvCodegenError!void {
-        yields.clearRetainingCapacity();
-        var op_iter = block.operations.head;
-        while (op_iter) |op_ptr| {
-            const op: *ir.Operation = @ptrCast(@alignCast(op_ptr));
-            if (std.mem.eql(u8, op.name.name, ScfDialect.YieldOp.operation_name)) {
-                if (op.next_op != null) return error.UnsupportedControlFlow;
-                const yield_op = ScfDialect.YieldOp{ .op = op };
-                for (yield_op.getOperands()) |operand| {
-                    const value_id = try self.getValue(operand);
-                    try yields.append(self.allocator, value_id);
-                }
-                return;
-            }
-            try self.emitOperation(op);
-            op_iter = op.next_op;
-        }
-        return error.UnsupportedControlFlow;
+    fn emitBody(self: *SpirvCodegen, body: *control.Body) SpirvCodegenError!void {
+        while (body.next()) |op| try self.emitOperation(op);
     }
 
-    fn emitBlockUntilCondition(
-        self: *SpirvCodegen,
-        block: *ir.Block,
-        cond_id: *u32,
-        args: *std.ArrayListUnmanaged(u32),
-    ) SpirvCodegenError!void {
-        args.clearRetainingCapacity();
-        var op_iter = block.operations.head;
-        while (op_iter) |op_ptr| {
-            const op: *ir.Operation = @ptrCast(@alignCast(op_ptr));
-            if (std.mem.eql(u8, op.name.name, ScfDialect.ConditionOp.operation_name)) {
-                if (op.next_op != null) return error.UnsupportedControlFlow;
-                const cond_op = ScfDialect.ConditionOp{ .op = op };
-                cond_id.* = try self.getValue(cond_op.getCondition());
-                for (cond_op.getArgs()) |operand| {
-                    const value_id = try self.getValue(operand);
-                    try args.append(self.allocator, value_id);
-                }
-                return;
-            }
-            try self.emitOperation(op);
-            op_iter = op.next_op;
-        }
-        return error.UnsupportedControlFlow;
+    fn collectValues(self: *SpirvCodegen, values: []const *ir.Value, ids: *std.ArrayListUnmanaged(u32)) SpirvCodegenError!void {
+        ids.clearRetainingCapacity();
+        for (values) |value| try ids.append(self.allocator, try self.getValue(value));
     }
 
-    fn bindBlockArguments(self: *SpirvCodegen, block: *ir.Block, values: []const u32) SpirvCodegenError!void {
-        if (block.arguments.items.len != values.len) return error.UnsupportedControlFlow;
-        for (block.arguments.items, values) |arg, value_id| {
-            try self.bindValue(arg, value_id);
-        }
+    fn emitArm(self: *SpirvCodegen, arm: *control.Arm, yields: *std.ArrayListUnmanaged(u32)) SpirvCodegenError!void {
+        try self.emitBody(&arm.body);
+        try self.collectValues(arm.yielded, yields);
+    }
+
+    fn bindArguments(self: *SpirvCodegen, arguments: []*ir.Value, values: []const u32) SpirvCodegenError!void {
+        for (arguments, values) |arg, value_id| try self.bindValue(arg, value_id);
     }
 
     fn emitCompareLess(
@@ -773,42 +779,57 @@ pub const SpirvCodegen = struct {
         return start_index + 1 + 4;
     }
 
-    fn emitScfIf(self: *SpirvCodegen, op: *ir.Operation) SpirvCodegenError!void {
-        const if_op = ScfDialect.IfOp{ .op = op };
-        const cond_id = try self.getValue(if_op.getCondition());
+    pub fn malformedControl(_: *SpirvCodegen) SpirvCodegenError {
+        return error.UnsupportedControlFlow;
+    }
 
-        const then_block = if_op.getThenBlock();
-        const else_block = if_op.getElseBlock();
+    const IfState = struct {
+        merge_label: u32,
+        else_label: u32,
+        then_yields: std.ArrayListUnmanaged(u32) = .empty,
+        else_yields: std.ArrayListUnmanaged(u32) = .empty,
+        then_end: u32 = 0,
+        else_end: u32 = 0,
 
+        pub fn deinit(self: *IfState, allocator: std.mem.Allocator) void {
+            self.else_yields.deinit(allocator);
+            self.then_yields.deinit(allocator);
+        }
+    };
+
+    pub fn beginIf(self: *SpirvCodegen, _: ScfDialect.IfOp, plan: *const control.If) SpirvCodegenError!IfState {
+        const cond_id = try self.getValue(plan.condition);
         const merge_label = self.builder.newId();
         const then_label = self.builder.newId();
-        const else_label = if (else_block != null) self.builder.newId() else merge_label;
-
+        const else_label = if (plan.otherwise != null) self.builder.newId() else merge_label;
         try self.builder.emit(&self.builder.functions, SpirvOp.SelectionMerge, &.{ merge_label, 0 });
         try self.builder.emit(&self.builder.functions, SpirvOp.BranchConditional, &.{ cond_id, then_label, else_label });
-
-        var then_yields: std.ArrayListUnmanaged(u32) = .empty;
-        defer then_yields.deinit(self.allocator);
         try self.emitLabel(then_label);
-        try self.emitBlockUntilYield(then_block, &then_yields);
-        try self.builder.emit(&self.builder.functions, SpirvOp.Branch, &.{merge_label});
+        return .{ .merge_label = merge_label, .else_label = else_label, .else_end = else_label };
+    }
 
-        var else_yields: std.ArrayListUnmanaged(u32) = .empty;
-        defer else_yields.deinit(self.allocator);
-        if (else_block) |block| {
-            try self.emitLabel(else_label);
-            try self.emitBlockUntilYield(block, &else_yields);
-            try self.builder.emit(&self.builder.functions, SpirvOp.Branch, &.{merge_label});
+    pub fn emitIfArm(self: *SpirvCodegen, state: *IfState, branch: control.IfBranch, arm: *control.Arm) SpirvCodegenError!void {
+        switch (branch) {
+            .then => {
+                try self.emitArm(arm, &state.then_yields);
+                state.then_end = self.current_block orelse return error.UnsupportedControlFlow;
+            },
+            .otherwise => {
+                try self.emitArm(arm, &state.else_yields);
+                state.else_end = self.current_block orelse return error.UnsupportedControlFlow;
+            },
         }
+        try self.builder.emit(&self.builder.functions, SpirvOp.Branch, &.{state.merge_label});
+    }
 
-        try self.emitLabel(merge_label);
+    pub fn beginElse(self: *SpirvCodegen, state: *IfState) SpirvCodegenError!void {
+        try self.emitLabel(state.else_label);
+    }
 
+    pub fn endIf(self: *SpirvCodegen, if_op: ScfDialect.IfOp, _: *const control.If, state: *IfState) SpirvCodegenError!void {
+        try self.emitLabel(state.merge_label);
         const result_count = if_op.getNumResults();
         if (result_count == 0) return;
-        if (then_yields.items.len != result_count) return error.UnsupportedControlFlow;
-        if (else_block == null) return error.UnsupportedControlFlow;
-        if (else_yields.items.len != result_count) return error.UnsupportedControlFlow;
-
         for (0..result_count) |i| {
             const result_val = if_op.getResult(i) orelse return error.UnsupportedOperation;
             const result_type_id = try self.getTypeForValue(result_val);
@@ -816,25 +837,45 @@ pub const SpirvCodegen = struct {
             try self.builder.emit(&self.builder.functions, SpirvOp.Phi, &.{
                 result_type_id,
                 result_id,
-                then_yields.items[i],
-                then_label,
-                else_yields.items[i],
-                else_label,
+                state.then_yields.items[i],
+                state.then_end,
+                state.else_yields.items[i],
+                state.else_end,
             });
             try self.bindValue(result_val, result_id);
         }
     }
 
-    fn emitScfFor(self: *SpirvCodegen, op: *ir.Operation) SpirvCodegenError!void {
-        const for_op = ScfDialect.ForOp{ .op = op };
-        const preheader = self.current_block orelse return error.UnsupportedControlFlow;
+    fn emitScfIf(self: *SpirvCodegen, op: *ir.Operation) SpirvCodegenError!void {
+        return control.lowerIf(self, .{ .op = op });
+    }
 
+    const ForState = struct {
+        header_label: u32,
+        merge_label: u32,
+        continue_label: u32,
+        iv_kind: ScalarKind,
+        iv_phi_id: u32,
+        step_id: u32,
+        phi_ids: std.ArrayListUnmanaged(u32) = .empty,
+        phi_patches: std.ArrayListUnmanaged(usize) = .empty,
+        yields: std.ArrayListUnmanaged(u32) = .empty,
+
+        pub fn deinit(self: *ForState, allocator: std.mem.Allocator) void {
+            self.yields.deinit(allocator);
+            self.phi_patches.deinit(allocator);
+            self.phi_ids.deinit(allocator);
+        }
+    };
+
+    pub fn beginFor(self: *SpirvCodegen, for_op: ScfDialect.ForOp, plan: *const control.For) SpirvCodegenError!ForState {
+        const preheader = self.current_block orelse return error.UnsupportedControlFlow;
         const header_label = self.builder.newId();
         const body_label = self.builder.newId();
         const merge_label = self.builder.newId();
+        const continue_label = self.builder.newId();
 
         try self.builder.emit(&self.builder.functions, SpirvOp.Branch, &.{header_label});
-
         try self.emitLabel(header_label);
 
         const lower_id = try self.getValue(for_op.getLowerBound());
@@ -843,126 +884,147 @@ pub const SpirvCodegen = struct {
         const iv_kind = scalar.kindFromType(for_op.getLowerBound().type) orelse return error.UnsupportedType;
         const iv_type_id = try self.getScalarType(iv_kind);
 
-        var phi_ids: std.ArrayListUnmanaged(u32) = .empty;
-        defer phi_ids.deinit(self.allocator);
-        var phi_patches: std.ArrayListUnmanaged(usize) = .empty;
-        defer phi_patches.deinit(self.allocator);
+        var state = ForState{
+            .header_label = header_label,
+            .merge_label = merge_label,
+            .continue_label = continue_label,
+            .iv_kind = iv_kind,
+            .iv_phi_id = self.builder.newId(),
+            .step_id = step_id,
+        };
+        errdefer state.deinit(self.allocator);
 
-        const iv_phi_id = self.builder.newId();
-        const iv_patch = try self.emitPhiWithPatch(iv_type_id, iv_phi_id, lower_id, preheader, body_label);
-        try phi_ids.append(self.allocator, iv_phi_id);
-        try phi_patches.append(self.allocator, iv_patch);
+        const iv_patch = try self.emitPhiWithPatch(iv_type_id, state.iv_phi_id, lower_id, preheader, continue_label);
+        try state.phi_ids.append(self.allocator, state.iv_phi_id);
+        try state.phi_patches.append(self.allocator, iv_patch);
 
-        const init_args = for_op.getInitArgs();
-        for (init_args) |init_arg| {
+        for (plan.inits) |init_arg| {
             const init_id = try self.getValue(init_arg);
             const init_type_id = try self.getTypeForValue(init_arg);
             const phi_id = self.builder.newId();
-            const patch = try self.emitPhiWithPatch(init_type_id, phi_id, init_id, preheader, body_label);
-            try phi_ids.append(self.allocator, phi_id);
-            try phi_patches.append(self.allocator, patch);
+            const patch = try self.emitPhiWithPatch(init_type_id, phi_id, init_id, preheader, continue_label);
+            try state.phi_ids.append(self.allocator, phi_id);
+            try state.phi_patches.append(self.allocator, patch);
         }
 
-        const cond_id = try self.emitCompareLess(iv_kind, iv_phi_id, upper_id);
-        try self.builder.emit(&self.builder.functions, SpirvOp.LoopMerge, &.{ merge_label, body_label, 0 });
+        const cond_id = try self.emitCompareLess(iv_kind, state.iv_phi_id, upper_id);
+        try self.builder.emit(&self.builder.functions, SpirvOp.LoopMerge, &.{ merge_label, continue_label, 0 });
         try self.builder.emit(&self.builder.functions, SpirvOp.BranchConditional, &.{ cond_id, body_label, merge_label });
-
         try self.emitLabel(body_label);
+        try self.bindArguments(for_op.getBodyBlock().arguments.items, state.phi_ids.items);
+        return state;
+    }
 
-        var body_args: std.ArrayListUnmanaged(u32) = .empty;
-        defer body_args.deinit(self.allocator);
-        try body_args.append(self.allocator, iv_phi_id);
-        for (phi_ids.items[1..]) |phi_id| {
-            try body_args.append(self.allocator, phi_id);
-        }
-        try self.bindBlockArguments(for_op.getBodyBlock(), body_args.items);
+    pub fn emitForBody(self: *SpirvCodegen, state: *ForState, body: *control.Arm) SpirvCodegenError!void {
+        try self.emitArm(body, &state.yields);
+        try self.builder.emit(&self.builder.functions, SpirvOp.Branch, &.{state.continue_label});
+    }
 
-        var yields: std.ArrayListUnmanaged(u32) = .empty;
-        defer yields.deinit(self.allocator);
-        try self.emitBlockUntilYield(for_op.getBodyBlock(), &yields);
-        if (yields.items.len != init_args.len) return error.UnsupportedControlFlow;
+    pub fn endFor(self: *SpirvCodegen, for_op: ScfDialect.ForOp, plan: *const control.For, state: *ForState) SpirvCodegenError!void {
+        try self.emitLabel(state.continue_label);
+        const next_iv_id = try scalar.emitBinaryArithIds(self, state.iv_kind, state.iv_phi_id, state.step_id, .add);
+        try self.builder.emit(&self.builder.functions, SpirvOp.Branch, &.{state.header_label});
 
-        const next_iv_id = try scalar.emitBinaryArithIds(self, iv_kind, iv_phi_id, step_id, .add);
-        try self.builder.emit(&self.builder.functions, SpirvOp.Branch, &.{header_label});
-
-        self.builder.functions.items[phi_patches.items[0]] = next_iv_id;
-        for (yields.items, 0..) |yield_id, idx| {
-            const patch_index = phi_patches.items[idx + 1];
-            self.builder.functions.items[patch_index] = yield_id;
+        self.builder.functions.items[state.phi_patches.items[0]] = next_iv_id;
+        for (state.yields.items, 0..) |yield_id, idx| {
+            self.builder.functions.items[state.phi_patches.items[idx + 1]] = yield_id;
         }
 
-        try self.emitLabel(merge_label);
-
-        for (0..init_args.len) |i| {
+        try self.emitLabel(state.merge_label);
+        for (0..plan.inits.len) |i| {
             const result_val = for_op.getResult(i) orelse return error.UnsupportedOperation;
-            try self.bindValue(result_val, phi_ids.items[i + 1]);
+            try self.bindValue(result_val, state.phi_ids.items[i + 1]);
+        }
+    }
+
+    fn emitScfFor(self: *SpirvCodegen, op: *ir.Operation) SpirvCodegenError!void {
+        return control.lowerFor(self, .{ .op = op });
+    }
+
+    const WhileState = struct {
+        header_label: u32,
+        body_label: u32,
+        merge_label: u32,
+        continue_label: u32,
+        phi_ids: std.ArrayListUnmanaged(u32) = .empty,
+        phi_patches: std.ArrayListUnmanaged(usize) = .empty,
+        cond_args: std.ArrayListUnmanaged(u32) = .empty,
+        yields: std.ArrayListUnmanaged(u32) = .empty,
+
+        pub fn deinit(self: *WhileState, allocator: std.mem.Allocator) void {
+            self.yields.deinit(allocator);
+            self.cond_args.deinit(allocator);
+            self.phi_patches.deinit(allocator);
+            self.phi_ids.deinit(allocator);
+        }
+    };
+
+    pub fn beginWhile(self: *SpirvCodegen, _: ScfDialect.WhileOp, plan: *const control.While) SpirvCodegenError!WhileState {
+        const preheader = self.current_block orelse return error.UnsupportedControlFlow;
+        const header_label = self.builder.newId();
+        const body_label = self.builder.newId();
+        const merge_label = self.builder.newId();
+        const before_label = self.builder.newId();
+        const continue_label = self.builder.newId();
+
+        try self.builder.emit(&self.builder.functions, SpirvOp.Branch, &.{header_label});
+        try self.emitLabel(header_label);
+
+        var state = WhileState{
+            .header_label = header_label,
+            .body_label = body_label,
+            .merge_label = merge_label,
+            .continue_label = continue_label,
+        };
+        errdefer state.deinit(self.allocator);
+
+        for (plan.inits) |init_val| {
+            const init_id = try self.getValue(init_val);
+            const type_id = try self.getTypeForValue(init_val);
+            const phi_id = self.builder.newId();
+            const patch = try self.emitPhiWithPatch(type_id, phi_id, init_id, preheader, continue_label);
+            try state.phi_ids.append(self.allocator, phi_id);
+            try state.phi_patches.append(self.allocator, patch);
+        }
+
+        try self.builder.emit(&self.builder.functions, SpirvOp.LoopMerge, &.{ merge_label, continue_label, 0 });
+        try self.builder.emit(&self.builder.functions, SpirvOp.Branch, &.{before_label});
+        try self.emitLabel(before_label);
+        try self.bindArguments(plan.before_arguments, state.phi_ids.items);
+        return state;
+    }
+
+    pub fn emitWhileBefore(self: *SpirvCodegen, state: *WhileState, plan: *control.While) SpirvCodegenError!void {
+        try self.emitBody(&plan.before);
+        const cond_id = try self.getValue(plan.condition);
+        try self.collectValues(plan.exits, &state.cond_args);
+        try self.builder.emit(&self.builder.functions, SpirvOp.BranchConditional, &.{ cond_id, state.body_label, state.merge_label });
+    }
+
+    pub fn emitWhileAfter(self: *SpirvCodegen, state: *WhileState, plan: *control.While) SpirvCodegenError!void {
+        try self.emitLabel(state.body_label);
+        try self.bindArguments(plan.after_arguments, state.cond_args.items);
+        try self.emitArm(&plan.after, &state.yields);
+        try self.builder.emit(&self.builder.functions, SpirvOp.Branch, &.{state.continue_label});
+    }
+
+    pub fn endWhile(self: *SpirvCodegen, while_op: ScfDialect.WhileOp, _: *const control.While, state: *WhileState) SpirvCodegenError!void {
+        try self.emitLabel(state.continue_label);
+        try self.builder.emit(&self.builder.functions, SpirvOp.Branch, &.{state.header_label});
+        for (state.yields.items, 0..) |yield_id, idx| {
+            self.builder.functions.items[state.phi_patches.items[idx]] = yield_id;
+        }
+        try self.emitLabel(state.merge_label);
+        for (0..state.cond_args.items.len) |i| {
+            const result_val = while_op.op.getResult(i) orelse return error.UnsupportedOperation;
+            try self.bindValue(result_val, state.cond_args.items[i]);
         }
     }
 
     fn emitScfWhile(self: *SpirvCodegen, op: *ir.Operation) SpirvCodegenError!void {
-        const while_op = ScfDialect.WhileOp{ .op = op };
-        const preheader = self.current_block orelse return error.UnsupportedControlFlow;
-
-        const header_label = self.builder.newId();
-        const body_label = self.builder.newId();
-        const merge_label = self.builder.newId();
-
-        try self.builder.emit(&self.builder.functions, SpirvOp.Branch, &.{header_label});
-
-        try self.emitLabel(header_label);
-
-        var phi_ids: std.ArrayListUnmanaged(u32) = .empty;
-        defer phi_ids.deinit(self.allocator);
-        var phi_patches: std.ArrayListUnmanaged(usize) = .empty;
-        defer phi_patches.deinit(self.allocator);
-
-        for (op.operands.items) |operand| {
-            const init_val = operand.value;
-            const init_id = try self.getValue(init_val);
-            const type_id = try self.getTypeForValue(init_val);
-            const phi_id = self.builder.newId();
-            const patch = try self.emitPhiWithPatch(type_id, phi_id, init_id, preheader, body_label);
-            try phi_ids.append(self.allocator, phi_id);
-            try phi_patches.append(self.allocator, patch);
-        }
-
-        try self.bindBlockArguments(while_op.getBeforeBlock(), phi_ids.items);
-
-        var cond_args: std.ArrayListUnmanaged(u32) = .empty;
-        defer cond_args.deinit(self.allocator);
-        var cond_id: u32 = 0;
-        try self.emitBlockUntilCondition(while_op.getBeforeBlock(), &cond_id, &cond_args);
-        if (cond_args.items.len != phi_ids.items.len) return error.UnsupportedControlFlow;
-
-        try self.builder.emit(&self.builder.functions, SpirvOp.LoopMerge, &.{ merge_label, body_label, 0 });
-        try self.builder.emit(&self.builder.functions, SpirvOp.BranchConditional, &.{ cond_id, body_label, merge_label });
-
-        try self.emitLabel(body_label);
-        try self.bindBlockArguments(while_op.getAfterBlock(), cond_args.items);
-
-        var yields: std.ArrayListUnmanaged(u32) = .empty;
-        defer yields.deinit(self.allocator);
-        try self.emitBlockUntilYield(while_op.getAfterBlock(), &yields);
-        if (yields.items.len != phi_ids.items.len) return error.UnsupportedControlFlow;
-
-        try self.builder.emit(&self.builder.functions, SpirvOp.Branch, &.{header_label});
-
-        for (yields.items, 0..) |yield_id, idx| {
-            const patch_index = phi_patches.items[idx];
-            self.builder.functions.items[patch_index] = yield_id;
-        }
-
-        try self.emitLabel(merge_label);
-
-        for (0..cond_args.items.len) |i| {
-            const result_val = op.getResult(i) orelse return error.UnsupportedOperation;
-            try self.bindValue(result_val, cond_args.items[i]);
-        }
+        return control.lowerWhile(self, .{ .op = op });
     }
 
-    /// Lists `var_id` in the entry point being emitted. Only Input and Output
-    /// variables belong there: the module stays below SPIR-V 1.4, where an
-    /// entry's interface holds those two storage classes alone.
     pub fn addInterfaceVar(self: *SpirvCodegen, var_id: u32) SpirvCodegenError!void {
         const gop = try self.interface_set.getOrPut(self.allocator, var_id);
         if (!gop.found_existing) {
@@ -1173,6 +1235,29 @@ pub const SpirvCodegen = struct {
         value: f64,
     ) SpirvCodegenError!u32 {
         const bits = scalar.floatConstantBits(kind, value) orelse return error.UnsupportedType;
+        return self.getFloatConstantWords(type_id, bits);
+    }
+
+    pub fn getFloatConstantBits(
+        self: *SpirvCodegen,
+        type_id: u32,
+        kind: ScalarKind,
+        bits: u64,
+    ) SpirvCodegenError!u32 {
+        const words: scalar.FloatBits = switch (kind) {
+            .f16 => .{ .word0 = @as(u16, @intCast(bits)), .word1 = 0, .word_count = 1 },
+            .f32 => .{ .word0 = @intCast(bits), .word1 = 0, .word_count = 1 },
+            .f64 => .{ .word0 = @truncate(bits), .word1 = @intCast(bits >> 32), .word_count = 2 },
+            else => return error.UnsupportedType,
+        };
+        return self.getFloatConstantWords(type_id, words);
+    }
+
+    fn getFloatConstantWords(
+        self: *SpirvCodegen,
+        type_id: u32,
+        bits: scalar.FloatBits,
+    ) SpirvCodegenError!u32 {
         const key = ConstKey{
             .type_id = type_id,
             .word0 = bits.word0,
@@ -1221,778 +1306,3 @@ const catalog_methods = .{
     .emitScfFor = SpirvCodegen.emitScfFor,
     .emitScfWhile = SpirvCodegen.emitScfWhile,
 };
-
-const UnaryExtInstCase = struct {
-    name: []const u8,
-    opcode: u32,
-    emit: *const fn (ctx: *ir.Context, entry: *ir.Block, x: *ir.Value) anyerror!*ir.Value,
-};
-
-const ScalarCapabilityCase = struct {
-    elem: ArithDialect.ScalarTypeKind,
-    cap: u32,
-};
-
-fn unary_test_body(comptime Op: type) type {
-    return struct {
-        fn emit(ctx: *ir.Context, entry: *ir.Block, x: *ir.Value) !*ir.Value {
-            const loc = ir.Location.getUnknown();
-            const op = try Op.create(ctx, loc, x);
-            try entry.addOperation(op.op);
-            return op.getResult();
-        }
-    };
-}
-
-fn integer_constant_test_body(comptime Op: type, comptime value: i64) type {
-    return struct {
-        fn emit(ctx: *ir.Context, entry: *ir.Block, x: *ir.Value) !*ir.Value {
-            const loc = ir.Location.getUnknown();
-            const i32_type = try ArithDialect.getScalarType(ctx, .i32);
-            const constant = try ArithDialect.ConstantOp.createInt(ctx, loc, i32_type, value);
-            try entry.addOperation(constant.op);
-            const op = try Op.create(ctx, loc, x, constant.getResult());
-            try entry.addOperation(op.op);
-            return op.getResult();
-        }
-    };
-}
-
-fn emit_test_add(ctx: *ir.Context, entry: *ir.Block, x: *ir.Value) !*ir.Value {
-    const loc = ir.Location.getUnknown();
-    const add = try ArithDialect.AddOp.create(ctx, loc, x, x);
-    try entry.addOperation(add.op);
-    return add.getResult();
-}
-
-fn emit_test_fma_f32(ctx: *ir.Context, entry: *ir.Block, x: *ir.Value) !*ir.Value {
-    const loc = ir.Location.getUnknown();
-    const f32_type = try ArithDialect.getScalarType(ctx, .f32);
-    const a = try ArithDialect.ConstantOp.createFloat(ctx, loc, f32_type, 2.0);
-    try entry.addOperation(a.op);
-    const b = try ArithDialect.ConstantOp.createFloat(ctx, loc, f32_type, 3.0);
-    try entry.addOperation(b.op);
-    const fma = try ArithDialect.FmaOp.create(ctx, loc, a.getResult(), b.getResult(), x);
-    try entry.addOperation(fma.op);
-    return fma.getResult();
-}
-
-fn emit_test_fma_f16(ctx: *ir.Context, entry: *ir.Block, x: *ir.Value) !*ir.Value {
-    const loc = ir.Location.getUnknown();
-    const fma = try ArithDialect.FmaOp.create(ctx, loc, x, x, x);
-    try entry.addOperation(fma.op);
-    return fma.getResult();
-}
-
-fn emit_test_fma_f64(ctx: *ir.Context, entry: *ir.Block, x: *ir.Value) !*ir.Value {
-    const loc = ir.Location.getUnknown();
-    const f64_type = try ArithDialect.getScalarType(ctx, .f64);
-    const a = try ArithDialect.ConstantOp.createFloat(ctx, loc, f64_type, 1.0);
-    try entry.addOperation(a.op);
-    const b = try ArithDialect.ConstantOp.createFloat(ctx, loc, f64_type, 2.0);
-    try entry.addOperation(b.op);
-    const fma = try ArithDialect.FmaOp.create(ctx, loc, a.getResult(), b.getResult(), x);
-    try entry.addOperation(fma.op);
-    return fma.getResult();
-}
-
-fn emitArithKernelWords(
-    allocator: std.mem.Allocator,
-    elem_kind: ArithDialect.ScalarTypeKind,
-    body: anytype,
-) ![]u32 {
-    return emitArithKernelWordsWithControls(allocator, elem_kind, body, .{});
-}
-
-fn emitArithKernelWordsWithControls(
-    allocator: std.mem.Allocator,
-    elem_kind: ArithDialect.ScalarTypeKind,
-    body: anytype,
-    controls: FloatControls,
-) ![]u32 {
-    var ctx = try ir.Context.init(allocator, ir.Context.Limits.testing);
-    defer ctx.deinit(allocator);
-
-    const loc = ir.Location.getUnknown();
-    const module = try BuiltinDialect.ModuleOp.create(&ctx, loc);
-
-    const elem_type = try ArithDialect.getScalarType(&ctx, elem_kind);
-    const memref_type = try MemrefDialect.getMemrefTypeDynamic(&ctx, elem_type, .device);
-
-    var func = try FuncDialect.FuncOp.createKernel(&ctx, loc, "kernel", &.{memref_type});
-    try module.getBodyBlock().addOperation(func.op);
-
-    const entry = func.getEntryBlock();
-    const gid = try GpuDialect.GlobalIdxOp.create(&ctx, loc, .x);
-    try entry.addOperation(gid.op);
-
-    const load = try MemrefDialect.LoadOp.create(&ctx, loc, func.getArgument(0), gid.getResult(), elem_type);
-    try entry.addOperation(load.op);
-
-    const stored = try body(&ctx, entry, load.getResult());
-
-    const store = try MemrefDialect.StoreOp.create(&ctx, loc, stored, func.getArgument(0), gid.getResult());
-    try entry.addOperation(store.op);
-
-    const ret = try FuncDialect.ReturnOp.create(&ctx, loc, &.{});
-    try entry.addOperation(ret.op);
-
-    var codegen = SpirvCodegen.init(allocator);
-    defer codegen.deinit();
-    codegen.float_controls = controls;
-    return codegen.emitModuleWords(module.op);
-}
-
-fn isDecorated(words: []const u32, result_id: u32, decoration: u32) bool {
-    var i: usize = 5;
-    while (i < words.len) {
-        const count: usize = @intCast(words[i] >> 16);
-        if (count == 0 or i + count > words.len) return false;
-        if (@as(u16, @truncate(words[i])) == SpirvOp.Decorate and count >= 3 and
-            words[i + 1] == result_id and words[i + 2] == decoration) return true;
-        i += count;
-    }
-    return false;
-}
-
-fn hasFloatExecutionMode(words: []const u32, mode: u32, width: u32) bool {
-    var i: usize = 5;
-    while (i < words.len) {
-        const count: usize = @intCast(words[i] >> 16);
-        if (count == 0 or i + count > words.len) return false;
-        if (@as(u16, @truncate(words[i])) == SpirvOp.ExecutionMode and count == 4 and
-            words[i + 2] == mode and words[i + 3] == width) return true;
-        i += count;
-    }
-    return false;
-}
-
-fn findExtInstImportId(words: []const u32, set_name: []const u8) ?u32 {
-    if (words.len < 6) return null;
-    var i: usize = 5;
-    while (i < words.len) {
-        const word = words[i];
-        const word_count: usize = @intCast(word >> 16);
-        const op = @as(u16, @truncate(word));
-        if (op == SpirvOp.ExtInstImport and word_count >= 3 and i + word_count <= words.len) {
-            const id = words[i + 1];
-            const string_words = word_count - 2;
-            var matches = true;
-            var name_idx: usize = 0;
-            var w: usize = 0;
-            outer: while (w < string_words) : (w += 1) {
-                const word_value = words[i + 2 + w];
-                var byte_idx: u5 = 0;
-                while (byte_idx < 4) : (byte_idx += 1) {
-                    const byte: u8 = @truncate(word_value >> (8 * @as(u5, byte_idx)));
-                    if (byte == 0) {
-                        if (name_idx != set_name.len) matches = false;
-                        break :outer;
-                    }
-                    if (name_idx >= set_name.len or set_name[name_idx] != byte) {
-                        matches = false;
-                        break :outer;
-                    }
-                    name_idx += 1;
-                }
-            }
-            if (matches) return id;
-        }
-        if (word_count == 0) break;
-        i += word_count;
-    }
-    return null;
-}
-
-fn containsExtInst(words: []const u32, set_id: u32, ext_opcode: u32) bool {
-    if (words.len < 6) return false;
-    var i: usize = 5;
-    while (i < words.len) {
-        const word = words[i];
-        const word_count: usize = @intCast(word >> 16);
-        const op = @as(u16, @truncate(word));
-        if (op == SpirvOp.ExtInst and word_count >= 5 and i + word_count <= words.len) {
-            if (words[i + 3] == set_id and words[i + 4] == ext_opcode) return true;
-        }
-        if (word_count == 0) break;
-        i += word_count;
-    }
-    return false;
-}
-
-fn firstOpcodeIndex(words: []const u32, opcode: u16) ?usize {
-    if (words.len < 5) return null;
-    var i: usize = 5;
-    while (i < words.len) {
-        const word = words[i];
-        const word_count = word >> 16;
-        const op = @as(u16, @truncate(word));
-        if (op == opcode) return i;
-        if (word_count == 0) break;
-        i += word_count;
-    }
-    return null;
-}
-
-fn emitMinMaxKernel(
-    allocator: std.mem.Allocator,
-    elem_kind: ArithDialect.ScalarTypeKind,
-    op_kind: enum { max, min },
-) ![]u32 {
-    var ctx = try ir.Context.init(allocator, ir.Context.Limits.testing);
-    defer ctx.deinit(allocator);
-
-    const loc = ir.Location.getUnknown();
-    const module = try BuiltinDialect.ModuleOp.create(&ctx, loc);
-
-    const elem_type = try ArithDialect.getScalarType(&ctx, elem_kind);
-    const memref_type = try MemrefDialect.getMemrefTypeDynamic(&ctx, elem_type, .device);
-
-    var func = try FuncDialect.FuncOp.createKernel(&ctx, loc, "kernel", &.{ memref_type, memref_type });
-    try module.getBodyBlock().addOperation(func.op);
-
-    const entry = func.getEntryBlock();
-    const gid = try GpuDialect.GlobalIdxOp.create(&ctx, loc, .x);
-    try entry.addOperation(gid.op);
-    const lhs_load = try MemrefDialect.LoadOp.create(&ctx, loc, func.getArgument(0), gid.getResult(), elem_type);
-    try entry.addOperation(lhs_load.op);
-    const rhs_load = try MemrefDialect.LoadOp.create(&ctx, loc, func.getArgument(1), gid.getResult(), elem_type);
-    try entry.addOperation(rhs_load.op);
-
-    const stored = switch (op_kind) {
-        .max => blk: {
-            const op = try ArithDialect.MaxOp.create(&ctx, loc, lhs_load.getResult(), rhs_load.getResult());
-            try entry.addOperation(op.op);
-            break :blk op.getResult();
-        },
-        .min => blk: {
-            const op = try ArithDialect.MinOp.create(&ctx, loc, lhs_load.getResult(), rhs_load.getResult());
-            try entry.addOperation(op.op);
-            break :blk op.getResult();
-        },
-    };
-
-    const store = try MemrefDialect.StoreOp.create(&ctx, loc, stored, func.getArgument(0), gid.getResult());
-    try entry.addOperation(store.op);
-    const ret = try FuncDialect.ReturnOp.create(&ctx, loc, &.{});
-    try entry.addOperation(ret.op);
-
-    var codegen = SpirvCodegen.init(allocator);
-    defer codegen.deinit();
-    return codegen.emitModuleWords(module.op);
-}
-
-fn containsVariableWithStorageClass(words: []const u32, storage_class: u32) bool {
-    if (words.len < 5) return false;
-    var i: usize = 5;
-    while (i < words.len) {
-        const word = words[i];
-        const word_count = word >> 16;
-        const op = @as(u16, @truncate(word));
-        if (op == SpirvOp.Variable and word_count >= 4 and words[i + 3] == storage_class) return true;
-        if (word_count == 0) break;
-        i += word_count;
-    }
-    return false;
-}
-
-fn countBindingDecorations(words: []const u32) usize {
-    if (words.len < 5) return 0;
-    var count: usize = 0;
-    var i: usize = 5;
-    while (i < words.len) {
-        const word = words[i];
-        const word_count = word >> 16;
-        const op = @as(u16, @truncate(word));
-        if (op == SpirvOp.Decorate and word_count == 4 and words[i + 2] == SpvDecoration.Binding) count += 1;
-        if (word_count == 0) break;
-        i += word_count;
-    }
-    return count;
-}
-
-fn containsMemberOffset(words: []const u32, offset: u32) bool {
-    if (words.len < 5) return false;
-    var i: usize = 5;
-    while (i < words.len) {
-        const word = words[i];
-        const word_count = word >> 16;
-        const op = @as(u16, @truncate(word));
-        if (op == SpirvOp.MemberDecorate and word_count == 5 and words[i + 3] == SpvDecoration.Offset and words[i + 4] == offset) return true;
-        if (word_count == 0) break;
-        i += word_count;
-    }
-    return false;
-}
-
-fn containsOpcode(words: []const u32, opcode: u16) bool {
-    if (words.len < 5) return false;
-    var i: usize = 5;
-    while (i < words.len) {
-        const word = words[i];
-        const word_count = word >> 16;
-        const op = @as(u16, @truncate(word));
-        if (op == opcode) return true;
-        if (word_count == 0) break;
-        i += word_count;
-    }
-    return false;
-}
-
-fn countOpcode(words: []const u32, opcode: u16) usize {
-    if (words.len < 5) return 0;
-    var count: usize = 0;
-    var i: usize = 5;
-    while (i < words.len) {
-        const word = words[i];
-        const word_count = word >> 16;
-        if (@as(u16, @truncate(word)) == opcode) count += 1;
-        if (word_count == 0) break;
-        i += word_count;
-    }
-    return count;
-}
-
-fn loopMergesImmediatelyPrecedeBranches(words: []const u32) bool {
-    if (words.len < 5) return false;
-    var found = false;
-    var i: usize = 5;
-    while (i < words.len) {
-        const word_count = words[i] >> 16;
-        const op = @as(u16, @truncate(words[i]));
-        if (op == SpirvOp.LoopMerge) {
-            found = true;
-            const next = i + word_count;
-            if (next >= words.len) return false;
-            const next_op = @as(u16, @truncate(words[next]));
-            if (next_op != SpirvOp.Branch and next_op != SpirvOp.BranchConditional) return false;
-        }
-        if (word_count == 0) return false;
-        i += word_count;
-    }
-    return found;
-}
-
-fn findTypeBool(words: []const u32) ?u32 {
-    if (words.len < 5) return null;
-    var i: usize = 5;
-    while (i < words.len) {
-        const word = words[i];
-        const word_count = word >> 16;
-        const op = @as(u16, @truncate(word));
-        if (op == SpirvOp.TypeBool and word_count == 2 and i + 1 < words.len) return words[i + 1];
-        if (word_count == 0) break;
-        i += word_count;
-    }
-    return null;
-}
-
-fn findTypeInt(words: []const u32, width: u32, signedness: u32) ?u32 {
-    if (words.len < 5) return null;
-    var i: usize = 5;
-    while (i < words.len) {
-        const word = words[i];
-        const word_count = word >> 16;
-        const op = @as(u16, @truncate(word));
-        if (op == SpirvOp.TypeInt and word_count == 4 and i + 3 < words.len and words[i + 2] == width and words[i + 3] == signedness) {
-            return words[i + 1];
-        }
-        if (word_count == 0) break;
-        i += word_count;
-    }
-    return null;
-}
-
-fn containsRuntimeArrayElement(words: []const u32, elem_type_id: u32) bool {
-    if (words.len < 5) return false;
-    var i: usize = 5;
-    while (i < words.len) {
-        const word = words[i];
-        const word_count = word >> 16;
-        const op = @as(u16, @truncate(word));
-        if (op == SpirvOp.TypeRuntimeArray and word_count == 3 and i + 2 < words.len and words[i + 2] == elem_type_id) {
-            return true;
-        }
-        if (word_count == 0) break;
-        i += word_count;
-    }
-    return false;
-}
-
-fn containsCapability(words: []const u32, capability: u32) bool {
-    if (words.len < 6) return false;
-    var i: usize = 5;
-    while (i < words.len) {
-        const word = words[i];
-        const word_count = word >> 16;
-        const op = @as(u16, @truncate(word));
-        if (op == SpirvOp.Capability and word_count >= 2 and i + 1 < words.len) {
-            if (words[i + 1] == capability) return true;
-        }
-        if (word_count == 0) break;
-        i += word_count;
-    }
-    return false;
-}
-
-fn containsExtension(words: []const u32, extension: []const u8) bool {
-    if (words.len < 6) return false;
-    var i: usize = 5;
-    while (i < words.len) {
-        const word = words[i];
-        const word_count = word >> 16;
-        const op = @as(u16, @truncate(word));
-        if (op == SpirvOp.Extension and word_count >= 2 and i + word_count <= words.len) {
-            const bytes = std.mem.sliceAsBytes(words[i + 1 .. i + word_count]);
-            const end = std.mem.indexOfScalar(u8, bytes, 0) orelse bytes.len;
-            if (std.mem.eql(u8, bytes[0..end], extension)) return true;
-        }
-        if (word_count == 0) break;
-        i += word_count;
-    }
-    return false;
-}
-
-fn countCapability(words: []const u32, capability: u32) usize {
-    if (words.len < 6) return 0;
-    var i: usize = 5;
-    var count: usize = 0;
-    while (i < words.len) {
-        const word = words[i];
-        const word_count = word >> 16;
-        const op = @as(u16, @truncate(word));
-        if (op == SpirvOp.Capability and word_count >= 2 and i + 1 < words.len) {
-            if (words[i + 1] == capability) count += 1;
-        }
-        if (word_count == 0) break;
-        i += word_count;
-    }
-    return count;
-}
-
-fn extInstWordCount(words: []const u32, set_id: u32, ext_opcode: u32) ?u32 {
-    if (words.len < 6) return null;
-    var i: usize = 5;
-    while (i < words.len) {
-        const word = words[i];
-        const word_count = word >> 16;
-        const op = @as(u16, @truncate(word));
-        if (op == SpirvOp.ExtInst and word_count >= 5 and i + word_count <= words.len) {
-            if (words[i + 3] == set_id and words[i + 4] == ext_opcode) return word_count;
-        }
-        if (word_count == 0) break;
-        i += word_count;
-    }
-    return null;
-}
-
-fn countDecorations(words: []const u32, decoration: u32, literal: ?u32) usize {
-    if (words.len < 6) return 0;
-    var i: usize = 5;
-    var count: usize = 0;
-    while (i < words.len) {
-        const word = words[i];
-        const word_count = word >> 16;
-        const op = @as(u16, @truncate(word));
-        if (op == SpirvOp.Decorate and word_count >= 3 and i + 2 < words.len) {
-            if (words[i + 2] == decoration) {
-                if (literal) |value| {
-                    if (word_count >= 4 and i + 3 < words.len and words[i + 3] == value) {
-                        count += 1;
-                    }
-                } else {
-                    count += 1;
-                }
-            }
-        }
-        if (word_count == 0) break;
-        i += word_count;
-    }
-    return count;
-}
-
-fn containsDecoration(words: []const u32, decoration: u32, literal: u32) bool {
-    return countDecorations(words, decoration, literal) > 0;
-}
-
-fn wordsToBytes(allocator: std.mem.Allocator, words: []const u32) ![]u8 {
-    const byte_len = words.len * @sizeOf(u32);
-    const bytes = try allocator.alloc(u8, byte_len);
-    var offset: usize = 0;
-    for (words) |word| {
-        std.mem.writeInt(u32, bytes[offset..][0..4], word, .little);
-        offset += 4;
-    }
-    return bytes;
-}
-
-/// Validates `bytes` with the spirv-val on the test runner's PATH, under the
-/// Vulkan environment the module's version needs. A runner without spirv-val
-/// skips the test rather than passing it, since its check did not run. choir's
-/// spirv-val gate validates the shared fixtures with the pinned validator.
-fn maybeRunSpirvVal(bytes: []const u8) !void {
-    const testing = std.testing;
-    const allocator = testing.allocator;
-    const version = std.mem.readInt(u32, bytes[4..8], .little);
-    const environment = try gpu_fixture.stages.spirvValEnvironment(version);
-
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const tmp_dir = try std.fmt.allocPrint(allocator, ".zig-cache/tmp/{s}", .{tmp.sub_path});
-    defer allocator.free(tmp_dir);
-    const spirv_path = try std.fmt.allocPrint(allocator, "{s}/spirv-val.spv", .{tmp_dir});
-    defer allocator.free(spirv_path);
-
-    try sys.fs.writeFile(spirv_path, bytes);
-
-    const result = sys.process.run(allocator, testing.io, .{
-        .argv = &.{ "spirv-val", "--target-env", environment, spirv_path },
-    }) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
-    defer allocator.free(result.stdout);
-    defer allocator.free(result.stderr);
-
-    if (sys.process.exitCode(result.term) != 0) return error.SpirvValFailed;
-}
-
-fn buildVecAddKernelJob(ir_ctx: *ir.Context) !*ir.Operation {
-    const loc = ir.Location.getUnknown();
-    const module = try BuiltinDialect.ModuleOp.create(ir_ctx, loc);
-    const module_block = module.getBodyBlock();
-
-    const elem_type = try ArithDialect.getI32Type(ir_ctx);
-    const memref_type = try MemrefDialect.getMemrefType1D(ir_ctx, 4, elem_type, .device);
-
-    var kernel = try FuncDialect.FuncOp.createKernel(
-        ir_ctx,
-        loc,
-        "vec_add",
-        &.{ memref_type, memref_type, memref_type },
-    );
-    try module_block.addOperation(kernel.op);
-
-    const entry = kernel.getEntryBlock();
-    const a_arg = entry.arguments.items[0];
-    const b_arg = entry.arguments.items[1];
-    const c_arg = entry.arguments.items[2];
-
-    const gid = try GpuDialect.GlobalIdxOp.create(ir_ctx, loc, .x);
-    try entry.addOperation(gid.op);
-
-    const load_a = try MemrefDialect.LoadOp.create(ir_ctx, loc, a_arg, gid.getResult(), elem_type);
-    try entry.addOperation(load_a.op);
-    const load_b = try MemrefDialect.LoadOp.create(ir_ctx, loc, b_arg, gid.getResult(), elem_type);
-    try entry.addOperation(load_b.op);
-
-    const add = try ArithDialect.AddOp.create(ir_ctx, loc, load_a.getResult(), load_b.getResult());
-    try entry.addOperation(add.op);
-
-    const store = try MemrefDialect.StoreOp.create(ir_ctx, loc, add.getResult(), c_arg, gid.getResult());
-    try entry.addOperation(store.op);
-
-    const ret = try FuncDialect.ReturnOp.create(ir_ctx, loc, &.{});
-    try entry.addOperation(ret.op);
-
-    return module.op;
-}
-
-fn buildReductionKernelJob(ir_ctx: *ir.Context) !*ir.Operation {
-    const loc = ir.Location.getUnknown();
-    const module = try BuiltinDialect.ModuleOp.create(ir_ctx, loc);
-    const module_block = module.getBodyBlock();
-
-    const elem_type = try ArithDialect.getI32Type(ir_ctx);
-    const index_type = try ArithDialect.getIndexType(ir_ctx);
-    const memref_in = try MemrefDialect.getMemrefType1D(ir_ctx, 32, elem_type, .device);
-    const memref_out = try MemrefDialect.getMemrefType1D(ir_ctx, 1, elem_type, .device);
-
-    var kernel = try FuncDialect.FuncOp.createKernel(
-        ir_ctx,
-        loc,
-        "reduce_sum",
-        &.{ memref_in, memref_out },
-    );
-    try module_block.addOperation(kernel.op);
-
-    const entry = kernel.getEntryBlock();
-    const input_arg = entry.arguments.items[0];
-    const output_arg = entry.arguments.items[1];
-
-    const tid = try GpuDialect.ThreadIdxOp.create(ir_ctx, loc, .x);
-    try entry.addOperation(tid.op);
-
-    const load_in = try MemrefDialect.LoadOp.create(ir_ctx, loc, input_arg, tid.getResult(), elem_type);
-    try entry.addOperation(load_in.op);
-
-    const mask = try ArithDialect.ConstantOp.createInt(ir_ctx, loc, elem_type, -1);
-    try entry.addOperation(mask.op);
-
-    const reduce = try GpuDialect.WarpReduceOp.create(ir_ctx, loc, .add, mask.getResult(), load_in.getResult());
-    try entry.addOperation(reduce.op);
-
-    const zero_idx = try ArithDialect.ConstantOp.createInt(ir_ctx, loc, index_type, 0);
-    try entry.addOperation(zero_idx.op);
-
-    const store_out = try MemrefDialect.StoreOp.create(ir_ctx, loc, reduce.getResult(), output_arg, zero_idx.getResult());
-    try entry.addOperation(store_out.op);
-
-    const ret = try FuncDialect.ReturnOp.create(ir_ctx, loc, &.{});
-    try entry.addOperation(ret.op);
-
-    return module.op;
-}
-
-const gpu_fixture = @import("../../fixture/root.zig");
-const gpu_registration = @import("../../registration.zig");
-
-/// Adds a kernel `name` that copies `input[global_idx.x]` from an argument in
-/// `input_space` to a device argument.
-fn addCopyKernel(
-    ctx: *ir.Context,
-    module: BuiltinDialect.ModuleOp,
-    name: []const u8,
-    input_space: dialects.AddressSpace,
-) !FuncDialect.FuncOp {
-    const loc = ir.Location.getUnknown();
-    const u32_type = try ArithDialect.getScalarType(ctx, .u32);
-    const input_type = try MemrefDialect.getMemrefTypeDynamic(ctx, u32_type, input_space);
-    const output_type = try MemrefDialect.getMemrefTypeDynamic(ctx, u32_type, .device);
-    var kernel = try FuncDialect.FuncOp.createKernel(ctx, loc, name, &.{ input_type, output_type });
-    try module.getBodyBlock().addOperation(kernel.op);
-    const entry = kernel.getEntryBlock();
-    const gid = try GpuDialect.GlobalIdxOp.create(ctx, loc, .x);
-    try entry.addOperation(gid.op);
-    const load = try MemrefDialect.LoadOp.create(ctx, loc, kernel.getArgument(0), gid.getResult(), u32_type);
-    try entry.addOperation(load.op);
-    const store = try MemrefDialect.StoreOp.create(ctx, loc, load.getResult(), kernel.getArgument(1), gid.getResult());
-    try entry.addOperation(store.op);
-    const ret = try FuncDialect.ReturnOp.create(ctx, loc, &.{});
-    try entry.addOperation(ret.op);
-    return kernel;
-}
-
-/// Writes each `LocalSize` execution mode's extents into `sizes` in module
-/// order and returns how many the module holds.
-fn localSizes(words: []const u32, sizes: [][3]u32) usize {
-    var found: usize = 0;
-    var i: usize = 5;
-    while (i < words.len) {
-        const count: usize = @intCast(words[i] >> 16);
-        if (count == 0 or i + count > words.len) break;
-        if (@as(u16, @truncate(words[i])) == SpirvOp.ExecutionMode and count == 6 and
-            words[i + 2] == SpvExecutionMode.LocalSize)
-        {
-            if (found < sizes.len) sizes[found] = .{ words[i + 3], words[i + 4], words[i + 5] };
-            found += 1;
-        }
-        i += count;
-    }
-    return found;
-}
-
-/// Counts WorkgroupSize and SpecId decorations, both absent in shaped modules.
-fn countSizeDecorations(words: []const u32) usize {
-    var found: usize = 0;
-    var i: usize = 5;
-    while (i < words.len) {
-        const count: usize = @intCast(words[i] >> 16);
-        std.debug.assert(count > 0);
-        std.debug.assert(i + count <= words.len);
-        if (@as(u16, @truncate(words[i])) == SpirvOp.Decorate and count == 4) {
-            const size = words[i + 2] == SpvDecoration.BuiltIn and
-                words[i + 3] == gpu.SpvBuiltIn.WorkgroupSize;
-            if (size or words[i + 2] == SpvDecoration.SpecId) found += 1;
-        }
-        i += count;
-    }
-    return found;
-}
-
-/// The defaults of the specialization constants with SpecId 0, 1 and 2.
-fn workgroupSizeDefaults(words: []const u32) ![3]u32 {
-    var ids: [3]?u32 = .{ null, null, null };
-    var i: usize = 5;
-    while (i < words.len) {
-        const count: usize = @intCast(words[i] >> 16);
-        if (count == 0 or i + count > words.len) break;
-        if (@as(u16, @truncate(words[i])) == SpirvOp.Decorate and count == 4 and
-            words[i + 2] == SpvDecoration.SpecId and words[i + 3] < 3)
-        {
-            ids[words[i + 3]] = words[i + 1];
-        }
-        i += count;
-    }
-    var defaults: [3]u32 = undefined;
-    for (&defaults, ids) |*default, maybe_id| {
-        const id = maybe_id orelse return error.TestExpectedSpecId;
-        default.* = specConstantDefault(words, id) orelse return error.TestExpectedSpecConstant;
-    }
-    return defaults;
-}
-
-fn specConstantDefault(words: []const u32, id: u32) ?u32 {
-    var i: usize = 5;
-    while (i < words.len) {
-        const count: usize = @intCast(words[i] >> 16);
-        if (count == 0 or i + count > words.len) break;
-        if (@as(u16, @truncate(words[i])) == SpirvOp.SpecConstant and count == 4 and
-            words[i + 2] == id) return words[i + 3];
-        i += count;
-    }
-    return null;
-}
-
-/// The variable decorated with `binding` in descriptor set 0.
-fn boundVariable(words: []const u32, binding: u32) ?u32 {
-    var i: usize = 5;
-    while (i < words.len) {
-        const count: usize = @intCast(words[i] >> 16);
-        if (count == 0 or i + count > words.len) break;
-        if (@as(u16, @truncate(words[i])) == SpirvOp.Decorate and count == 4 and
-            words[i + 2] == SpvDecoration.Binding and words[i + 3] == binding) return words[i + 1];
-        i += count;
-    }
-    return null;
-}
-
-/// Counts the variables decorated `Binding binding`, across every kernel.
-fn countBindings(words: []const u32, binding: u32) usize {
-    var found: usize = 0;
-    var i: usize = 5;
-    while (i < words.len) {
-        const count: usize = @intCast(words[i] >> 16);
-        if (count == 0 or i + count > words.len) break;
-        if (@as(u16, @truncate(words[i])) == SpirvOp.Decorate and count == 4 and
-            words[i + 2] == SpvDecoration.Binding and words[i + 3] == binding) found += 1;
-        i += count;
-    }
-    return found;
-}
-
-fn variableStorageClass(words: []const u32, id: u32) ?u32 {
-    var i: usize = 5;
-    while (i < words.len) {
-        const count: usize = @intCast(words[i] >> 16);
-        if (count == 0 or i + count > words.len) break;
-        if (@as(u16, @truncate(words[i])) == SpirvOp.Variable and count >= 4 and
-            words[i + 2] == id) return words[i + 3];
-        i += count;
-    }
-    return null;
-}
-
-fn countVariables(words: []const u32, storage_class: u32) usize {
-    var found: usize = 0;
-    var i: usize = 5;
-    while (i < words.len) {
-        const count: usize = @intCast(words[i] >> 16);
-        if (count == 0 or i + count > words.len) break;
-        if (@as(u16, @truncate(words[i])) == SpirvOp.Variable and count >= 4 and
-            words[i + 3] == storage_class) found += 1;
-        i += count;
-    }
-    return found;
-}

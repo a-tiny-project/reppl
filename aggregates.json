@@ -1,0 +1,13 @@
+{
+  "sources": [
+    "."
+  ],
+  "libraries": [
+    {
+      "module": "RePPL"
+    },
+    {
+      "module": "Examples"
+    }
+  ]
+}

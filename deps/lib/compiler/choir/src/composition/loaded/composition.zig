@@ -12,6 +12,9 @@ pub const ValidationError = model.VerificationError || error{
     DuplicateLoadedState,
     MissingFragmentMaterializer,
     MissingTargetVariant,
+    UnknownPipeline,
+    UnsealedPipelines,
+    UnsupportedHandleBoundary,
 };
 
 pub const EntryError = error{
@@ -22,10 +25,6 @@ pub const EntryError = error{
     UndeclaredExport,
 };
 
-/// Owns one verified target variant and all process-local fragment state.
-/// Every `Invocation` created from this owner must be deinitialized first;
-/// violating that `deinit` precondition panics. Destruction releases fragments
-/// before durable module storage.
 pub const LoadedComposition = struct {
     allocator: Allocator,
     module: model.CompositionModule,
@@ -33,24 +32,26 @@ pub const LoadedComposition = struct {
     fragments: []loaded.LoadedFragment,
     context: abi.Context,
     invocations: loaded.gate.Gate = .{},
+    slot_status: std.atomic.Value(u32) = .init(@backingInt(abi.Status.ok)),
     lifecycle: loaded.lifecycle.Recorder,
 
     pub const initOwned = initOwnedImpl;
     pub const deinit = deinitImpl;
     pub const contextPointer = contextPointerImpl;
     pub const loadedFragment = loadedFragmentImpl;
-    /// Resolves a declared export to its nonzero process-local raw address.
-    /// The address is valid only while this composition remains loaded.
     pub const entryAddress = entryAddressImpl;
     pub const reserveInvocation = reserveInvocationImpl;
     pub const releaseInvocation = releaseInvocationImpl;
     pub const activeInvocationCount = activeInvocationCountImpl;
+    pub const clearSlotStatus = clearSlotStatusImpl;
+    pub const slotStatus = slotStatusImpl;
 };
 
 fn initOwnedImpl(
     allocator: Allocator,
     module: model.CompositionModule,
     choice: model.TargetChoiceSpec,
+    pipelines: source.Pipelines,
     materializers: []const loaded.FragmentMaterializer,
     observer: ?loaded.LifecycleObserver,
 ) anyerror!*LoadedComposition {
@@ -59,7 +60,8 @@ fn initOwnedImpl(
     errdefer if (!module_transferred) owned_module.deinit();
     try owned_module.verify();
     const selected_variant = owned_module.selectVariant(choice) orelse return error.MissingTargetVariant;
-    try validateMaterializers(&owned_module, selected_variant, materializers);
+    try validateMaterializers(&owned_module, selected_variant, pipelines, materializers);
+    try validateCallBoundaries(&owned_module, selected_variant);
 
     const owned_fragments = try allocator.alloc(loaded.LoadedFragment, materializers.len);
     var fragments_transferred = false;
@@ -152,16 +154,44 @@ fn activeInvocationCountImpl(self: *const LoadedComposition) u64 {
     return self.invocations.activeCount();
 }
 
+fn clearSlotStatusImpl(self: *LoadedComposition) void {
+    self.slot_status.store(@backingInt(abi.Status.ok), .release);
+}
+
+fn slotStatusImpl(self: *const LoadedComposition) abi.Status {
+    return abi.decodeStatus(self.slot_status.load(.acquire));
+}
+
 fn validateMaterializers(
     module: *const model.CompositionModule,
     variant: *const model.CompositionVariant,
+    pipelines: source.Pipelines,
     materializers: []const loaded.FragmentMaterializer,
 ) ValidationError!void {
+    if (!pipelines.isSealed()) return error.UnsealedPipelines;
     if (materializers.len != variant.fragments.len) return error.MissingFragmentMaterializer;
     for (materializers, 0..) |materializer, index| {
-        if (!variant.containsFragment(materializer.id) or module.fragment(materializer.id) == null) return error.MissingFragmentMaterializer;
+        if (!variant.containsFragment(materializer.id)) return error.MissingFragmentMaterializer;
+        const durable_fragment = module.fragment(materializer.id) orelse return error.MissingFragmentMaterializer;
         for (materializers[0..index]) |previous| {
             if (previous.id.value == materializer.id.value) return error.DuplicateFragmentMaterializer;
+        }
+        const fragment_slot = pipelines.resolve(durable_fragment.pipeline) orelse return error.UnknownPipeline;
+        const materializer_slot = pipelines.resolve(materializer.pipeline) orelse return error.UnknownPipeline;
+        if (fragment_slot != materializer_slot) return error.PipelineMismatch;
+    }
+}
+
+fn validateCallBoundaries(
+    module: *const model.CompositionModule,
+    variant: *const model.CompositionVariant,
+) ValidationError!void {
+    for (variant.call_sites) |call_site| {
+        for ([_][]const source.Port{ call_site.inputs, call_site.outputs }) |ports| {
+            for (ports) |port| {
+                const boundary = module.source_module.boundary(port.boundary) orelse return error.MissingBoundary;
+                if (boundary.tensor() == null) return error.UnsupportedHandleBoundary;
+            }
         }
     }
 }

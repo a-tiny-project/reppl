@@ -3,19 +3,12 @@ const std = @import("std");
 pub const type_names = struct {
     pub const tma_desc = "gpu.tma_desc";
     pub const mbarrier = "gpu.mbarrier";
-    /// A 2D float texture and the sampler that reads it, bound together as
-    /// one sampled-texture binding.
     pub const sampled_texture = "gpu.sampled_texture";
 };
 
 pub const attr_names = struct {
-    /// The stage of a vertex or fragment function, held where a compute
-    /// function holds `kernel`.
     pub const stage = "gpu.stage";
-    /// The workgroup shape a kernel declares, held beside `kernel`.
     pub const workgroup_size = "gpu.workgroup_size";
-    /// Byte offset of a dynamic shared `memref.alloc` inside the launch's
-    /// dynamic shared-memory window.
     pub const dynamic_shared_byte_offset = "gpu.dynamic_shared_byte_offset";
 };
 
@@ -36,7 +29,6 @@ pub const Dimension = enum {
     }
 };
 
-/// The programmable raster stage a function runs as.
 pub const Stage = enum {
     vertex,
     fragment,
@@ -174,5 +166,74 @@ pub const MmaShape = struct {
         const n = std.fmt.parseInt(u32, n_str, 10) catch return null;
         const k = std.fmt.parseInt(u32, k_str, 10) catch return null;
         return .{ .m = m, .n = n, .k = k };
+    }
+};
+
+pub const MmaPrecision = enum {
+    tf32_f32,
+    f16_f32,
+    bf16_f32,
+    f16_f16,
+    e4m3_f16,
+    e5m2_f16,
+    e4m3_e5m2_f16,
+    e5m2_e4m3_f16,
+    e4m3_f32,
+    e5m2_f32,
+    e4m3_e5m2_f32,
+    e5m2_e4m3_f32,
+
+    pub fn toString(self: MmaPrecision) []const u8 {
+        return @tagName(self);
+    }
+
+    pub fn fromString(s: []const u8) ?MmaPrecision {
+        inline for (
+            @typeInfo(MmaPrecision).@"enum".field_names,
+            @typeInfo(MmaPrecision).@"enum".field_values,
+        ) |field_name, field_value| {
+            if (std.mem.eql(u8, s, field_name)) {
+                return @fromBackingInt(@intCast(field_value));
+            }
+        }
+        return null;
+    }
+
+    pub fn isFp8(self: MmaPrecision) bool {
+        return switch (self) {
+            .e4m3_f16,
+            .e5m2_f16,
+            .e4m3_e5m2_f16,
+            .e5m2_e4m3_f16,
+            .e4m3_f32,
+            .e5m2_f32,
+            .e4m3_e5m2_f32,
+            .e5m2_e4m3_f32,
+            => true,
+            .tf32_f32, .f16_f32, .bf16_f32, .f16_f16 => false,
+        };
+    }
+
+    pub fn isF16Acc(self: MmaPrecision) bool {
+        return switch (self) {
+            .f16_f16,
+            .e4m3_f16,
+            .e5m2_f16,
+            .e4m3_e5m2_f16,
+            .e5m2_e4m3_f16,
+            => true,
+            .tf32_f32,
+            .f16_f32,
+            .bf16_f32,
+            .e4m3_f32,
+            .e5m2_f32,
+            .e4m3_e5m2_f32,
+            .e5m2_e4m3_f32,
+            => false,
+        };
+    }
+
+    pub fn accCount(self: MmaPrecision) usize {
+        return if (self.isF16Acc()) 2 else 4;
     }
 };

@@ -1,0 +1,28 @@
+.{
+    .name = .accy,
+    .version = "26.10.1",
+    .fingerprint = 0x8f46cbffe2aec62b,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .alloc = .{ .path = "../../base/alloc" },
+        .build_api = .{ .path = "../../../build/api" },
+        .choir = .{
+            .path = "../choir",
+        },
+        .gpu_cpu = .{ .path = "../../gpu/cpu" },
+        .philox = .{ .path = "../../math/philox" },
+        .tripwire = .{ .path = "../../testing/tripwire" },
+        .gpu_host = .{
+            .path = "../../gpu/host",
+        },
+        .pretty_core = .{
+            .path = "../../base/pretty/core",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "build",
+        "src",
+    },
+}

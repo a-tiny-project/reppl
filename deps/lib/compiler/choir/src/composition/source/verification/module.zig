@@ -15,8 +15,8 @@ pub fn verify(module: *const source.PartitionedModule) verification.Error!void {
             if (previous.id.value == partition_value.id.value) return error.DuplicatePartition;
             if (previous.product.eql(partition_value.product)) return error.DuplicateProductRef;
         }
-        for (partition_value.inputs) |id| if (module.boundary(id) == null) return error.MissingBoundary;
-        for (partition_value.outputs) |id| if (module.boundary(id) == null) return error.MissingBoundary;
+        for (partition_value.inputs) |id| if (module.boundary(id.boundary) == null) return error.MissingBoundary;
+        for (partition_value.outputs) |id| if (module.boundary(id.boundary) == null) return error.MissingBoundary;
     }
     for (module.call_sites.items, 0..) |call_site, index| {
         for (module.call_sites.items[0..index]) |previous| {

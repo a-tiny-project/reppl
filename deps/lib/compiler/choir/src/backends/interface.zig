@@ -1,5 +1,5 @@
 const std = @import("std");
-const ir = @import("../core/root.zig");
+const ir = @import("core");
 
 const Allocator = std.mem.Allocator;
 
@@ -163,9 +163,6 @@ fn hasDebugBackend(comptime BackendType: type) bool {
     return @hasDecl(BackendType, "disassemble");
 }
 
-/// Asserts `init` takes what `initHandle` passes it. Checking the shape rather than the name makes
-/// a changed constructor a compile error against this contract, instead of one inside the generic
-/// call in `initHandle`, which names no backend a reader would recognize.
 fn assertInitShape(comptime BackendType: type) void {
     const params = @typeInfo(@TypeOf(BackendType.init)).@"fn".param_types;
     if (params.len != 2) @compileError("a backend's init takes an allocator and a context");

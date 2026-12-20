@@ -1,6 +1,6 @@
 const std = @import("std");
 const build_api = @import("build_api");
-const graph = @import("build/root.zig");
+const graph = @import("build/register.zig");
 
 pub fn build(b: *std.Build) void {
     build_api.package(b, graph.build);

@@ -1,5 +1,4 @@
 const std = @import("std");
-const alloc_phase = @import("alloc_phase");
 const attribute = @import("../root.zig").attribute;
 const Attribute = attribute.Attribute;
 const Operation = @import("../root.zig").Operation;
@@ -66,7 +65,6 @@ pub fn registerAttributeInterfaceExternal(
 ) (@TypeOf(ctx.*).Error || std.mem.Allocator.Error)!void {
     try freeze_ctx.requireMutable(ctx);
     if (ctx.attr_interner.registry.lookup(attr_name) == null) {
-        // The lookup above found no such kind, so this registration cannot meet a duplicate.
         _ = registerAttributeType(ctx, attr_name, &.{}) catch |err| switch (err) {
             error.DuplicateAttribute => unreachable,
             else => |other| return other,

@@ -1,14 +1,9 @@
 const std = @import("std");
 const pretty = @import("pretty");
-const sys = @import("sys");
-const ir = @import("../core/root.zig");
+const ir = @import("core");
+const work = @import("work");
 const pass_mod = @import("pass/root.zig");
-const verify_mod = @import("../core/root.zig").verify;
-const hashing = @import("../root.zig").product.hashing;
-
-fn nowNanos() i128 {
-    return sys.time.nanoTimestamp();
-}
+const verify_mod = @import("core").verify;
 
 pub const PassInfo = struct {
     name: []const u8,
@@ -42,6 +37,15 @@ const PassStatisticsEntry = struct {
     value: u64,
 };
 
+fn assertStrictlyIncreasing(
+    comptime T: type,
+    items: []const T,
+    comptime lessThan: fn (void, T, T) bool,
+) void {
+    if (items.len < 2) return;
+    for (items[0 .. items.len - 1], items[1..]) |lhs, rhs| std.debug.assert(lessThan({}, lhs, rhs));
+}
+
 pub const PassStatisticSummary = struct {
     pass_name: []const u8,
     name: []const u8,
@@ -60,7 +64,7 @@ pub const PassInstrumentation = struct {
 
     runAfterPass: ?*const fn (ctx: ?*anyopaque, info: PassInfo, modified: bool) void = null,
 
-    runAfterPassFailed: ?*const fn (ctx: ?*anyopaque, info: PassInfo) void = null,
+    runAfterPassFailed: ?*const fn (ctx: ?*anyopaque, info: PassInfo, cause: pass_mod.PassCause) void = null,
 
     runBeforeAnalysis: ?*const fn (ctx: ?*anyopaque, info: AnalysisInfo) void = null,
 
@@ -92,9 +96,9 @@ pub const PassInstrumentation = struct {
         }
     }
 
-    pub fn afterPassFailed(self: *const PassInstrumentation, info: PassInfo) void {
+    pub fn afterPassFailed(self: *const PassInstrumentation, info: PassInfo, cause: pass_mod.PassCause) void {
         if (self.runAfterPassFailed) |hook| {
-            hook(self.ctx, info);
+            hook(self.ctx, info, cause);
         }
     }
 
@@ -168,11 +172,11 @@ pub const PassInstrumentor = struct {
         }
     }
 
-    pub fn runAfterPassFailed(self: *const PassInstrumentor, info: PassInfo) void {
+    pub fn runAfterPassFailed(self: *const PassInstrumentor, info: PassInfo, cause: pass_mod.PassCause) void {
         var i = self.instrumentations.items.len;
         while (i > 0) {
             i -= 1;
-            self.instrumentations.items[i].afterPassFailed(info);
+            self.instrumentations.items[i].afterPassFailed(info, cause);
         }
     }
 
@@ -270,7 +274,8 @@ pub const PassStatisticsInstrumentation = struct {
                 .value = entry.value,
             };
         }
-        std.mem.sort(PassStatisticSummary, summaries, {}, summaryLessThan);
+        std.mem.sortUnstable(PassStatisticSummary, summaries, {}, summaryLessThan);
+        assertStrictlyIncreasing(PassStatisticSummary, summaries, summaryLessThan);
         return summaries;
     }
 
@@ -298,6 +303,9 @@ pub const PassStatisticsInstrumentation = struct {
 pub const PassTimingOptions = struct {
     collect_pass_ir_sizes: bool = false,
     allocation_snapshot_provider: ?PassAllocationSnapshotProvider = null,
+    io: ?std.Io = null,
+    clock: ?*const fn (?*const anyopaque) i128 = null,
+    clock_context: ?*const anyopaque = null,
 };
 
 pub const PassAllocationSnapshot = struct {
@@ -455,8 +463,13 @@ pub const TimingInstrumentation = struct {
         };
     }
 
+    fn sampleClock(self: *const TimingInstrumentation) i128 {
+        if (self.options.clock) |clock| return clock(self.options.clock_context);
+        return work.parallel.nowNanos(self.options.io);
+    }
+
     fn pushTimestamp(self: *TimingInstrumentation) void {
-        const timestamp = nowNanos();
+        const timestamp = self.sampleClock();
         self.timing_stack.append(self.allocator, timestamp) catch {
             self.timing_stack.append(self.allocator, FAILED_PUSH_SENTINEL) catch {};
         };
@@ -480,7 +493,7 @@ pub const TimingInstrumentation = struct {
     fn afterPipelineImpl(ctx: ?*anyopaque, info: PipelineInfo, _: *ir.Operation, _: bool) void {
         const self: *TimingInstrumentation = @ptrCast(@alignCast(ctx.?));
         if (self.popTimestamp()) |start| {
-            const elapsed = nowNanos() - start;
+            const elapsed = self.sampleClock() - start;
             self.recordPipelineTiming(info.target_op_name, info.depth, elapsed);
         }
     }
@@ -500,13 +513,13 @@ pub const TimingInstrumentation = struct {
         recordPassTime(ctx, info, modified);
     }
 
-    fn afterPassFailedImpl(ctx: ?*anyopaque, info: PassInfo) void {
+    fn afterPassFailedImpl(ctx: ?*anyopaque, info: PassInfo, _: pass_mod.PassCause) void {
         recordPassTime(ctx, info, false);
     }
 
     fn recordPassTime(ctx: ?*anyopaque, info: PassInfo, modified: bool) void {
         const self: *TimingInstrumentation = @ptrCast(@alignCast(ctx.?));
-        const elapsed = if (self.popTimestamp()) |start| nowNanos() - start else null;
+        const elapsed = if (self.popTimestamp()) |start| self.sampleClock() - start else null;
         const before = if (self.options.collect_pass_ir_sizes) self.popPassIrSize() else null;
         const before_memory = if (self.options.allocation_snapshot_provider != null) self.popPassMemory() else null;
         var after: ?u64 = null;
@@ -596,7 +609,7 @@ pub const TimingInstrumentation = struct {
     fn afterAnalysisImpl(ctx: ?*anyopaque, info: AnalysisInfo) void {
         const self: *TimingInstrumentation = @ptrCast(@alignCast(ctx.?));
         if (self.popTimestamp()) |start| {
-            const elapsed = nowNanos() - start;
+            const elapsed = self.sampleClock() - start;
             self.record(&self.analysis_times, info.name, elapsed, false);
         }
     }
@@ -816,7 +829,8 @@ pub const TimingInstrumentation = struct {
                 summaries[index].alloc_bytes = memory.alloc_bytes;
             }
         }
-        std.mem.sort(PassTimingSummary, summaries, {}, timingSummaryLessThan);
+        std.mem.sortUnstable(PassTimingSummary, summaries, {}, timingSummaryLessThan);
+        assertStrictlyIncreasing(PassTimingSummary, summaries, timingSummaryLessThan);
         return summaries;
     }
 
@@ -832,7 +846,8 @@ pub const TimingInstrumentation = struct {
         while (iter.next()) |entry| : (index += 1) {
             summaries[index] = timingSummary(entry.key_ptr.*, entry.value_ptr.*);
         }
-        std.mem.sort(PassTimingSummary, summaries, {}, timingSummaryLessThan);
+        std.mem.sortUnstable(PassTimingSummary, summaries, {}, timingSummaryLessThan);
+        assertStrictlyIncreasing(PassTimingSummary, summaries, timingSummaryLessThan);
         return summaries;
     }
 
@@ -975,7 +990,7 @@ pub const IRPrintingInstrumentation = struct {
     }
 
     fn computeOpHash(self: *IRPrintingInstrumentation, op: *ir.Operation) ?u64 {
-        return hashing.operationFingerprint(self.allocator, op) catch null;
+        return ir.hashing.operationFingerprint(self.allocator, op) catch null;
     }
 };
 
@@ -1098,7 +1113,7 @@ pub const CountingInstrumentation = struct {
         self.pass_count += 1;
     }
 
-    fn afterPassFailedImpl(ctx: ?*anyopaque, _: PassInfo) void {
+    fn afterPassFailedImpl(ctx: ?*anyopaque, _: PassInfo, _: pass_mod.PassCause) void {
         const self: *CountingInstrumentation = @ptrCast(@alignCast(ctx.?));
         self.pass_failures += 1;
     }

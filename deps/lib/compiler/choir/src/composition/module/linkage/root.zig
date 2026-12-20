@@ -1,0 +1,11 @@
+pub const descriptor = @import("descriptor.zig");
+pub const signature = @import("signature.zig");
+pub const Linkage = descriptor.Linkage;
+pub const Spec = descriptor.Spec;
+pub const Slot = descriptor.Slot;
+pub const Ports = descriptor.Ports;
+pub const Function = descriptor.Function;
+pub const Symbol = descriptor.Symbol;
+pub const Product = descriptor.Product;
+pub const Forward = descriptor.Forward;
+pub const Error = descriptor.Error;

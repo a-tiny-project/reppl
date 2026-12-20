@@ -1,39 +1,10 @@
-//! Lowers the vertex and fragment functions of a gpu-dialect module to host functions, so a CPU
-//! rasterizer runs the same stage code a GPU does. Each stage function `name` becomes a host
-//! function `name(inputs, outputs, context)` over the words `gpu_abi.stage` lays out:
-//! - an interface read loads its words, and a write stores them;
-//! - a builtin loads its word;
-//! - a sample stores its coordinates to the sample words, calls `tiny_gpu_sample`, and loads the
-//!   texel it left there, because the sampler a texture is read through is chosen when the
-//!   texture is bound, after the code exists;
-//! - a push-constant or uniform read loads its member's words from the context. A uniform read
-//!   outside group 0, at a binding past `uniform_bindings`, or beyond `uniform_window_bytes` is
-//!   refused, as is a member the std140 rules of `gpu.stage.Member` do not place;
-//! - a uniform element read checks its index against the array's count, and loads its member's
-//!   words from element `index` when the index is below it, or from element 0 when it is not, and
-//!   then gives zero in place of each word. A read always stays inside the context, and an array
-//!   whose last element leaves the window is refused like a member that does.
-//!
-//! A vertex function also stores, on entry, which smooth and flat words it writes.
-//!
-//! A fragment function that takes a derivative (`dpdx`, `dpdy`, `fwidth`) reads its quad, as
-//! `gpu_abi.stage.quad_suffix` states. It recomputes the derivative's operand at the partner lane
-//! along each axis it differentiates: each op the operand depends on is lowered once more per
-//! axis over the partner's input block, when a stage input or `frag_coord` reaches it, and shared
-//! otherwise, however many derivatives read it. A fine derivative is then the odd lane's value
-//! minus the even lane's, chosen by two selects on the lane's parity, so it keeps the sign of zero
-//! a device's subtraction gives.
-//!
-//! The recomputation must not observe or change memory, so a derivative's operand may not depend
-//! on a memref op or on a call that passes or returns anything but scalars. A call on scalars is
-//! made again with the partner's operands, into the same helper. A derivative inside a region is
-//! refused, which keeps the quad's four lanes in step, as is a derivative whose operand depends on
-//! another derivative.
-
 const std = @import("std");
 const abi = @import("gpu_abi");
-const choir = @import("../../../root.zig");
-const gpu = @import("../../../dialects/gpu/root.zig");
+const choir = struct {
+    pub const dialects = @import("dialects");
+    pub const ir = @import("core");
+};
+const gpu = @import("dialects").gpu;
 const calls = @import("../calls.zig");
 
 const ir = choir.ir;
@@ -48,14 +19,11 @@ const layout = abi.stage;
 
 pub const Error = abi.Error || gpu.stage.MemoryError || calls.SignatureError || calls.DepthError;
 
-/// Where a lowering stopped, for a caller that reports why.
 pub const Refusal = struct {
     operation: []const u8 = "",
     helper: []const u8 = "",
 };
 
-/// Lowers every stage function and its reachable ordinary callees into a host module the caller
-/// owns and erases. Kernels and unreachable functions are left out. A refused op names itself.
 pub fn lowerStagesToHost(
     allocator: std.mem.Allocator,
     module: *ir.Operation,
@@ -129,22 +97,15 @@ const Lowerer = struct {
     io_type: ir.Type,
     context_type: ir.Type,
     sample_declared: bool = false,
-    /// The current function's buffers and context.
     inputs: *ir.Value = undefined,
     outputs: *ir.Value = undefined,
     context: *ir.Value = undefined,
     stage: Stage = .vertex,
     helper_body: bool = false,
     loc: ir.Location = .unknown,
-    /// For a quad function, the word of `inputs` its input reads start at: the lane's own block,
-    /// or a partner's while an op is lowered again over it.
     base: ?*ir.Value = null,
-    /// The axis whose partner the lowering reads, while it lowers an op again.
     partner: ?Axis = null,
-    /// Per axis of a quad function: the partner block's first word, whether the lane is odd along
-    /// the axis, and each needed value as the partner computes it.
     partners: [2]Partner = undefined,
-    /// Ops lowered again for a partner, per axis, across every function.
     partner_ops: [2]u32 = .{ 0, 0 },
 
     fn lowerFunction(self: *Lowerer, source: FuncDialect.FuncOp, stage: Stage) Error!void {
@@ -180,9 +141,6 @@ const Lowerer = struct {
         try self.cloneBlock(body, entry, &mapping, true);
     }
 
-    /// Lowers a fragment function that takes derivatives to `name ++ quad_suffix` over its quad.
-    /// After each op it needs for an axis, it lowers the op again over that axis's partner block
-    /// when the op varies across the quad, and maps it to its own values otherwise.
     fn lowerQuadFunction(self: *Lowerer, source: FuncDialect.FuncOp, name: []const u8, needs: *const Needs) Error!void {
         var name_buffer: [max_symbol_bytes]u8 = undefined;
         const symbol = std.fmt.bufPrint(&name_buffer, "{s}{s}", .{ name, layout.quad_suffix }) catch return self.refuse(source.op);
@@ -234,8 +192,6 @@ const Lowerer = struct {
         }
     }
 
-    /// Maps `op`'s results in the partner mapping of `axis`: lowered again over the partner's
-    /// block when a stage input or `frag_coord` reaches it, or its own lowering otherwise.
     fn lowerForPartner(self: *Lowerer, op: *ir.Operation, dest: *ir.Block, mapping: *ir.Mapping, axis: Axis) Error!void {
         const partner = &self.partners[@backingInt(axis)];
         if (isDerivative(op.name.name) or touchesMemory(op)) return self.refuse(op);
@@ -257,8 +213,6 @@ const Lowerer = struct {
         self.partner_ops[@backingInt(axis)] += 1;
     }
 
-    /// Whether `op` computes a different value at a partner lane: it reads a stage input or
-    /// `frag_coord`, holds regions, or takes an operand the partner computes differently.
     fn varies(self: *Lowerer, op: *ir.Operation, mapping: *ir.Mapping, partner_mapping: *ir.Mapping) bool {
         _ = self;
         const name = op.name.name;
@@ -286,7 +240,6 @@ const Lowerer = struct {
         try mapValue(mapping, op.getResult(0) orelse return error.InvalidArtifact, result);
     }
 
-    /// The fine derivative of `value` along `axis`: the odd lane's value minus the even lane's.
     fn difference(self: *Lowerer, dest: *ir.Block, mapping: *ir.Mapping, value: *ir.Value, axis: Axis) Error!*ir.Value {
         const partner = &self.partners[@backingInt(axis)];
         const own = mapping.lookupValue(value) orelse return error.InvalidArtifact;
@@ -355,7 +308,6 @@ const Lowerer = struct {
         }) catch |err| return loweringError(err);
     }
 
-    /// Stores the masks of smooth and flat words the function's interface writes reach.
     fn storeMasks(self: *Lowerer, dest: *ir.Block, source: *ir.Block) Error!void {
         var masks = Masks{};
         try masks.collect(source);
@@ -507,8 +459,6 @@ const Lowerer = struct {
         }
     }
 
-    /// Loads each result of a block read from consecutive context words from `first` on. Every
-    /// result must share one 4-byte scalar type.
     fn lowerBlockRead(self: *Lowerer, op: *ir.Operation, dest: *ir.Block, mapping: *ir.Mapping, first: u32) Error!void {
         const kind = scalarKind(op.getResult(0).?.type) orelse return self.refuse(op);
         switch (kind) {
@@ -524,9 +474,6 @@ const Lowerer = struct {
         }
     }
 
-    /// Loads each word of the member of element `index` from the words that start at `first`, the
-    /// member's in element 0, `elements.stride` bytes apart. An index at or past the count loads
-    /// element 0 and gives zero.
     fn lowerElementRead(
         self: *Lowerer,
         uniform: GpuDialect.UniformElementOp,
@@ -588,7 +535,6 @@ const Lowerer = struct {
         try mapValue(mapping, result, facing.getResult());
     }
 
-    /// A texture becomes the key a sample passes, since the host resolves the binding.
     fn lowerTexture(self: *Lowerer, op: *ir.Operation, dest: *ir.Block, mapping: *ir.Mapping) Error!void {
         const texture = GpuDialect.SampledTextureOp{ .op = op };
         const group = texture.getGroup() orelse return error.InvalidArtifact;
@@ -634,8 +580,6 @@ const Lowerer = struct {
         self.sample_declared = true;
     }
 
-    /// The region an interface value travels in between the stages: smooth for a float, flat for
-    /// an integer.
     fn regionOf(self: *Lowerer, op: *ir.Operation, typ: ir.Type) Error!u32 {
         return switch (scalarKind(typ) orelse return self.refuse(op)) {
             .f32 => layout.smooth,
@@ -649,7 +593,6 @@ const Lowerer = struct {
         return self.loadFrom(dest, buffer, word, result_type);
     }
 
-    /// Loads `word` of the input block the lowering reads: the only one, or a lane's of a quad.
     fn loadInput(self: *Lowerer, dest: *ir.Block, word: u32, result_type: ir.Type) Error!*ir.Value {
         std.debug.assert(word < layout.io_words);
         const base = self.base orelse return self.loadFrom(dest, self.inputs, word, result_type);
@@ -657,7 +600,6 @@ const Lowerer = struct {
         return self.loadAt(dest, self.inputs, index, result_type);
     }
 
-    /// Loads `word` of `buffer` as `result_type`, bitcasting a word that holds an integer.
     fn loadFrom(self: *Lowerer, dest: *ir.Block, buffer: *ir.Value, word: u32, result_type: ir.Type) Error!*ir.Value {
         return self.loadAt(dest, buffer, try self.indexConstant(dest, word), result_type);
     }
@@ -701,9 +643,7 @@ const Lowerer = struct {
     }
 };
 
-/// Operands an op with regions may carry, such as the condition of an `scf.if`.
 const max_region_operands = 16;
-/// Bytes a quad function's symbol may take.
 const max_symbol_bytes = 256;
 
 const Axis = enum(u1) { x, y };
@@ -714,10 +654,6 @@ const Partner = struct {
     mapping: *ir.Mapping = undefined,
 };
 
-/// Whether `op` may read or write memory whose contents its operands do not carry: a memref op,
-/// or a call that passes or returns anything but scalars. `calls.Plan` admits a helper only when it
-/// reads no stage state and touches only its own local arrays, which live for one call, so a
-/// partner may call one again on its own scalars.
 fn touchesMemory(op: *ir.Operation) bool {
     if (std.mem.eql(u8, op.name.getDialectNamespace(), MemrefDialect.name)) return true;
     if (!std.mem.eql(u8, op.name.name, FuncDialect.CallOp.operation_name)) return false;
@@ -737,12 +673,9 @@ fn isDerivative(name: []const u8) bool {
         std.mem.eql(u8, name, GpuDialect.FwidthOp.operation_name);
 }
 
-/// The axes along which some derivative of a fragment body reads each op of the body's block:
-/// the op computes the derivative's operand, or a value that operand depends on.
 const Needs = struct {
     allocator: std.mem.Allocator,
     axes_of: std.AutoHashMapUnmanaged(*ir.Operation, u2) = .empty,
-    /// Every axis some derivative takes.
     axes: u2 = 0,
 
     fn init(allocator: std.mem.Allocator) Needs {
@@ -761,9 +694,6 @@ const Needs = struct {
         return self.axes_of.get(op) orelse 0;
     }
 
-    /// Walks `block` from its last op to its first, so an op's marks are complete before it
-    /// passes them to the ops it reads. Only derivatives in `block` itself seed marks; one in a
-    /// region is refused when it is lowered.
     fn collect(self: *Needs, block: *ir.Block) Error!void {
         var cursor = block.operations.tail;
         while (cursor) |pointer| {
@@ -788,7 +718,6 @@ const Needs = struct {
         }
     }
 
-    /// Marks the op of `block` that defines `value`, if any, with `axes`.
     fn mark(self: *Needs, value: *ir.Value, block: *ir.Block, axes: u2) Error!void {
         const pointer = value.getDefiningOp() orelse return;
         const op: *ir.Operation = @ptrCast(@alignCast(pointer));
@@ -798,7 +727,6 @@ const Needs = struct {
         entry.value_ptr.* |= axes;
     }
 
-    /// Marks the values of the outer block that ops inside a region read.
     const Reads = struct {
         needs: *Needs,
         block: *ir.Block,
@@ -811,7 +739,6 @@ const Needs = struct {
     };
 };
 
-/// The smooth and flat words a vertex function's outputs reach, one bit per word.
 const Masks = struct {
     smooth: u64 = 0,
     flat: u64 = 0,

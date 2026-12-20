@@ -1,14 +1,9 @@
 const std = @import("std");
-const sys = @import("sys");
 const simd = @import("simd");
+const work = @import("work");
 
-/// Persistent workers that a caller creates and starts once, then lends to each parallel call
-/// through `Options.pool`. Its size is the caller's thread budget: a build that runs N Choir
-/// processes gives each a pool of its share, so no process starts threads beyond its share.
-pub const Pool = simd.ThreadPool;
+pub const Pool = simd.thread.ThreadPool;
 
-/// The order in which items are dealt to lanes. Output never depends on it. The determinism
-/// witnesses compare both orders.
 pub const Deal = enum {
     ascending,
     descending,
@@ -23,18 +18,14 @@ pub const Deal = enum {
 };
 
 pub const Options = struct {
-    /// The most lanes one call uses. Zero asks for the whole pool, or without one for the workers
-    /// the process's CPU time allows.
     max_threads: usize = 1,
     worker_allocator: ?std.mem.Allocator = null,
-    /// The workers a parallel call runs on. Without one, a parallel call starts and joins its own
-    /// threads.
     pool: ?*Pool = null,
     deal: Deal = .ascending,
 
     pub fn workerCount(self: Options, item_count: usize) usize {
         if (item_count == 0) return 1;
-        const available = if (self.pool) |pool| pool.numWorkers() else sys.thread.parallelism();
+        const available = if (self.pool) |pool| pool.numWorkers() else work.parallel.parallelism();
         const configured = if (self.max_threads == 0)
             available
         else if (self.pool != null)
@@ -88,8 +79,6 @@ pub const ExecutionGuard = struct {
 
 pub const ParallelError = Pool.StartError;
 
-/// Calls `run(context, item)` once for every item below `item_count`, on `options.workerCount`
-/// lanes. Each call writes only state that belongs to its item.
 pub fn parallelForEachIndex(
     options: Options,
     item_count: usize,
@@ -99,10 +88,6 @@ pub fn parallelForEachIndex(
     try parallelForEachLane(options, item_count, context, IgnoreLane(@TypeOf(context), run).call);
 }
 
-/// Calls `run(context, item, lane)` once for every item below `item_count`. `lane` is below
-/// `options.workerCount(item_count)`, and one lane runs its items one at a time, so a caller can
-/// keep one workspace per lane. Lanes take items from one counter in `options.deal` order, so an
-/// item's lane depends on the schedule and an item's output must not.
 pub fn parallelForEachLane(
     options: Options,
     item_count: usize,
@@ -134,7 +119,6 @@ fn IgnoreLane(comptime Context: type, comptime run: fn (Context, usize) void) ty
     };
 }
 
-/// One pool task per lane. Each lane takes the next undealt item until none remain.
 fn Dealer(comptime Context: type, comptime run: fn (Context, usize, usize) void) type {
     return struct {
         context: Context,
@@ -161,8 +145,6 @@ fn runLanes(
     comptime lane: fn (@TypeOf(dealer), u64, usize) void,
 ) ParallelError!void {
     pool.run(0, lane_count, dealer, lane) catch |err| switch (err) {
-        // A call made while the pool runs another, from one of its own items or from another
-        // thread, runs on the calling thread instead of waiting for the pool.
         error.Busy => lane(dealer, 0, 0),
         error.InvalidRange, error.TooManyTasks => unreachable,
         else => |start_error| return start_error,

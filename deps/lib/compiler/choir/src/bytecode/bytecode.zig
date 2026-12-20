@@ -1,11 +1,21 @@
 const std = @import("std");
-const ir = @import("../core/root.zig");
+const schema = @import("schema");
+const ir = @import("core");
+const wire = @import("records.zig");
+const primitives = @import("primitives.zig");
+const Reader = primitives.Reader;
+const DialectEntry = primitives.DialectEntry;
+const TypeKind = primitives.TypeKind;
+const BuiltinScalarKind = primitives.BuiltinScalarKind;
+const AttrKind = primitives.AttrKind;
+const LocationKind = primitives.LocationKind;
+const builtinScalarName = primitives.builtinScalarName;
 
 const magic = "SLIRBC1\x00";
-pub const format_version: u32 = 12;
+pub const format_version: u32 = 13;
 pub const minimum_readable_version: u32 = format_version;
 pub const maximum_readable_version: u32 = format_version;
-pub const default_dialect_version: u32 = 0;
+pub const default_dialect_version = ir.dialects.DialectSpec.default_version;
 pub const default_dialect_flags: u32 = 0;
 const current_endianness: u8 = 1;
 
@@ -75,21 +85,22 @@ const SectionData = struct {
     data: []const u8,
 };
 
-pub const DialectEntry = struct {
-    name: []const u8,
-    version: u32,
-    flags: u32,
-
-    pub fn usesDefaultVersion(self: DialectEntry) bool {
-        return self.version == default_dialect_version and self.flags == default_dialect_flags;
-    }
-};
-
 pub const Resource = struct {
     namespace: []const u8,
     name: []const u8,
-    type_id: []const u8,
+    schema: schema.Identity,
+    required: bool = false,
     data: []const u8,
+
+    pub fn isOpaque(self: Resource, ctx: *const ir.Context) bool {
+        return ctx.resourceSchema(self.schema) == null;
+    }
+
+    pub fn eql(self: Resource, other: Resource) bool {
+        return std.mem.eql(u8, self.namespace, other.namespace) and
+            std.mem.eql(u8, self.name, other.name) and self.schema.eql(other.schema) and
+            self.required == other.required and std.mem.eql(u8, self.data, other.data);
+    }
 };
 
 pub const DecodedTables = struct {
@@ -97,6 +108,7 @@ pub const DecodedTables = struct {
     format: FormatCompatibility,
     strings: []const []const u8,
     dialects: []const DialectEntry,
+    declarations: wire.Declarations,
     types: []const ir.Type,
     attrs: []const ir.Attribute,
     locs: []const ir.Location,
@@ -108,6 +120,7 @@ pub const DecodedTables = struct {
         }
         self.loc_slices.deinit(self.allocator);
 
+        self.declarations.deinit(self.allocator);
         for (self.strings) |str| {
             self.allocator.free(@constCast(str));
         }
@@ -139,7 +152,7 @@ pub const FlatModuleDecoder = struct {
     tables: DecodedTables,
     resources: []const Resource,
     decoder: ModuleDecoder,
-    reader: SliceReader,
+    reader: Reader,
     module_name: []const u8,
     module_location: ir.Location,
     operations_remaining: usize,
@@ -151,19 +164,30 @@ pub const FlatModuleDecoder = struct {
         ctx: *ir.Context,
         bytes: []const u8,
     ) !FlatModuleDecoder {
+        return initTraced(allocator, ctx, bytes, null);
+    }
+
+    fn initTraced(
+        allocator: std.mem.Allocator,
+        ctx: *ir.Context,
+        bytes: []const u8,
+        trace: ?*ConstructionTrace,
+    ) !FlatModuleDecoder {
         const sections = try parseSections(bytes);
         const module_bytes = sections.module orelse return error.MissingModule;
 
-        var tables = try decodeTablesFromSections(allocator, ctx, sections);
-        errdefer tables.deinit();
-
         const resources = try decodeResourcesSection(allocator, sections.resources);
         errdefer freeResources(allocator, resources);
+        try validateResources(ctx, resources);
+
+        var tables = try decodeTablesFromSections(allocator, ctx, sections, trace);
+        errdefer tables.deinit();
 
         var decoder = ModuleDecoder.init(allocator, ctx, &tables);
+        decoder.trace = trace;
         errdefer decoder.deinit();
 
-        var reader = SliceReader.init(module_bytes);
+        var reader = Reader.init(module_bytes);
         const envelope = try decodeFlatModuleEnvelope(&decoder, &reader);
         return .{
             .allocator = allocator,
@@ -295,11 +319,19 @@ const DialectTable = struct {
         self.map.deinit();
     }
 
-    pub fn intern(self: *DialectTable, allocator: std.mem.Allocator, name_id: u32) !u32 {
-        if (self.map.get(name_id)) |id| return id;
+    pub fn intern(
+        self: *DialectTable,
+        allocator: std.mem.Allocator,
+        name_id: u32,
+        version: u32,
+    ) !u32 {
+        if (self.map.get(name_id)) |id| {
+            if (self.items.items[id].version != version) return error.ConflictingDialectVersion;
+            return id;
+        }
         try self.items.append(allocator, .{
             .name_id = name_id,
-            .version = default_dialect_version,
+            .version = version,
             .flags = default_dialect_flags,
         });
         const id: u32 = @intCast(self.items.items.len - 1);
@@ -310,15 +342,17 @@ const DialectTable = struct {
 
 pub const TableBuilder = struct {
     allocator: std.mem.Allocator,
+    context: *ir.Context,
     strings: StringTable,
     dialects: DialectTable,
     types: std.ArrayList(ir.Type),
     attrs: std.ArrayList(ir.Attribute),
     locs: std.ArrayList(ir.Location),
 
-    pub fn init(allocator: std.mem.Allocator) TableBuilder {
+    pub fn init(allocator: std.mem.Allocator, context: *ir.Context) TableBuilder {
         return .{
             .allocator = allocator,
+            .context = context,
             .strings = StringTable.init(allocator),
             .dialects = DialectTable.init(allocator),
             .types = .empty,
@@ -340,8 +374,11 @@ pub const TableBuilder = struct {
     }
 
     pub fn internDialect(self: *TableBuilder, name: []const u8) !u32 {
+        try wire.validateDialectName(name);
         const name_id = try self.internString(name);
-        return self.dialects.intern(self.allocator, name_id);
+        const dialect = try self.context.getOrLoadDialect(name);
+        const declaration = dialect.loaded_spec orelse return error.UnknownDialect;
+        return self.dialects.intern(self.allocator, name_id, declaration.version);
     }
 
     pub fn internType(self: *TableBuilder, typ: ir.Type) !u32 {
@@ -445,19 +482,54 @@ pub fn encodeTables(allocator: std.mem.Allocator, builder: *TableBuilder) ![]u8 
     }
 
     const strings_data = try encodeStringsSection(allocator, builder);
-    try sections.append(allocator, .{ .kind = @backingInt(SectionKind.strings), .flags = 0, .data = strings_data });
+    try sections.append(
+        allocator,
+        .{
+            .kind = @backingInt(SectionKind.strings),
+            .flags = 0,
+            .data = strings_data,
+        },
+    );
 
     const dialects_data = try encodeDialectsSection(allocator, builder);
-    try sections.append(allocator, .{ .kind = @backingInt(SectionKind.dialects), .flags = 0, .data = dialects_data });
+    try sections.append(
+        allocator,
+        .{
+            .kind = @backingInt(SectionKind.dialects),
+            .flags = 0,
+            .data = dialects_data,
+        },
+    );
 
     const types_data = try encodeTypesSection(allocator, builder);
-    try sections.append(allocator, .{ .kind = @backingInt(SectionKind.types), .flags = 0, .data = types_data });
+    try sections.append(
+        allocator,
+        .{
+            .kind = @backingInt(SectionKind.types),
+            .flags = 0,
+            .data = types_data,
+        },
+    );
 
     const attrs_data = try encodeAttributesSection(allocator, builder);
-    try sections.append(allocator, .{ .kind = @backingInt(SectionKind.attributes), .flags = 0, .data = attrs_data });
+    try sections.append(
+        allocator,
+        .{
+            .kind = @backingInt(SectionKind.attributes),
+            .flags = 0,
+            .data = attrs_data,
+        },
+    );
 
     const locs_data = try encodeLocationsSection(allocator, builder);
-    try sections.append(allocator, .{ .kind = @backingInt(SectionKind.locations), .flags = 0, .data = locs_data });
+    try sections.append(
+        allocator,
+        .{
+            .kind = @backingInt(SectionKind.locations),
+            .flags = 0,
+            .data = locs_data,
+        },
+    );
 
     return try writeContainer(allocator, sections.items);
 }
@@ -471,7 +543,8 @@ pub fn encodeModuleWithResources(
     module: *ir.Operation,
     resources: []const Resource,
 ) ![]u8 {
-    var builder = TableBuilder.init(allocator);
+    try validateResourceKeys(allocator, resources);
+    var builder = TableBuilder.init(allocator, module.context);
     defer builder.deinit();
 
     _ = try builder.internLocation(ir.Location.getUnknown());
@@ -549,15 +622,20 @@ fn appendOwnedSection(
     try sections.append(allocator, .{ .kind = kind, .flags = 0, .data = data });
 }
 
-pub fn decodeTables(allocator: std.mem.Allocator, ctx: *ir.Context, bytes: []const u8) !DecodedTables {
+fn decodePartialTables(
+    allocator: std.mem.Allocator,
+    ctx: *ir.Context,
+    bytes: []const u8,
+) !DecodedTables {
     const sections = try parseSections(bytes);
-    return decodeTablesFromSections(allocator, ctx, sections);
+    return decodeTablesFromSections(allocator, ctx, sections, null);
 }
 
 fn decodeTablesFromSections(
     allocator: std.mem.Allocator,
     ctx: *ir.Context,
     sections: ParsedSections,
+    trace: ?*ConstructionTrace,
 ) !DecodedTables {
     const strings_bytes = sections.strings orelse return error.MissingStrings;
     const strings = try decodeStrings(allocator, strings_bytes);
@@ -565,11 +643,24 @@ fn decodeTablesFromSections(
 
     const dialects = try decodeDialects(allocator, sections.dialects, strings);
     errdefer allocator.free(dialects);
+    var declarations = try wire.Declarations.init(allocator, dialects);
+    errdefer declarations.deinit(allocator);
+    try validateDialects(ctx, dialects);
 
-    const types = try decodeTypes(allocator, ctx, sections.types, strings, dialects);
+    try validateTableFootprint(sections, strings, dialects, declarations);
+
+    const types = try decodeTypes(allocator, ctx, sections.types, strings, dialects, trace);
     errdefer allocator.free(types);
 
-    const attrs = try decodeAttributes(allocator, ctx, sections.attrs, strings, dialects, types);
+    const attrs = try decodeAttributes(
+        allocator,
+        ctx,
+        sections.attrs,
+        strings,
+        dialects,
+        types,
+        trace,
+    );
     errdefer allocator.free(attrs);
 
     var loc_slices: std.ArrayList([]const ir.Location) = .empty;
@@ -588,6 +679,7 @@ fn decodeTablesFromSections(
         .format = sections.header.compatibility(),
         .strings = strings,
         .dialects = dialects,
+        .declarations = declarations,
         .types = types,
         .attrs = attrs,
         .locs = locs,
@@ -595,17 +687,33 @@ fn decodeTablesFromSections(
     };
 }
 
-pub fn decodeModule(allocator: std.mem.Allocator, ctx: *ir.Context, bytes: []const u8) !DecodedModule {
+pub fn decodeModule(
+    allocator: std.mem.Allocator,
+    ctx: *ir.Context,
+    bytes: []const u8,
+) !DecodedModule {
+    return decodeModuleTraced(allocator, ctx, bytes, null);
+}
+
+const ConstructionTrace = struct { types: usize = 0, attributes: usize = 0, operations: usize = 0 };
+
+fn decodeModuleTraced(
+    allocator: std.mem.Allocator,
+    ctx: *ir.Context,
+    bytes: []const u8,
+    trace: ?*ConstructionTrace,
+) !DecodedModule {
     const sections = try parseSections(bytes);
     const module_bytes = sections.module orelse return error.MissingModule;
 
-    var tables = try decodeTablesFromSections(allocator, ctx, sections);
-    errdefer tables.deinit();
-
     const resources = try decodeResourcesSection(allocator, sections.resources);
     errdefer freeResources(allocator, resources);
+    try validateResources(ctx, resources);
 
-    const module_op = try decodeModuleSection(allocator, ctx, module_bytes, &tables);
+    var tables = try decodeTablesFromSections(allocator, ctx, sections, trace);
+    errdefer tables.deinit();
+
+    const module_op = try decodeModuleSection(allocator, ctx, module_bytes, &tables, trace);
     return .{
         .module = module_op,
         .tables = tables,
@@ -667,11 +775,11 @@ fn writeContainer(allocator: std.mem.Allocator, sections: []const SectionData) !
 }
 
 pub fn inspectHeader(bytes: []const u8) !ContainerHeader {
-    var reader = SliceReader.init(bytes);
+    var reader = Reader.init(bytes);
     return readHeader(&reader);
 }
 
-fn readHeader(reader: *SliceReader) !ContainerHeader {
+fn readHeader(reader: *Reader) !ContainerHeader {
     const got_magic = try reader.readBytes(magic.len);
     if (!std.mem.eql(u8, got_magic, magic)) return error.InvalidHeader;
 
@@ -698,7 +806,7 @@ pub const ParsedSections = struct {
 };
 
 pub fn parseSections(bytes: []const u8) !ParsedSections {
-    var header_reader = SliceReader.init(bytes);
+    var header_reader = Reader.init(bytes);
     const header = try readHeader(&header_reader);
 
     if (!header.compatibility().readable()) return error.UnsupportedVersion;
@@ -729,7 +837,7 @@ pub fn parseSections(bytes: []const u8) !ParsedSections {
     };
 
     const table_offset: usize = @intCast(header.section_table_offset);
-    var table_reader = SliceReader.init(bytes[table_offset..]);
+    var table_reader = Reader.init(bytes[table_offset..]);
     var i: u64 = 0;
     while (i < header.section_count) : (i += 1) {
         const kind_raw = try table_reader.readU32();
@@ -802,6 +910,10 @@ fn encodeDialectsSection(allocator: std.mem.Allocator, builder: *TableBuilder) !
 
     try writer.writeULEB(builder.dialects.items.items.len);
     for (builder.dialects.items.items) |dialect| {
+        const name = builder.strings.items.items[dialect.name_id];
+        const registered = builder.context.getDialect(name) orelse return error.UnknownDialect;
+        const declaration = registered.loaded_spec orelse return error.UnknownDialect;
+        if (declaration.version != dialect.version) return error.ConflictingDialectVersion;
         try writer.writeULEB(dialect.name_id);
         try writer.writeULEB(dialect.version);
         try writer.writeULEB(dialect.flags);
@@ -857,76 +969,127 @@ fn encodeResourcesSection(
     for (resources) |resource| {
         try writer.writeBytes(resource.namespace);
         try writer.writeBytes(resource.name);
-        try writer.writeBytes(resource.type_id);
+        try schema.validate(resource.schema);
+        try writer.writeBytes(resource.schema.name);
+        try writer.writeULEB(resource.schema.version);
+        try writer.writeByte(if (resource.required) 1 else 0);
         try writer.writeBytes(resource.data);
     }
 
     return writer.toOwnedSlice();
 }
 
-fn decodeResourcesSection(
-    allocator: std.mem.Allocator,
-    bytes_opt: ?[]const u8,
-) ![]const Resource {
-    const bytes = bytes_opt orelse return &.{};
+pub fn readResource(reader: *Reader) !Resource {
+    const namespace = try reader.readBytesWithLen();
+    const name = try reader.readBytesWithLen();
+    const identity = schema.Identity{
+        .name = try reader.readBytesWithLen(),
+        .version = try reader.readULEBToU32(),
+    };
+    try schema.validate(identity);
+    const flags = try reader.readByte();
+    if (flags & ~@as(u8, 1) != 0) return error.InvalidResourceFlags;
+    return .{
+        .namespace = namespace,
+        .name = name,
+        .schema = identity,
+        .required = flags & 1 != 0,
+        .data = try reader.readBytesWithLen(),
+    };
+}
 
-    var reader = SliceReader.init(bytes);
-    const count = try reader.readULEBToUsize();
-    if (count == 0) {
-        if (reader.offset != bytes.len) return error.InvalidSection;
-        return &.{};
+pub fn canonicalResources(allocator: std.mem.Allocator, resources: []const Resource) ![]Resource {
+    const ordered = try allocator.dupe(Resource, resources);
+    errdefer allocator.free(ordered);
+    std.mem.sortUnstable(Resource, ordered, {}, resourceLess);
+    for (ordered, 0..) |item, index| {
+        if (index > 0 and !resourceLess(
+            {},
+            ordered[index - 1],
+            item,
+        )) return error.DuplicateResourceKey;
     }
+    return ordered;
+}
 
+fn resourceLess(_: void, first: Resource, second: Resource) bool {
+    const namespace = std.mem.order(u8, first.namespace, second.namespace);
+    if (namespace != .eq) return namespace == .lt;
+    return std.mem.lessThan(u8, first.name, second.name);
+}
+
+pub fn validateResourceKeys(allocator: std.mem.Allocator, resources: []const Resource) !void {
+    const ordered = try canonicalResources(allocator, resources);
+    defer allocator.free(ordered);
+}
+
+fn ownResource(allocator: std.mem.Allocator, value: Resource) !Resource {
+    const namespace = try allocator.dupe(u8, value.namespace);
+    errdefer allocator.free(namespace);
+    const name = try allocator.dupe(u8, value.name);
+    errdefer allocator.free(name);
+    const identity_name = try allocator.dupe(u8, value.schema.name);
+    errdefer allocator.free(identity_name);
+    return .{
+        .namespace = namespace,
+        .name = name,
+        .schema = .{ .name = identity_name, .version = value.schema.version },
+        .required = value.required,
+        .data = try allocator.dupe(u8, value.data),
+    };
+}
+
+fn decodeResourcesSection(allocator: std.mem.Allocator, bytes_opt: ?[]const u8) ![]const Resource {
+    const bytes = bytes_opt orelse return &.{};
+    var reader = Reader.init(bytes);
+    const count = try reader.readCount(wire.minimum.resource);
     const resources = try allocator.alloc(Resource, count);
     var initialized: usize = 0;
     errdefer {
-        for (resources[0..initialized]) |resource| {
-            allocator.free(@constCast(resource.namespace));
-            allocator.free(@constCast(resource.name));
-            allocator.free(@constCast(resource.type_id));
-            allocator.free(@constCast(resource.data));
-        }
-        if (resources.len != 0) allocator.free(resources);
+        for (resources[0..initialized]) |resource| freeResource(allocator, resource);
+        allocator.free(resources);
     }
-
-    while (initialized < count) : (initialized += 1) {
-        const namespace = try reader.readBytesWithLen();
-        const name = try reader.readBytesWithLen();
-        const type_id = try reader.readBytesWithLen();
-        const data = try reader.readBytesWithLen();
-        const namespace_owned = try allocator.dupe(u8, namespace);
-        errdefer allocator.free(namespace_owned);
-        const name_owned = try allocator.dupe(u8, name);
-        errdefer allocator.free(name_owned);
-        const type_id_owned = try allocator.dupe(u8, type_id);
-        errdefer allocator.free(type_id_owned);
-        const data_owned = try allocator.dupe(u8, data);
-        errdefer allocator.free(data_owned);
-        resources[initialized] = .{
-            .namespace = namespace_owned,
-            .name = name_owned,
-            .type_id = type_id_owned,
-            .data = data_owned,
-        };
+    for (resources) |*resource| {
+        resource.* = try ownResource(allocator, try readResource(&reader));
+        initialized += 1;
     }
-    if (reader.offset != bytes.len) return error.InvalidSection;
-
+    try validateResourceKeys(allocator, resources);
+    try reader.finish();
     return resources;
 }
 
+fn freeResource(allocator: std.mem.Allocator, resource: Resource) void {
+    allocator.free(resource.namespace);
+    allocator.free(resource.name);
+    allocator.free(resource.schema.name);
+    allocator.free(resource.data);
+}
+
 fn freeResources(allocator: std.mem.Allocator, resources: []const Resource) void {
+    for (resources) |resource| freeResource(allocator, resource);
+    if (resources.len != 0) allocator.free(resources);
+}
+
+fn validateResources(ctx: *ir.Context, resources: []const Resource) !void {
+    const schemas = ctx.resource_schemas;
+    schemas.seal();
     for (resources) |resource| {
-        allocator.free(@constCast(resource.namespace));
-        allocator.free(@constCast(resource.name));
-        allocator.free(@constCast(resource.type_id));
-        allocator.free(@constCast(resource.data));
+        if (ctx.resourceSchema(resource.schema)) |hooks| {
+            try hooks.validate(resource.data);
+            continue;
+        }
+        for (0..schemas.use().entries) |index| {
+            const identity = schemas.identityAt(@fromBackingInt(@intCast(index)));
+            if (std.mem.eql(u8, identity.name, resource.schema.name))
+                return error.UnsupportedResourceVersion;
+        }
+        if (resource.required) return error.UnknownRequiredResource;
     }
-    if (resources.len != 0) allocator.free(@constCast(resources));
 }
 
 fn decodeStrings(allocator: std.mem.Allocator, bytes: []const u8) ![]const []const u8 {
-    var reader = SliceReader.init(bytes);
-    const count = try reader.readULEBToUsize();
+    var reader = Reader.init(bytes);
+    const count = try reader.readCount(wire.minimum.string);
 
     const strings = try allocator.alloc([]const u8, count);
     var initialized: usize = 0;
@@ -941,6 +1104,7 @@ fn decodeStrings(allocator: std.mem.Allocator, bytes: []const u8) ![]const []con
         initialized += 1;
     }
 
+    try reader.finish();
     return strings;
 }
 
@@ -951,23 +1115,52 @@ fn decodeDialects(
 ) ![]const DialectEntry {
     if (bytes_opt == null) return allocator.alloc(DialectEntry, 0);
 
-    var reader = SliceReader.init(bytes_opt.?);
-    const count = try reader.readULEBToUsize();
+    var reader = Reader.init(bytes_opt.?);
+    const count = try reader.readCount(wire.minimum.dialect);
     const dialects = try allocator.alloc(DialectEntry, count);
     errdefer allocator.free(dialects);
-    for (dialects) |*slot| {
-        const name_id = try reader.readULEBToUsize();
-        const version = try reader.readULEBToU32();
-        const flags = try reader.readULEBToU32();
-        if (name_id >= strings.len) return error.InvalidTable;
-        slot.* = .{
-            .name = strings[name_id],
-            .version = version,
-            .flags = flags,
-        };
-    }
+    for (dialects) |*slot| slot.* = try wire.dialect(&reader, .{ .strings = strings });
 
+    try reader.finish();
     return dialects;
+}
+
+fn validateDialects(ctx: *ir.Context, dialects: []const DialectEntry) !void {
+    for (dialects) |entry| {
+        const dialect = try ctx.getOrLoadDialect(entry.name);
+        const declaration = dialect.loaded_spec orelse return error.UnknownDialect;
+        if (entry.version != declaration.version)
+            return error.UnsupportedDialectVersion;
+    }
+}
+
+fn validateTableFootprint(
+    sections: ParsedSections,
+    strings: []const []const u8,
+    dialects: []const DialectEntry,
+    declarations: wire.Declarations,
+) !void {
+    var footprint = wire.Footprint{};
+    var bounds = wire.Bounds{ .strings = strings, .dialects = dialects };
+    if (sections.types) |bytes| {
+        var reader = Reader.init(bytes);
+        const count = try reader.readCount(wire.minimum.typ);
+        bounds.types = count;
+        for (0..count) |_| {
+            footprint.includeType(try wire.typ(&reader, bounds));
+        }
+        try reader.finish();
+    }
+    if (sections.attrs) |bytes| {
+        var reader = Reader.init(bytes);
+        const count = try reader.readCount(wire.minimum.attribute);
+        for (0..count) |index| {
+            bounds.attributes = index;
+            footprint.includeAttribute(try wire.attribute(&reader, bounds));
+        }
+        try reader.finish();
+    }
+    try footprint.validate(declarations);
 }
 
 fn decodeTypes(
@@ -976,17 +1169,20 @@ fn decodeTypes(
     bytes_opt: ?[]const u8,
     strings: []const []const u8,
     dialects: []const DialectEntry,
+    trace: ?*ConstructionTrace,
 ) ![]const ir.Type {
     if (bytes_opt == null) return allocator.alloc(ir.Type, 0);
 
-    var reader = SliceReader.init(bytes_opt.?);
-    const count = try reader.readULEBToUsize();
+    var reader = Reader.init(bytes_opt.?);
+    const count = try reader.readCount(wire.minimum.typ);
     const types = try allocator.alloc(ir.Type, count);
     errdefer allocator.free(types);
     for (types) |*slot| {
+        if (trace) |counter| counter.types += 1;
         slot.* = try decodeType(ctx, &reader, strings, dialects, types);
     }
 
+    try reader.finish();
     return types;
 }
 
@@ -997,17 +1193,28 @@ fn decodeAttributes(
     strings: []const []const u8,
     dialects: []const DialectEntry,
     types: []const ir.Type,
+    trace: ?*ConstructionTrace,
 ) ![]const ir.Attribute {
     if (bytes_opt == null) return allocator.alloc(ir.Attribute, 0);
 
-    var reader = SliceReader.init(bytes_opt.?);
-    const count = try reader.readULEBToUsize();
+    var reader = Reader.init(bytes_opt.?);
+    const count = try reader.readCount(wire.minimum.attribute);
     const attrs = try allocator.alloc(ir.Attribute, count);
     errdefer allocator.free(attrs);
     for (attrs, 0..) |*slot, index| {
-        slot.* = try decodeAttribute(allocator, ctx, &reader, strings, dialects, types, attrs[0..index]);
+        if (trace) |counter| counter.attributes += 1;
+        slot.* = try decodeAttribute(
+            allocator,
+            ctx,
+            &reader,
+            strings,
+            dialects,
+            types,
+            attrs[0..index],
+        );
     }
 
+    try reader.finish();
     return attrs;
 }
 
@@ -1019,19 +1226,17 @@ fn decodeLocations(
 ) ![]const ir.Location {
     if (bytes_opt == null) return allocator.alloc(ir.Location, 0);
 
-    var reader = SliceReader.init(bytes_opt.?);
-    const count = try reader.readULEBToUsize();
+    var reader = Reader.init(bytes_opt.?);
+    const count = try reader.readCount(wire.minimum.location);
     const locs = try allocator.alloc(ir.Location, count);
     errdefer allocator.free(locs);
 
-    // A location names only the locations decoded before it. The encoder interns every child
-    // before its parent, so that is the format's contract, and the entries past `idx` are not
-    // yet written: a self or forward reference would copy or point at undefined bytes.
     var idx: usize = 0;
     while (idx < count) : (idx += 1) {
         locs[idx] = try decodeLocation(allocator, &reader, strings, locs[0..idx], loc_slices);
     }
 
+    try reader.finish();
     return locs;
 }
 
@@ -1044,207 +1249,155 @@ fn freeStringTable(allocator: std.mem.Allocator, strings: []const []const u8) vo
 
 fn decodeType(
     ctx: *ir.Context,
-    reader: *SliceReader,
+    reader: *Reader,
     strings: []const []const u8,
     dialects: []const DialectEntry,
     decoded: []const ir.Type,
 ) !ir.Type {
     _ = decoded;
-    const kind = try reader.readByte();
-    switch (kind) {
-        @backingInt(TypeKind.builtin_scalar) => {
-            const scalar_kind = std.enums.fromInt(BuiltinScalarKind, try reader.readByte()) orelse
-                return error.UnsupportedType;
-            const width = try reader.readByte();
-            const name = builtinScalarName(scalar_kind, width) orelse return error.UnsupportedType;
-            return ctx.getDialectTypeFromName(name);
+    const record = try wire.typ(reader, .{ .strings = strings, .dialects = dialects });
+    switch (record) {
+        .scalar => |scalar| return ctx.getDialectTypeFromName(builtinScalarName(
+            scalar.kind,
+            scalar.width,
+        ).?),
+        .named => |named| {
+            const dialect = dialects[named.dialect].name;
+            const key = if (named.key) |id| strings[id] else "";
+            if (named.name) |id| {
+                const allocator = ir.context.transientAllocator(ctx);
+                const full_name = try std.fmt.allocPrint(
+                    allocator,
+                    "{s}.{s}",
+                    .{
+                        dialect,
+                        strings[id],
+                    },
+                );
+                defer allocator.free(full_name);
+                return ctx.getDialectTypeFromNameWithKey(full_name, key);
+            }
+            return ctx.getDialectTypeFromNameWithKey(dialect, key);
         },
-        @backingInt(TypeKind.dialect) => {
-            const dialect_id = try reader.readULEBToUsize();
-            const type_name_id = try reader.readULEBToUsize();
-            const has_key = (try reader.readByte()) != 0;
-            const key_id = if (has_key) try reader.readULEBToUsize() else 0;
-            if (dialect_id >= dialects.len) return error.InvalidTable;
-            if (type_name_id >= strings.len) return error.InvalidTable;
-            if (has_key and key_id >= strings.len) return error.InvalidTable;
-
-            const dialect = dialects[dialect_id].name;
-            const type_name = strings[type_name_id];
-            const param_key = if (has_key) strings[key_id] else "";
-            const allocator = ir.context.transientAllocator(ctx);
-            const full_name = try std.fmt.allocPrint(allocator, "{s}.{s}", .{ dialect, type_name });
-            defer allocator.free(full_name);
-            return ctx.getDialectTypeFromNameWithKey(full_name, param_key);
-        },
-        @backingInt(TypeKind.dialect_only) => {
-            const dialect_id = try reader.readULEBToUsize();
-            const has_key = (try reader.readByte()) != 0;
-            const key_id = if (has_key) try reader.readULEBToUsize() else 0;
-            if (dialect_id >= dialects.len) return error.InvalidTable;
-            if (has_key and key_id >= strings.len) return error.InvalidTable;
-
-            const dialect = dialects[dialect_id].name;
-            const param_key = if (has_key) strings[key_id] else "";
-            return ctx.getDialectTypeFromNameWithKey(dialect, param_key);
-        },
-        else => return error.UnsupportedType,
     }
 }
 
 fn decodeAttribute(
     allocator: std.mem.Allocator,
     ctx: *ir.Context,
-    reader: *SliceReader,
+    reader: *Reader,
     strings: []const []const u8,
     dialects: []const DialectEntry,
     types: []const ir.Type,
     decoded: []const ir.Attribute,
 ) !ir.Attribute {
-    const kind = try reader.readByte();
-    switch (kind) {
-        @backingInt(AttrKind.integer) => {
-            const value = try reader.readSLEB();
-            const width = try reader.readByte();
-            const is_signed = (try reader.readByte()) != 0;
-            return ctx.getIntegerAttr(value, width, is_signed);
+    const record = try wire.attribute(reader, .{
+        .strings = strings,
+        .dialects = dialects,
+        .types = types.len,
+        .attributes = decoded.len,
+    });
+    switch (record) {
+        .integer => |value| return ctx.getIntegerAttr(value.value, value.width, value.signed),
+        .float_ => |value| return ctx.getFloatAttr(@bitCast(value.bits), value.width),
+        .bool_ => |value| return ctx.getBoolAttr(value),
+        .string => |value| return ctx.getStringAttr(value),
+        .symbol_ref => |value| {
+            const nested = try materializeStrings(allocator, value.nested);
+            defer allocator.free(nested);
+            return ctx.getSymbolRefAttr(value.root, nested);
         },
-        @backingInt(AttrKind.float_) => {
-            const bits = try reader.readU64();
-            const width = try reader.readByte();
-            return ctx.getFloatAttr(@bitCast(bits), width);
-        },
-        @backingInt(AttrKind.bool_) => {
-            const value = (try reader.readByte()) != 0;
-            return ctx.getBoolAttr(value);
-        },
-        @backingInt(AttrKind.string) => {
-            const value = try reader.readBytesWithLen();
-            return ctx.getStringAttr(value);
-        },
-        @backingInt(AttrKind.symbol_ref) => {
-            const root_reference = try reader.readBytesWithLen();
-            const count = try reader.readULEBToUsize();
-            const nested_references = try allocator.alloc([]const u8, count);
-            defer allocator.free(nested_references);
-            for (nested_references) |*slot| {
-                slot.* = try reader.readBytesWithLen();
-            }
-            return ctx.getSymbolRefAttr(root_reference, nested_references);
-        },
-        @backingInt(AttrKind.string_list) => {
-            const count = try reader.readULEBToUsize();
-            const values = try allocator.alloc([]const u8, count);
+        .string_list => |list| {
+            const values = try materializeStrings(allocator, list);
             defer allocator.free(values);
-            for (values) |*slot| {
-                slot.* = try reader.readBytesWithLen();
-            }
             return ctx.getStringListAttr(values);
         },
-        @backingInt(AttrKind.type_list) => {
-            const count = try reader.readULEBToUsize();
-            const values = try allocator.alloc(ir.Type, count);
+        .type_list => |list| {
+            const values = try materializeIds(ir.Type, allocator, list, types);
             defer allocator.free(values);
-            for (values) |*slot| {
-                const type_id = try reader.readULEBToUsize();
-                if (type_id >= types.len) return error.InvalidTable;
-                slot.* = types[type_id];
-            }
             return ctx.getTypeListAttr(values);
         },
-        @backingInt(AttrKind.array) => {
-            const count = try reader.readULEBToUsize();
-            const values = try allocator.alloc(ir.Attribute, count);
+        .array => |list| {
+            const values = try materializeIds(ir.Attribute, allocator, list, decoded);
             defer allocator.free(values);
-            for (values) |*slot| {
-                const attr_id = try reader.readULEBToUsize();
-                if (attr_id >= decoded.len) return error.InvalidTable;
-                slot.* = decoded[attr_id];
-            }
             return ctx.getArrayAttr(values);
         },
-        @backingInt(AttrKind.dialect) => {
-            const dialect_id = try reader.readULEBToUsize();
-            const name_id = try reader.readULEBToUsize();
-            const payload = try reader.readBytesWithLen();
-            if (dialect_id >= dialects.len) return error.InvalidTable;
-            if (name_id >= strings.len) return error.InvalidTable;
-
-            const dialect = dialects[dialect_id].name;
-            const attr_name = strings[name_id];
+        .dialect => |value| {
             const transient_allocator = ir.context.transientAllocator(ctx);
-            const full_name = try std.fmt.allocPrint(transient_allocator, "{s}.{s}", .{ dialect, attr_name });
+            const full_name = try std.fmt.allocPrint(
+                transient_allocator,
+                "{s}.{s}",
+                .{
+                    dialects[value.dialect].name,
+                    strings[value.name],
+                },
+            );
             defer transient_allocator.free(full_name);
-
-            return ctx.getDialectAttr(full_name, payload);
+            return ctx.getDialectAttr(full_name, value.payload);
         },
-        else => return error.UnsupportedAttribute,
     }
+}
+
+fn materializeStrings(allocator: std.mem.Allocator, list: wire.Ids) ![][]const u8 {
+    const values = try allocator.alloc([]const u8, list.count);
+    errdefer allocator.free(values);
+    var reader = Reader.init(list.bytes);
+    for (values) |*slot| slot.* = try reader.readBytesWithLen();
+    return values;
+}
+
+fn materializeIds(
+    comptime T: type,
+    allocator: std.mem.Allocator,
+    list: wire.Ids,
+    table: []const T,
+) ![]T {
+    const values = try allocator.alloc(T, list.count);
+    errdefer allocator.free(values);
+    var reader = Reader.init(list.bytes);
+    for (values) |*slot| slot.* = table[try reader.readULEBToU32()];
+    return values;
 }
 
 fn decodeLocation(
     allocator: std.mem.Allocator,
-    reader: *SliceReader,
+    reader: *Reader,
     strings: []const []const u8,
     locs: []const ir.Location,
     loc_slices: *std.ArrayList([]const ir.Location),
 ) !ir.Location {
-    const kind = try reader.readByte();
-    switch (kind) {
-        @backingInt(LocationKind.unknown) => return ir.Location.getUnknown(),
-        @backingInt(LocationKind.file) => {
-            const name_id = try reader.readULEBToUsize();
-            const line = try reader.readULEBToU32();
-            const column = try reader.readULEBToU32();
-            if (name_id >= strings.len) return error.InvalidTable;
-            return ir.Location.getFile(strings[name_id], line, column);
+    const record = try wire.location(reader, .{ .strings = strings, .locations = locs.len });
+    return switch (record) {
+        .unknown => ir.Location.getUnknown(),
+        .file => |value| ir.Location.getFile(strings[value.name], value.line, value.column),
+        .file_range => |value| ir.Location.getFileRange(
+            strings[value.name],
+            .{
+                .byte = value.start.byte,
+                .line = value.start.line,
+                .column = value.start.column,
+            },
+            .{
+                .byte = value.end.byte,
+                .line = value.end.line,
+                .column = value.end.column,
+            },
+        ),
+        .name => |value| ir.Location.getName(
+            strings[value.name],
+            if (value.child) |id| &locs[id] else null,
+        ),
+        .fused => |list| blk: {
+            const values = try materializeIds(ir.Location, allocator, list, locs);
+            errdefer allocator.free(values);
+            try loc_slices.append(allocator, values);
+            break :blk .{ .fused = .{ .locations = values, .metadata = null } };
         },
-        @backingInt(LocationKind.file_range) => {
-            const name_id = try reader.readULEBToUsize();
-            const start_byte = try reader.readULEB();
-            const start_line = try reader.readULEBToU32();
-            const start_column = try reader.readULEBToU32();
-            const end_byte = try reader.readULEB();
-            const end_line = try reader.readULEBToU32();
-            const end_column = try reader.readULEBToU32();
-            if (name_id >= strings.len or start_byte > end_byte) return error.InvalidTable;
-            return ir.Location.getFileRange(
-                strings[name_id],
-                .{ .byte = start_byte, .line = start_line, .column = start_column },
-                .{ .byte = end_byte, .line = end_line, .column = end_column },
-            );
-        },
-        @backingInt(LocationKind.name) => {
-            const name_id = try reader.readULEBToUsize();
-            const has_child = (try reader.readByte()) != 0;
-            if (name_id >= strings.len) return error.InvalidTable;
-            if (has_child) {
-                const child_id = try reader.readULEBToUsize();
-                if (child_id >= locs.len) return error.InvalidTable;
-                return ir.Location.getName(strings[name_id], &locs[child_id]);
-            }
-            return ir.Location.getName(strings[name_id], null);
-        },
-        @backingInt(LocationKind.fused) => {
-            const count = try reader.readULEBToUsize();
-            const fused_locs = try allocator.alloc(ir.Location, count);
-            errdefer allocator.free(fused_locs);
-            var i: usize = 0;
-            while (i < count) : (i += 1) {
-                const loc_id = try reader.readULEBToUsize();
-                if (loc_id >= locs.len) return error.InvalidTable;
-                fused_locs[i] = locs[loc_id];
-            }
-            try loc_slices.append(allocator, fused_locs);
-            return .{ .fused = .{ .locations = fused_locs, .metadata = null } };
-        },
-        @backingInt(LocationKind.call_site) => {
-            const callee_id = try reader.readULEBToUsize();
-            const caller_id = try reader.readULEBToUsize();
-            if (callee_id >= locs.len or caller_id >= locs.len) return error.InvalidTable;
-            return .{ .call_site = .{ .callee = &locs[callee_id], .caller = &locs[caller_id] } };
-        },
-        else => return error.UnsupportedLocation,
-    }
+        .call_site => |value| .{ .call_site = .{
+            .callee = &locs[value.callee],
+            .caller = &locs[value.caller],
+        } },
+    };
 }
 
 fn encodeType(builder: *TableBuilder, writer: *BufferWriter, typ: ir.Type) !void {
@@ -1408,6 +1561,9 @@ fn encodeLocation(builder: *TableBuilder, writer: *BufferWriter, loc: ir.Locatio
 
 fn collectOperationTables(builder: *TableBuilder, op: *ir.Operation) anyerror!void {
     _ = try builder.internString(op.name.name);
+    const namespace = dialectNamespace(op.name.name);
+    if (namespace.len == 0) return error.UnknownDialect;
+    _ = try builder.internDialect(namespace);
     _ = try builder.internLocation(op.location);
 
     for (op.results.items) |result| {
@@ -1522,7 +1678,11 @@ fn indexRegionBlocks(
     }
 }
 
-fn encodeBlockArguments(encoder: *ModuleEncoder, writer: *BufferWriter, block: *ir.Block) anyerror!void {
+fn encodeBlockArguments(
+    encoder: *ModuleEncoder,
+    writer: *BufferWriter,
+    block: *ir.Block,
+) anyerror!void {
     try writer.writeULEB(block.arguments.items.len);
     for (block.arguments.items, 0..) |arg, index| {
         try writer.writeULEB(try lookupTypeId(encoder.builder, arg.type));
@@ -1630,7 +1790,10 @@ fn encodeOperation(
 }
 
 const ModuleDecoder = struct {
+    trace: ?*ConstructionTrace = null,
     allocator: std.mem.Allocator,
+    dialects: []const DialectEntry,
+    declarations: wire.Declarations,
     ctx: *ir.Context,
     strings: []const []const u8,
     types: []const ir.Type,
@@ -1639,9 +1802,15 @@ const ModuleDecoder = struct {
     values: std.ArrayList(*ir.Value),
     value_base: usize,
 
-    pub fn init(allocator: std.mem.Allocator, ctx: *ir.Context, tables: *DecodedTables) ModuleDecoder {
+    pub fn init(
+        allocator: std.mem.Allocator,
+        ctx: *ir.Context,
+        tables: *DecodedTables,
+    ) ModuleDecoder {
         return .{
             .allocator = allocator,
+            .dialects = tables.dialects,
+            .declarations = tables.declarations,
             .ctx = ctx,
             .strings = tables.strings,
             .types = tables.types,
@@ -1649,6 +1818,20 @@ const ModuleDecoder = struct {
             .locs = tables.locs,
             .values = .empty,
             .value_base = 0,
+        };
+    }
+
+    fn bounds(self: *const ModuleDecoder, blocks: ?[]const *ir.Block) wire.Bounds {
+        return .{
+            .strings = self.strings,
+            .dialects = self.dialects,
+            .declarations = self.declarations,
+            .types = self.types.len,
+            .attributes = self.attrs.len,
+            .locations = self.locs.len,
+            .values = self.value_base + self.values.items.len,
+            .value_base = self.value_base,
+            .blocks = if (blocks) |items| items.len else 0,
         };
     }
 
@@ -1663,45 +1846,16 @@ const FlatModuleEnvelope = struct {
     operation_count: usize,
 };
 
-fn decodeFlatModuleEnvelope(
-    decoder: *ModuleDecoder,
-    reader: *SliceReader,
-) !FlatModuleEnvelope {
-    const name_id = try reader.readULEBToUsize();
-    const loc_id = try reader.readULEBToUsize();
-    if (name_id >= decoder.strings.len or loc_id >= decoder.locs.len) {
-        return error.InvalidTable;
-    }
-    if (try reader.readULEBToUsize() != 0) return error.InvalidModule;
-    if (try reader.readULEBToUsize() != 0) return error.InvalidModule;
-
-    const attr_count = try reader.readULEBToUsize();
-    var attr_index: usize = 0;
-    while (attr_index < attr_count) : (attr_index += 1) {
-        const attr_name_id = try reader.readULEBToUsize();
-        const attr_id = try reader.readULEBToUsize();
-        if (attr_name_id >= decoder.strings.len or
-            attr_id >= decoder.attrs.len)
-        {
-            return error.InvalidTable;
-        }
-    }
-
-    const has_properties = try reader.readByte();
-    if (has_properties > 1) return error.InvalidModule;
-    if (has_properties == 1) {
-        const property_id = try reader.readULEBToUsize();
-        if (property_id >= decoder.attrs.len) return error.InvalidTable;
-    }
-    if (try reader.readULEBToUsize() != 0) return error.InvalidModule;
-    if (try reader.readULEBToUsize() != 1) return error.InvalidModule;
-    if (try reader.readULEBToUsize() != 1) return error.InvalidModule;
-    if (try reader.readULEBToUsize() != 0) return error.InvalidModule;
-
+fn decodeFlatModuleEnvelope(decoder: *ModuleDecoder, reader: *Reader) !FlatModuleEnvelope {
+    const record = try wire.operation(reader, decoder.bounds(null));
+    if (record.results.count != 0 or record.operands.count != 0 or record.successors.count != 0 or record.regions != 1) return error.InvalidModule;
+    if (try wire.region(reader, decoder.bounds(null)) != 1) return error.InvalidModule;
+    const block = try wire.block(reader, decoder.bounds(null));
+    if (block.arguments.count != 0) return error.InvalidModule;
     return .{
-        .name = decoder.strings[name_id],
-        .location = decoder.locs[loc_id],
-        .operation_count = try reader.readULEBToUsize(),
+        .name = decoder.strings[record.name],
+        .location = decoder.locs[record.location],
+        .operation_count = block.operations,
     };
 }
 
@@ -1710,19 +1864,25 @@ fn decodeModuleSection(
     ctx: *ir.Context,
     bytes: []const u8,
     tables: *DecodedTables,
+    trace: ?*ConstructionTrace,
 ) !*ir.Operation {
     var decoder = ModuleDecoder.init(allocator, ctx, tables);
     defer decoder.deinit();
+    decoder.trace = trace;
 
-    var reader = SliceReader.init(bytes);
+    var reader = Reader.init(bytes);
     const module_op = try decodeOperation(&decoder, &reader, null, null);
     errdefer module_op.erase();
     if (reader.offset != bytes.len) return error.InvalidModule;
     return module_op;
 }
 
-fn createRegionBlocks(decoder: *ModuleDecoder, reader: *SliceReader, region: *ir.Region) anyerror!std.ArrayList(*ir.Block) {
-    const block_count = try reader.readULEBToUsize();
+fn createRegionBlocks(
+    decoder: *ModuleDecoder,
+    reader: *Reader,
+    region: *ir.Region,
+) anyerror!std.ArrayList(*ir.Block) {
+    const block_count = try wire.region(reader, decoder.bounds(null));
 
     var blocks: std.ArrayList(*ir.Block) = .empty;
     errdefer blocks.deinit(decoder.allocator);
@@ -1736,95 +1896,63 @@ fn createRegionBlocks(decoder: *ModuleDecoder, reader: *SliceReader, region: *ir
     return blocks;
 }
 
-fn decodeBlockArguments(decoder: *ModuleDecoder, reader: *SliceReader, block: *ir.Block) anyerror!void {
-    const arg_count = try reader.readULEBToUsize();
-    if (arg_count > 0) {
-        try block.arguments.ensureTotalCapacity(block.allocator, arg_count);
-    }
-    const arg_start = block.arguments.items.len;
-    var arg_idx: usize = 0;
-    while (arg_idx < arg_count) : (arg_idx += 1) {
-        const type_id = try reader.readULEBToUsize();
-        const loc_id = try reader.readULEBToUsize();
-        if (type_id >= decoder.types.len or loc_id >= decoder.locs.len) return error.InvalidTable;
-        _ = try block.addArgument(decoder.types[type_id], decoder.locs[loc_id]);
-    }
-    for (block.arguments.items[arg_start..]) |arg| {
-        try decoder.values.append(decoder.allocator, arg);
+fn decodeBlockArguments(
+    decoder: *ModuleDecoder,
+    record: wire.Block,
+    block: *ir.Block,
+) anyerror!void {
+    const arg_count = record.arguments.count;
+    if (arg_count > 0) try block.arguments.ensureTotalCapacity(block.allocator, arg_count);
+    var reader = Reader.init(record.arguments.bytes);
+    for (0..arg_count) |_| {
+        const typ = decoder.types[try reader.readULEBToU32()];
+        const loc = decoder.locs[try reader.readULEBToU32()];
+        const value = try block.addArgument(typ, loc);
+        try decoder.values.append(decoder.allocator, value);
     }
 }
 
 fn decodeOperation(
     decoder: *ModuleDecoder,
-    reader: *SliceReader,
+    reader: *Reader,
     blocks: ?[]const *ir.Block,
     parent_block: ?*ir.Block,
 ) anyerror!*ir.Operation {
-    const name_id = try reader.readULEBToUsize();
-    const loc_id = try reader.readULEBToUsize();
-    if (name_id >= decoder.strings.len or loc_id >= decoder.locs.len) return error.InvalidTable;
+    const record = try wire.operation(reader, decoder.bounds(blocks));
+    const name_id = record.name;
+    const loc_id = record.location;
 
-    const result_count = try reader.readULEBToUsize();
-    var result_types: []ir.Type = &.{};
-    if (result_count > 0) {
-        result_types = try reader.readTypeList(decoder.allocator, result_count, decoder.types);
-    }
-    defer if (result_types.len > 0) decoder.allocator.free(result_types);
-
-    const operand_count = try reader.readULEBToUsize();
-    var operands: []*ir.Value = &.{};
-    defer if (operands.len > 0) decoder.allocator.free(operands);
-    if (operand_count > 0) {
-        operands = try decoder.allocator.alloc(*ir.Value, operand_count);
-        var op_idx: usize = 0;
-        while (op_idx < operand_count) : (op_idx += 1) {
-            const value_id = try reader.readULEBToUsize();
-            if (value_id < decoder.value_base) return error.InvalidModule;
-            const local_value_id = value_id - decoder.value_base;
-            if (local_value_id >= decoder.values.items.len) {
-                return error.InvalidModule;
-            }
-            operands[op_idx] = decoder.values.items[local_value_id];
-        }
-    }
-    const attr_count = try reader.readULEBToUsize();
-    var attrs: []ir.NamedAttribute = &.{};
-    defer if (attrs.len > 0) decoder.allocator.free(attrs);
-    if (attr_count > 0) {
-        attrs = try decoder.allocator.alloc(ir.NamedAttribute, attr_count);
-        var attr_idx: usize = 0;
-        while (attr_idx < attr_count) : (attr_idx += 1) {
-            const attr_name_id = try reader.readULEBToUsize();
-            const attr_id = try reader.readULEBToUsize();
-            if (attr_name_id >= decoder.strings.len or attr_id >= decoder.attrs.len) return error.InvalidTable;
-            attrs[attr_idx] = .{
-                .name = decoder.strings[attr_name_id],
-                .value = decoder.attrs[attr_id],
-            };
-        }
-    }
-    const has_properties = try reader.readByte();
-    if (has_properties > 1) return error.InvalidModule;
-    const properties = if (has_properties == 1) blk: {
-        const property_id = try reader.readULEBToUsize();
-        if (property_id >= decoder.attrs.len) return error.InvalidTable;
-        break :blk decoder.attrs[property_id];
-    } else null;
-
-    const succ_count = try reader.readULEBToUsize();
-    var successors: []*ir.Block = &.{};
-    defer if (successors.len > 0) decoder.allocator.free(successors);
-    if (succ_count > 0) {
-        const block_list = blocks orelse return error.InvalidModule;
-        successors = try decoder.allocator.alloc(*ir.Block, succ_count);
-        var succ_idx: usize = 0;
-        while (succ_idx < succ_count) : (succ_idx += 1) {
-            const block_id = try reader.readULEBToUsize();
-            if (block_id >= block_list.len) return error.InvalidModule;
-            successors[succ_idx] = block_list[block_id];
-        }
-    }
-    const region_count = try reader.readULEBToUsize();
+    const result_count = record.results.count;
+    const result_types = try materializeIds(
+        ir.Type,
+        decoder.allocator,
+        record.results,
+        decoder.types,
+    );
+    defer decoder.allocator.free(result_types);
+    const operand_count = record.operands.count;
+    const operands = try decoder.allocator.alloc(*ir.Value, operand_count);
+    defer decoder.allocator.free(operands);
+    var operand_reader = Reader.init(record.operands.bytes);
+    for (operands) |*slot| slot.* = decoder.values.items[(try operand_reader.readULEBToU32()) - decoder.value_base];
+    const attr_count = record.attributes.count;
+    const attrs = try decoder.allocator.alloc(ir.NamedAttribute, attr_count);
+    defer decoder.allocator.free(attrs);
+    var attr_reader = Reader.init(record.attributes.bytes);
+    for (attrs) |*slot| slot.* = .{
+        .name = decoder.strings[try attr_reader.readULEBToU32()],
+        .value = decoder.attrs[try attr_reader.readULEBToU32()],
+    };
+    const properties = if (record.properties) |id| decoder.attrs[id] else null;
+    const succ_count = record.successors.count;
+    const successors = try materializeIds(
+        *ir.Block,
+        decoder.allocator,
+        record.successors,
+        blocks orelse &.{},
+    );
+    defer decoder.allocator.free(successors);
+    const region_count = record.regions;
 
     var state = ir.Operation.State.init(decoder.strings[name_id], decoder.locs[loc_id]);
     if (operand_count > 0) state.addOperands(operands);
@@ -1837,6 +1965,7 @@ fn decodeOperation(
         state.addRegion();
     }
 
+    if (decoder.trace) |counter| counter.operations += 1;
     const op = try decoder.ctx.createOperation(state);
     errdefer op.erase();
     if (parent_block) |block| {
@@ -1854,9 +1983,10 @@ fn decodeOperation(
         defer region_blocks.deinit(decoder.allocator);
 
         for (region_blocks.items) |block| {
-            try decodeBlockArguments(decoder, reader, block);
+            const block_record = try wire.block(reader, decoder.bounds(region_blocks.items));
+            try decodeBlockArguments(decoder, block_record, block);
 
-            const op_count = try reader.readULEBToUsize();
+            const op_count = block_record.operations;
             var op_idx: usize = 0;
             while (op_idx < op_count) : (op_idx += 1) {
                 _ = try decodeOperation(decoder, reader, region_blocks.items, block);
@@ -1866,19 +1996,6 @@ fn decodeOperation(
 
     return op;
 }
-
-pub const TypeKind = enum(u8) {
-    dialect = 0,
-    builtin_scalar = 1,
-    dialect_only = 2,
-};
-
-pub const BuiltinScalarKind = enum(u8) {
-    index = 0,
-    bool_ = 1,
-    integer = 2,
-    float_ = 3,
-};
 
 fn builtinScalarFromName(name: []const u8) ?struct { kind: BuiltinScalarKind, width: u8 } {
     if (std.mem.eql(u8, name, "arith.index")) return .{ .kind = .index, .width = 0 };
@@ -1892,47 +2009,6 @@ fn builtinScalarFromName(name: []const u8) ?struct { kind: BuiltinScalarKind, wi
     if (std.mem.eql(u8, name, "arith.f64")) return .{ .kind = .float_, .width = 64 };
     return null;
 }
-
-fn builtinScalarName(kind: BuiltinScalarKind, width: u8) ?[]const u8 {
-    return switch (kind) {
-        .index => "arith.index",
-        .bool_ => "arith.bool",
-        .integer => switch (width) {
-            8 => "arith.i8",
-            16 => "arith.i16",
-            32 => "arith.i32",
-            64 => "arith.i64",
-            else => null,
-        },
-        .float_ => switch (width) {
-            16 => "arith.f16",
-            32 => "arith.f32",
-            64 => "arith.f64",
-            else => null,
-        },
-    };
-}
-
-pub const AttrKind = enum(u8) {
-    dialect = 0,
-    integer = 1,
-    float_ = 2,
-    bool_ = 3,
-    string = 4,
-    type_list = 5,
-    string_list = 6,
-    symbol_ref = 7,
-    array = 8,
-};
-
-pub const LocationKind = enum(u8) {
-    unknown = 0,
-    file = 1,
-    name = 2,
-    fused = 3,
-    call_site = 4,
-    file_range = 5,
-};
 
 fn findTypeIndex(list: []const ir.Type, typ: ir.Type) ?u32 {
     for (list, 0..) |item, idx| {
@@ -1965,7 +2041,11 @@ fn locationEqual(a: ir.Location, b: ir.Location) bool {
         .unknown => return true,
         .file => |lhs| {
             const rhs = b.file;
-            return lhs.line == rhs.line and lhs.column == rhs.column and std.mem.eql(u8, lhs.filename, rhs.filename);
+            return lhs.line == rhs.line and lhs.column == rhs.column and std.mem.eql(
+                u8,
+                lhs.filename,
+                rhs.filename,
+            );
         },
         .file_range => |lhs| {
             const rhs = b.file_range;
@@ -1994,7 +2074,13 @@ fn locationEqual(a: ir.Location, b: ir.Location) bool {
         },
         .call_site => |lhs| {
             const rhs = b.call_site;
-            return locationEqual(lhs.callee.*, rhs.callee.*) and locationEqual(lhs.caller.*, rhs.caller.*);
+            return locationEqual(
+                lhs.callee.*,
+                rhs.callee.*,
+            ) and locationEqual(
+                lhs.caller.*,
+                rhs.caller.*,
+            );
         },
     }
 }
@@ -2087,132 +2173,10 @@ const BufferWriter = struct {
     }
 };
 
-pub const SliceReader = struct {
-    bytes: []const u8,
-    offset: usize,
-
-    pub fn init(bytes: []const u8) SliceReader {
-        return .{ .bytes = bytes, .offset = 0 };
-    }
-
-    pub fn readByte(self: *SliceReader) !u8 {
-        if (self.offset >= self.bytes.len) return error.EndOfStream;
-        const value = self.bytes[self.offset];
-        self.offset += 1;
-        return value;
-    }
-
-    pub fn readBytes(self: *SliceReader, len: usize) ![]const u8 {
-        if (len > self.bytes.len - self.offset) return error.EndOfStream;
-        const end = self.offset + len;
-        const slice = self.bytes[self.offset..end];
-        self.offset = end;
-        return slice;
-    }
-
-    pub fn readBytesWithLen(self: *SliceReader) ![]const u8 {
-        const len = try self.readULEBToUsize();
-        return self.readBytes(len);
-    }
-
-    pub fn readU16(self: *SliceReader) !u16 {
-        const slice = try self.readBytes(2);
-        var buf: [2]u8 = undefined;
-        std.mem.copyForwards(u8, buf[0..], slice);
-        return std.mem.readInt(u16, &buf, .little);
-    }
-
-    pub fn readU32(self: *SliceReader) !u32 {
-        const slice = try self.readBytes(4);
-        var buf: [4]u8 = undefined;
-        std.mem.copyForwards(u8, buf[0..], slice);
-        return std.mem.readInt(u32, &buf, .little);
-    }
-
-    pub fn readU64(self: *SliceReader) !u64 {
-        const slice = try self.readBytes(8);
-        var buf: [8]u8 = undefined;
-        std.mem.copyForwards(u8, buf[0..], slice);
-        return std.mem.readInt(u64, &buf, .little);
-    }
-
-    pub fn readULEB(self: *SliceReader) !u64 {
-        var result: u64 = 0;
-        var shift: u8 = 0;
-        while (true) {
-            const byte = try self.readByte();
-            const payload = byte & 0x7f;
-            if (shift == 63) {
-                if (payload > 1) return error.InvalidLEB128;
-                result |= @as(u64, payload) << 63;
-            } else {
-                const bit_shift: u6 = @intCast(shift);
-                result |= @as(u64, payload) << bit_shift;
-            }
-            if ((byte & 0x80) == 0) return result;
-            if (shift >= 63) return error.InvalidLEB128;
-            shift += 7;
-        }
-    }
-
-    pub fn readSLEB(self: *SliceReader) !i64 {
-        var result: u64 = 0;
-        var shift: u8 = 0;
-        while (true) {
-            const byte = try self.readByte();
-            const payload = byte & 0x7f;
-            if (shift == 63) {
-                if (payload == 0x7f) {
-                    result |= @as(u64, 1) << 63;
-                } else if (payload != 0) {
-                    return error.InvalidLEB128;
-                }
-            } else {
-                const bit_shift: u6 = @intCast(shift);
-                result |= @as(u64, payload) << bit_shift;
-            }
-            if ((byte & 0x80) == 0) {
-                const used = shift + 7;
-                if (used < 64 and (byte & 0x40) != 0) {
-                    const sign_shift: u6 = @intCast(used);
-                    result |= @as(u64, std.math.maxInt(u64)) << sign_shift;
-                }
-                return @bitCast(result);
-            }
-            if (shift >= 63) return error.InvalidLEB128;
-            shift += 7;
-        }
-    }
-
-    pub fn readULEBToU32(self: *SliceReader) !u32 {
-        const value = try self.readULEB();
-        if (value > std.math.maxInt(u32)) return error.InvalidTable;
-        return @intCast(value);
-    }
-
-    pub fn readULEBToUsize(self: *SliceReader) !usize {
-        const value = try self.readULEB();
-        if (value > std.math.maxInt(usize)) return error.InvalidTable;
-        return @intCast(value);
-    }
-
-    pub fn readTypeList(
-        self: *SliceReader,
-        allocator: std.mem.Allocator,
-        count: usize,
-        types: []const ir.Type,
-    ) ![]ir.Type {
-        const list = try allocator.alloc(ir.Type, count);
-        errdefer allocator.free(list);
-        var i: usize = 0;
-        while (i < count) : (i += 1) {
-            const type_id = try self.readULEBToUsize();
-            if (type_id >= types.len) return error.InvalidTable;
-            list[i] = types[type_id];
-        }
-        return list;
-    }
-};
+fn registerBytecodeDialects(ctx: *ir.Context) !void {
+    try @import("dialects").registerChoirDialect(ctx);
+    try @import("dialects_fixture").registerTestDialect(ctx);
+}
 
 const BytecodeProperties = struct {
     payload: ?ir.Attribute = null,
@@ -2281,8 +2245,16 @@ fn registerBytecodeProperties(context: *ir.Context) !void {
 
 fn testTableContainer(allocator: std.mem.Allocator, replacement: ?SectionData) ![]u8 {
     var sections = [_]SectionData{
-        .{ .kind = @backingInt(SectionKind.strings), .flags = 0, .data = "\x02\x01s\x01t" },
-        .{ .kind = @backingInt(SectionKind.dialects), .flags = 0, .data = "\x01\x00\x00\x00" },
+        .{
+            .kind = @backingInt(SectionKind.strings),
+            .flags = 0,
+            .data = "\x04\x04test\x01t\x05arith\x07builtin",
+        },
+        .{
+            .kind = @backingInt(SectionKind.dialects),
+            .flags = 0,
+            .data = "\x03\x00\x00\x00\x02\x00\x00\x03\x00\x00",
+        },
         .{ .kind = @backingInt(SectionKind.types), .flags = 0, .data = "\x01\x01\x02\x20" },
         .{ .kind = @backingInt(SectionKind.attributes), .flags = 0, .data = "\x01\x03\x01" },
         .{ .kind = @backingInt(SectionKind.locations), .flags = 0, .data = "\x02\x00\x03\x01\x00" },
@@ -2301,10 +2273,10 @@ fn testTableAllocationFailure(
     ctx: *ir.Context,
     bytes: []const u8,
 ) !void {
-    var tables = try decodeTables(allocator, ctx, bytes);
+    var tables = try decodePartialTables(allocator, ctx, bytes);
     defer tables.deinit();
-    try std.testing.expectEqual(@as(usize, 2), tables.strings.len);
-    try std.testing.expectEqual(@as(usize, 1), tables.dialects.len);
+    try std.testing.expectEqual(@as(usize, 4), tables.strings.len);
+    try std.testing.expectEqual(@as(usize, 3), tables.dialects.len);
     try std.testing.expectEqual(@as(usize, 1), tables.types.len);
     try std.testing.expectEqual(@as(usize, 1), tables.attrs.len);
     try std.testing.expectEqual(@as(usize, 2), tables.locs.len);
@@ -2342,4 +2314,214 @@ fn hasLocation(locs: []const ir.Location, needle: ir.Location) bool {
         if (locationEqual(item, needle)) return true;
     }
     return false;
+}
+
+fn installFence(ctx: *ir.Context, comptime version: u32) !void {
+    try ir.dialects.loadDialectSpec(ctx, .{ .name = "vendor", .version = version });
+    _ = try ctx.registerOperation("vendor.fence", .{});
+}
+
+fn testDuplicateDialectAllocationFailure(
+    allocator: std.mem.Allocator,
+    ctx: *ir.Context,
+    bytes: []const u8,
+) !void {
+    var tables = decodePartialTables(allocator, ctx, bytes) catch |err| switch (err) {
+        error.DuplicateDialect => return,
+        else => return err,
+    };
+    defer tables.deinit();
+    return error.TestUnexpectedResult;
+}
+
+const ReviewWireProbe = struct {
+    fn context(allocator: std.mem.Allocator) !ir.Context {
+        var ctx = try ir.Context.init(allocator, ir.Context.Limits.testing);
+        errdefer ctx.deinit(allocator);
+        try @import("dialects").registerChoirDialect(&ctx);
+        try ir.dialects.loadDialectSpec(&ctx, .{ .name = "readerprobe", .version = 11 });
+        try ctx.allowUnregistered();
+        return ctx;
+    }
+
+    fn encode(allocator: std.mem.Allocator, boolean_attr: bool, scalar_result: bool) ![]u8 {
+        var ctx = try context(allocator);
+        defer ctx.deinit(allocator);
+        var state = ir.Operation.State.init("readerprobe.node", .unknown);
+        if (scalar_result) state.addTypes(&.{try ctx.getDialectTypeFromName("arith.i64")});
+        const op = try ctx.createOperation(state);
+        if (boolean_attr) try op.setAttr("mark", try ctx.getBoolAttr(true));
+        return encodeModule(allocator, op);
+    }
+
+    fn replace(
+        allocator: std.mem.Allocator,
+        bytes: []const u8,
+        kind: SectionKind,
+        body: []const u8,
+    ) ![]u8 {
+        const parsed = try parseSections(bytes);
+        const candidates = [_]SectionData{
+            .{ .kind = @backingInt(SectionKind.strings), .flags = 0, .data = parsed.strings.? },
+            .{ .kind = @backingInt(SectionKind.dialects), .flags = 0, .data = parsed.dialects.? },
+            .{ .kind = @backingInt(SectionKind.types), .flags = 0, .data = parsed.types.? },
+            .{ .kind = @backingInt(SectionKind.attributes), .flags = 0, .data = parsed.attrs.? },
+            .{ .kind = @backingInt(SectionKind.locations), .flags = 0, .data = parsed.locs.? },
+            .{ .kind = @backingInt(SectionKind.module), .flags = 0, .data = parsed.module.? },
+            .{
+                .kind = @backingInt(SectionKind.resources),
+                .flags = 0,
+                .data = parsed.resources orelse "\x00",
+            },
+        };
+        var sections = candidates;
+        for (&sections) |*section| {
+            if (section.kind == @backingInt(kind)) section.data = body;
+        }
+        return writeContainer(allocator, &sections);
+    }
+
+    fn omitDialect(allocator: std.mem.Allocator, bytes: []const u8, omitted: []const u8) ![]u8 {
+        const parsed = try parseSections(bytes);
+        const strings = try decodeStrings(allocator, parsed.strings.?);
+        defer freeStringTable(allocator, strings);
+        const declarations = try decodeDialects(allocator, parsed.dialects, strings);
+        defer allocator.free(declarations);
+        var kept: usize = 0;
+        for (declarations) |entry| {
+            if (!std.mem.eql(u8, entry.name, omitted)) kept += 1;
+        }
+        try std.testing.expect(kept + 1 == declarations.len);
+        var writer = BufferWriter.init(allocator);
+        defer writer.deinit();
+        try writer.writeULEB(kept);
+        for (declarations) |entry| {
+            if (std.mem.eql(u8, entry.name, omitted)) continue;
+            for (strings, 0..) |name, ordinal| {
+                if (std.mem.eql(u8, name, entry.name)) {
+                    try writer.writeULEB(ordinal);
+                    break;
+                }
+            }
+            try writer.writeULEB(entry.version);
+            try writer.writeULEB(entry.flags);
+        }
+        return replace(allocator, bytes, .dialects, writer.buffer.items);
+    }
+
+    fn refuses(
+        allocator: std.mem.Allocator,
+        ctx: *ir.Context,
+        bytes: []const u8,
+        expected: anyerror,
+    ) !void {
+        var decoded = decodeModule(allocator, ctx, bytes) catch |err| {
+            try std.testing.expectEqual(expected, err);
+            return;
+        };
+        defer decoded.deinit();
+        return error.ReviewWitnessAcceptedMalformedInput;
+    }
+};
+
+fn reviewDeclaration(
+    a: std.mem.Allocator,
+    spelling: []const u8,
+    duplicate: bool,
+    alias: bool,
+    flags: u32,
+) ![]u8 {
+    const original = try ReviewWireProbe.encode(a, false, true);
+    defer a.free(original);
+    const parsed = try parseSections(original);
+    const strings = try decodeStrings(a, parsed.strings.?);
+    defer freeStringTable(a, strings);
+    const declarations = try decodeDialects(a, parsed.dialects, strings);
+    defer a.free(declarations);
+    var sw = BufferWriter.init(a);
+    defer sw.deinit();
+    try sw.writeULEB(strings.len + 1);
+    for (strings) |value| try sw.writeBytes(value);
+    try sw.writeBytes(spelling);
+    const with_strings = try ReviewWireProbe.replace(a, original, .strings, sw.buffer.items);
+    defer a.free(with_strings);
+    var dw = BufferWriter.init(a);
+    defer dw.deinit();
+    try dw.writeULEB(declarations.len + @intFromBool(duplicate));
+    var ordinal: usize = 0;
+    for (declarations, 0..) |entry, index| {
+        var id: usize = 0;
+        for (strings, 0..) |value, sid| {
+            if (std.mem.eql(u8, value, entry.name)) {
+                id = sid;
+                break;
+            }
+        }
+        const selected = std.mem.eql(u8, entry.name, "arith");
+        if (selected) ordinal = index;
+        try dw.writeULEB(if (selected and !duplicate) strings.len else id);
+        try dw.writeULEB(entry.version);
+        try dw.writeULEB(if (selected) flags else entry.flags);
+        if (selected and duplicate) {
+            try dw.writeULEB(if (alias) strings.len else id);
+            try dw.writeULEB(entry.version);
+            try dw.writeULEB(entry.flags);
+        }
+    }
+    const result = try ReviewWireProbe.replace(a, with_strings, .dialects, dw.buffer.items);
+    if (duplicate) return result;
+    defer a.free(result);
+    return ReviewWireProbe.replace(
+        a,
+        result,
+        .types,
+        &.{ 1, @backingInt(TypeKind.dialect_only), @intCast(ordinal), 0 },
+    );
+}
+
+fn reviewRefusesAll(
+    a: std.mem.Allocator,
+    ctx: *ir.Context,
+    bytes: []const u8,
+    expected: anyerror,
+) !void {
+    var trace = ConstructionTrace{};
+    if (decodeModuleTraced(a, ctx, bytes, &trace)) |value| {
+        var decoded = value;
+        defer decoded.deinit();
+        return error.ReviewWitnessAcceptedMalformedInput;
+    } else |err| try std.testing.expectEqual(expected, err);
+    try std.testing.expectEqualDeep(ConstructionTrace{}, trace);
+    if (@import("root.zig").image.Index.create(
+        a,
+        bytes,
+        .{ .bytes = 8192, .entities = 256, .depth = 16 },
+    )) |image| {
+        image.destroy();
+        return error.ReviewImageAcceptedMalformedInput;
+    } else |err| try std.testing.expectEqual(expected, err);
+    if (FlatModuleDecoder.initTraced(a, ctx, bytes, &trace)) |value| {
+        var flat = value;
+        defer flat.deinit();
+        return error.ReviewFlatAcceptedMalformedInput;
+    } else |err| try std.testing.expectEqual(expected, err);
+    try std.testing.expectEqualDeep(ConstructionTrace{}, trace);
+}
+
+const review_resource = Resource{
+    .namespace = "readerprobe",
+    .name = "notes",
+    .schema = .{ .name = "readerprobe.notes", .version = 2 },
+    .data = "retained opaque bytes",
+};
+
+fn reviewEncodeResources(allocator: std.mem.Allocator, resources: []const Resource) ![]u8 {
+    var ctx = try ReviewWireProbe.context(allocator);
+    defer ctx.deinit(allocator);
+    const op = try ctx.createOperation(ir.Operation.State.init("readerprobe.node", .unknown));
+    return encodeModuleWithResources(allocator, op, resources);
+}
+
+fn encodeModuleWithReviewDuplicates(allocator: std.mem.Allocator) ![]u8 {
+    return reviewEncodeResources(allocator, &.{ review_resource, review_resource });
 }

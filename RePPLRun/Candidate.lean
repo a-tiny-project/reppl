@@ -1,18 +1,29 @@
-import Lean.Elab.Command
-import Lean.Data.Json.Parser
-import Lean.Util.Path
-import RePPL.Choir.Deliver
-import RePPL.Choir.Run.Packed
-import RePPL.Choir.Run.Manifest
-import RePPL.Choir.Run.Syntax
-import RePPL.Choir.Run.Source
-import RePPL.Ag.Answer
-import RePPL.Ag.Law
-import RePPL.Ag.Finite
-import RePPL.Ag.Continuous.Church
-import RePPL.Ag.Continuous.Plan
-import RePPL.Ag.Continuous.Encoding
-import RePPL.Ag.Weighted.Finite
+module
+
+public import Lean.Elab.Command
+public import Lean.Data.Json.Parser
+public import Lean.Util.Path
+public import RePPL.Choir.Deliver
+public import RePPL.Choir.Run.Packed
+public import RePPL.Choir.Run.Manifest
+public import RePPL.Choir.Run.Syntax
+public import RePPL.Choir.Run.Source
+public import RePPL.Inference.Core.Answer
+public import RePPL.Inference.Core.Law
+public import RePPL.Inference.Exact.Encoded
+public import RePPL.Inference.Exact.Encoded.Law
+public import RePPL.Inference.Exact.Law
+public meta import Lean.Elab.Command
+public meta import Lean.Data.Json.Parser
+public meta import Lean.Util.Path
+public meta import RePPL.Choir.Run.Packed
+public import Lean.Compiler.MetaAttr
+public import RePPL.Choir.Lower.Fusion.Default
+public import RePPL.Inference.Weighted.Request
+
+@[expose] public section
+
+set_option compiler.relaxedMetaCheck true
 
 /-! A run declaration's source record and its candidate artifact.
 
@@ -45,9 +56,9 @@ check.
    That environment is discarded afterwards, and nothing from it reaches the
    file.
 4. *Lowering and writing.* The parameters are checked against the evaluated
-   context (`RePPL.Choir.Run.check`). The packed program is lowered with its
+   context (`RePPL.Choir.Run.Schema.check`). The packed program is lowered with its
    guarded loops capped at the attempt budget, checked against the limits the
-   caller names, and written once (`RePPL.Choir.Written`). A program whose
+   caller names, and written once (`RePPL.Choir.Writer.Written`). A program whose
    result is a function is refused before it is lowered, because a call cannot
    answer a function.
 
@@ -70,6 +81,8 @@ set_option autoImplicit false
 
 open Lean Elab Command Meta
 
+namespace RePPLRun.Candidate
+
 register_option church.run.timing : Bool := {
   defValue := false
   descr := "Report the wall-clock time of each phase of a `#run`."
@@ -80,9 +93,21 @@ register_option church.run.budget : Nat := {
   descr := "The attempts a guarded loop may take in a program `#run` lowers."
 }
 
-namespace RePPL.Choir.Run
+register_option church.run.dataWords : Nat := {
+  defValue := 0
+  descr := "The data arena capacity of a `#run`, in words; zero declares no arena."
+}
 
-open RePPL.Ch
+register_option church.run.dataInputWords : Nat := {
+  defValue := 0
+  descr := "The data input bound of a `#run`, in words; zero declares no input bound."
+}
+
+end RePPLRun.Candidate
+
+namespace RePPLRun.Candidate
+
+open RePPL.Ch RePPL.Ch.Syntax.Core
 
 /-- The process's lane: `clean` for ordinary elaboration and a clean checker,
 whose every constant passed the kernel, and `reactive` for a notebook lane that
@@ -98,20 +123,20 @@ entry, so no caller returns a process to `clean`. -/
 private initialize laneRef : IO.Ref Lane ← IO.mkRef .clean
 
 /-- Enter the reactive lane, for good. -/
-def enterReactive : BaseIO Unit := laneRef.set .reactive
+@[no_expose] def enterReactive : BaseIO Unit := laneRef.set .reactive
 
 /-- This process's lane. -/
-def lane : BaseIO Lane := laneRef.get
+@[no_expose] def lane : BaseIO Lane := laneRef.get
 
 /-- The value of `digits` in `base`, or none when a character is not a digit
 of it. -/
 def digitsValue? (base : Nat) (digits : String) : Option Nat :=
-  if digits.isEmpty then none else
-    digits.foldl (init := some 0) fun value character => do
-      let digit ← if character.isDigit then some (character.toNat - '0'.toNat)
-        else if 'a' ≤ character && character ≤ 'f' then some (character.toNat - 'a'.toNat + 10)
-        else none
-      if digit < base then some ((← value) * base + digit) else none
+  if digits.isEmpty then none
+  else digits.foldl (init := some 0) fun value character => do
+    let digit ← if character.isDigit then some (character.toNat - '0'.toNat)
+    else if 'a' ≤ character && character ≤ 'f' then some (character.toNat - 'a'.toNat + 10)
+    else none
+    if digit < base then some ((← value) * base + digit) else none
 
 /-- The Lake build identity of `module`: the hash its build trace records
 beside its `.olean` as `depHash`, in hexadecimal since Lake versioned its trace
@@ -119,8 +144,7 @@ schema, in decimal before. -/
 def buildIdentity (module : Name) : IO UInt64 := do
   let olean ← findOLean module
   let trace := olean.withExtension "trace"
-  unless ← trace.pathExists do
-    throw <| IO.userError s!"{module} has no Lake build trace at {trace}"
+  unless ← trace.pathExists do throw <| IO.userError s!"{module} has no Lake build trace at {trace}"
   let unreadable := IO.userError s!"{trace} records no depHash"
   let json ← match Json.parse (← IO.FS.readFile trace) with
     | .ok json => pure json
@@ -129,8 +153,8 @@ def buildIdentity (module : Name) : IO UInt64 := do
   let value ← match json.getObjVal? "depHash" with
     | .ok (.str digits) => pure (digitsValue? base digits)
     | .ok (.num number) =>
-      pure (if number.exponent == 0 && 0 ≤ number.mantissa then some number.mantissa.toNat
-        else none)
+        pure
+          (if number.exponent == 0 && 0 ≤ number.mantissa then some number.mantissa.toNat else none)
     | _ => throw unreadable
   let some value := value | throw unreadable
   unless value < UInt64.size do throw unreadable
@@ -156,23 +180,23 @@ structure Phases where
 
 /-- A run declaration's candidate: its source, the packed program lowered from
 it, the module, the written bytes and their manifest. -/
-structure Candidate where
-  source : Source
-  packed : Packed
-  module : Module
-  written : Written module.signature
-  manifest : Manifest
+structure _root_.RePPLRun.Candidate where
+  source : RePPL.Choir.Run.Source
+  packed : RePPL.Choir.Run.Packed
+  module : RePPL.Choir.Dialect.Module
+  written : RePPL.Choir.Writer.Written module.signature
+  manifest : RePPL.Choir.Run.Manifest
   phases : Phases
 
 /-- The value of `term` as a `Delivered`, elaborated. -/
 def elabDelivered (term : Term) : TermElabM Expr := do
-  let value ← Term.elabTermEnsuringType (← `((⟨_, _, $term⟩ : RePPL.Choir.Delivered)))
-    (mkConst ``Delivered)
+  let value ← Term.elabTermEnsuringType (← `((⟨_, _, $term⟩ : RePPL.Choir.Run.Packed.Delivered)))
+    (mkConst ``RePPL.Choir.Run.Packed.Delivered)
   Term.synthesizeSyntheticMVarsNoPostponing
   instantiateMVars value
 
 /-- The request whose answers are weighted samplers. -/
-def weightedRequest : Name := ``RePPL.Ag.Weighted.weightedSamplerRequest
+def weightedRequest : Name := ``RePPL.Inference.Exact.Law.weightedSamplerAt
 
 /-- Every constant a claim is recognized by, with the module that declares it.
 A claim reads meaning from these names, so this module imports each owner:
@@ -180,18 +204,14 @@ any environment that prepares a candidate holds the library's declarations
 under them, and a source can neither declare another under one of these names
 nor import another module of the owner's name. -/
 def recognized : Array (Name × Name) := #[
-  (``RePPL.Ag.Answer.exhibit, `RePPL.Ag.Answer),
-  (``RePPL.Ag.Request.pullback, `RePPL.Ag.Request),
-  (``RePPL.Ag.churchLawSubject, `RePPL.Ag.Law),
-  (``RePPL.Ag.Weighted.weightedSamplerRequest, `RePPL.Ag.Weighted.Finite),
-  (``RePPL.Ag.Continuous.churchFamily, `RePPL.Ag.Continuous.Church),
-  (``RePPL.Ag.Continuous.familyView, `RePPL.Ag.Continuous.Plan),
-  (``RePPL.Ag.Continuous.Encoding, `RePPL.Ag.Continuous.Encoding),
-  (``RePPL.Ag.Continuous.Encoding.encode, `RePPL.Ag.Continuous.Encoding),
-  (``RePPL.Ag.Continuous.Encoding.closed, `RePPL.Ag.Continuous.Encoding),
-  (``RePPL.Ag.Continuous.Encoding.extend, `RePPL.Ag.Continuous.Encoding),
-  (``RePPL.Ag.closedInput, `RePPL.Ag.Finite),
-  (``RePPL.Ch.Grade.prob, `RePPL.Ch.Grade)]
+  (``RePPL.Inference.Core.Answer.exhibit, `RePPL.Inference.Core.Answer),
+  (``RePPL.Inference.Core.Law.churchLawSubject, `RePPL.Inference.Core.Law),
+  (``RePPL.Inference.Exact.Law.weightedSamplerAt, `RePPL.Inference.Weighted.Request),
+  (``RePPL.Inference.Exact.Encoded.lawEncoding, `RePPL.Inference.Exact.Encoded.Law),
+  (``RePPL.Inference.Exact.Encoded.Encoding, `RePPL.Inference.Exact.Encoded),
+  (``RePPL.Inference.Exact.Encoded.Encoding.encode, `RePPL.Inference.Exact.Encoded),
+  (``RePPL.Inference.Exact.Encoded.Encoding.closed, `RePPL.Inference.Exact.Encoded),
+  (``RePPL.Inference.Exact.Encoded.Encoding.extend, `RePPL.Inference.Exact.Encoded)]
 
 /-- The arguments of `expression` at the binders named `binders`, when it
 applies `constant` to at most the arguments its type binds, and to every one
@@ -213,28 +233,17 @@ environment: it is `closed`, the identity, or `extend` of one that does, which
 pairs each further value with the inner encoding's environment. -/
 partial def reachesAll (encoding : Expr) : MetaM Bool := do
   let encoding := encoding.consumeMData
-  if encoding.isAppOf ``RePPL.Ag.Continuous.Encoding.closed then return true
-  let some #[inner] ← arguments? encoding ``RePPL.Ag.Continuous.Encoding.extend #[`inner]
+  if encoding.isAppOf ``RePPL.Inference.Exact.Encoded.Encoding.closed then return true
+  let some #[inner] ← arguments? encoding ``RePPL.Inference.Exact.Encoded.Encoding.extend #[`inner]
     | return false
   reachesAll inner
 
-/-- The map of a closed program's one input, `Unit`, onto the empty
-environment: it reaches the one environment there is. -/
-def closedInput : Name := ``RePPL.Ag.closedInput
-
-/-- Whether `encode` reaches every environment: it is `closedInput`, the
-identity, or the map of an encoding that reaches every environment
-(`reachesAll`). An empty context does not make every encoding cover it: an
-encoding from an empty space reaches no environment, so the sampler it
-certifies certifies nothing a control can run. -/
 def covers (encode : Expr) : MetaM Bool := do
   let encode := encode.consumeMData
-  if encode.isConstOf closedInput then return true
   let encoding? ← match encode with
-    | .proj ``RePPL.Ag.Continuous.Encoding 0 encoding => pure (some #[encoding])
-    | encode => arguments? encode ``RePPL.Ag.Continuous.Encoding.encode #[`self]
-  if let some #[encoding] := encoding? then
-    if ← reachesAll encoding then return true
+    | .proj ``RePPL.Inference.Exact.Encoded.Encoding 0 encoding => pure (some #[encoding])
+    | encode => arguments? encode ``RePPL.Inference.Exact.Encoded.Encoding.encode #[`self]
+  if let some #[encoding] := encoding? then if ← reachesAll encoding then return true
   match ← whnf encode with
   | .lam _ _ (.bvar 0) _ => return true
   | _ => return false
@@ -245,40 +254,34 @@ weighted-sampler claim.
 The claim is a weighted sampler only where the answer certifies the code it
 exhibits. The code is `Answer.exhibit` of a constant `answer` about a constant
 `target`, at the Church law subject (`churchLawSubject Γ g τ`). The request is
-`weightedSamplerRequest` of the Church family (`churchFamily`), whose
-`realizes` relation is the exhibited code's interpretation, pulled back along
-that family's own view of the target (`familyView`), so the certified sampler
-is the target's: source, environment and encoding agree, the context is `Γ`,
-the result's type is `τ`, and the grade is `prob`. And the encoding reaches
-every environment of `Γ` (`covers`), so the certificate holds at every input a
+`weightedSamplerAt` at the context `Γ` and the result type `τ`, which states
+the weighted law of the exhibited code against the target's own law and reads
+no interface or view a source could supply. Its environments are those an
+encoding of parameters reaches (`lawEncoding`), and the encoding reaches every
+environment of `Γ` (`covers`), so the certificate holds at every input a
 control can give. That is asked of an empty `Γ` too. Each of these is the
 library's own constant, whose owner this module imports (`recognized`), so no
 source can supply a weaker one under its name. An encoding is recognized
 by how the library builds it, so an encoding that reaches every environment by
 another construction leaves the claim raw. Any other term, including an answer
-to the same request over another interface, along another view, or through an
-encoding that reaches only part of the environments, claims its checked code.
+to another request, at environments read another way, or through an encoding
+that reaches only part of the environments, claims its checked code.
 -/
-def claimOf (delivered : Expr) : MetaM (Claim × Option Expr × Option Name) := do
-  let raw := (Claim.checkedCode, none, none)
+def claimOf (delivered : Expr) :
+    MetaM (RePPL.Choir.Run.Manifest.Claim × Option Expr × Option Name) := do
+  let raw := (RePPL.Choir.Run.Manifest.Claim.checkedCode, none, none)
   let code := delivered.getAppArgs.back?.getD delivered |>.consumeMData
   let some #[subject, request, target, answer] ←
-      arguments? code ``RePPL.Ag.Answer.exhibit #[`S, `r, `source, `self] | return raw
+      arguments? code ``RePPL.Inference.Core.Answer.exhibit #[`S, `r, `source, `self] | return raw
   let some target := target.consumeMData.constName? | return raw
   let some answer := answer.getAppFn.constName? | return raw
   let some #[context, result] ←
-      arguments? subject ``RePPL.Ag.churchLawSubject #[`Γ, `τ] | return raw
-  let some #[view, base] ← arguments? request ``RePPL.Ag.Request.pullback #[`f, `r] | return raw
-  let some #[delivery] ← arguments? base weightedRequest #[`delivery] | return raw
-  let some #[source, familyContext, environment, grade, encode] ←
-      arguments? delivery ``RePPL.Ag.Continuous.churchFamily
-        #[`source, `context, `environment, `grade, `encode] | return raw
-  let some #[viewSource, viewContext, viewResult, viewEnvironment, viewEncode] ←
-      arguments? view ``RePPL.Ag.Continuous.familyView
-        #[`source, `context, `ty, `environment, `encode] | return raw
-  let agree := #[(source, viewSource), (environment, viewEnvironment), (encode, viewEncode),
-    (familyContext, context), (viewContext, context), (viewResult, result),
-    (grade, mkConst ``RePPL.Ch.Grade.prob)]
+      arguments? subject ``RePPL.Inference.Core.Law.churchLawSubject #[`Γ, `τ] | return raw
+  let some #[requestContext, reached, requestResult] ←
+      arguments? request weightedRequest #[`context, `encode, `result] | return raw
+  let some #[encodingContext, encode] ←
+      arguments? reached ``RePPL.Inference.Exact.Encoded.lawEncoding #[`Γ, `encode] | return raw
+  let agree := #[(requestContext, context), (encodingContext, context), (requestResult, result)]
   for (left, right) in agree do
     unless ← withNewMCtxDepth (isDefEq left right) do return raw
   unless ← covers encode do return raw
@@ -286,8 +289,8 @@ def claimOf (delivered : Expr) : MetaM (Claim × Option Expr × Option Name) := 
 
 /-- Declare `constants` from the current file, and those their types name, in
 `target` as unchecked axioms, types first. -/
-partial def declareCurrent (source : Environment) (constants : Array Name)
-    (target : Environment) : Except Kernel.Exception Environment := do
+partial def declareCurrent (source : Environment) (constants : Array Name) (target : Environment) :
+    Except Kernel.Exception Environment := do
   let mut target := target
   for constant in constants do
     if target.contains constant then continue
@@ -301,35 +304,39 @@ partial def declareCurrent (source : Environment) (constants : Array Name)
   return target
 
 /-- The name the evaluated program is declared under, in the discarded
-environment only. -/
-def evaluatedName : Name := `_church_run_packed
+environment only. It is private to `env`'s file, as the declaration `#eval`
+evaluates is. Lean's meta check holds a public `meta` declaration to modules the
+file imports publicly, and a file that imports `RePPLRun` privately runs too. -/
+def evaluatedName (env : Environment) : Name := mkPrivateName env `_church_run_packed
 
 /-- Compile and evaluate `delivered`, an exposed `Delivered`, as its context
 and packed program, in the imported environment, without waiting on the
 current file's checks. A compiler error names the kernel terms `delivered`
 retains (`compileRefusal`). The file's environment is restored before this
 returns, whatever happens. -/
-def evaluate (delivered : Expr) : MetaM Evaluated := do
-  let value := mkApp (mkConst ``Delivered.evaluated) delivered
+def evaluate (delivered : Expr) : MetaM RePPL.Choir.Run.Packed.Evaluated := do
+  let value := mkApp (mkConst ``RePPL.Choir.Run.Packed.Delivered.evaluated) delivered
   let saved ← getEnv
   let some imported := saved.importEnv? | throwError "`#run` needs the imported environment"
   let current := value.getUsedConstants.filter fun constant =>
     (saved.getModuleIdxFor? constant).isNone
+  let name := evaluatedName saved
   let declaration := Declaration.defnDecl
-    (mkDefinitionValEx evaluatedName [] (mkConst ``Evaluated) value .abbrev .safe [])
+    (mkDefinitionValEx name [] (mkConst ``RePPL.Choir.Run.Packed.Evaluated) value .abbrev .safe [])
   try
     let imported ← ofExceptKernelException (declareCurrent saved current imported)
-    setEnv (← ofExceptKernelException
-      (imported.addDeclCore 0 0 declaration none (doCheck := false)))
-    compileRefusal delivered do (← compileDeclsRef.get) #[evaluatedName] {}
-    unsafe evalConst Evaluated evaluatedName
+    setEnv (markMeta (← ofExceptKernelException
+      (imported.addDeclCore 0 0 declaration none (doCheck := false))) name)
+    RePPL.Choir.Deliver.compileRefusal delivered do (← compileDeclsRef.get) #[name] {}
+    unsafe evalConst RePPL.Choir.Run.Packed.Evaluated name
   finally
     setEnv saved
 
-/-- What a lowering's module does not discharge. -/
-def contractOf (packed : Packed) (module : Module) : Contract where
+/-- Conservative source features without certificates in the artifact format. -/
+def contractOf (packed : RePPL.Choir.Run.Packed) (module : RePPL.Choir.Dialect.Module) :
+    RePPL.Choir.Run.Manifest.Contract where
   attemptBounded := module.signature.answer != module.parts.2
-  normalizationUnresolved := (toExpr packed.code).getUsedConstants.contains ``Phrase.normalize
+  normalizationPresent := (toExpr packed.code).getUsedConstants.contains ``Phrase.normalizeTotal
 
 /-- The step of preparation at which a failure stops it. -/
 inductive Preparation.Phase where
@@ -366,7 +373,7 @@ inductive Preparation.Failure where
   /-- The program uses constructors the lowering refuses. -/
   | outsideFragment (refused : List Name)
   /-- The module is past a limit the caller stated. -/
-  | refused (refusal : Written.Refusal)
+  | refused (refusal : RePPL.Choir.Writer.Written.Refusal)
   /-- No producer was passed, and this process's build names none. -/
   | producerUnknown (reason : MessageData)
 
@@ -388,7 +395,7 @@ def describe : Preparation.Failure → MessageData
   | .unelaborated .. => "the term does not elaborate"
   | .functionResult => "a function result cannot be run"
   | .outsideFragment constructors =>
-    m!"the program is outside the fragment Choir lowers; it uses {constructors}"
+      m!"the program is outside the fragment Choir lowers; it uses {constructors}"
   | .refused refusal => refusal.describe
   | .producerUnknown reason => reason
 
@@ -433,8 +440,9 @@ are `clauses`, lowering its loops within `budget` attempts and checking it
 against `limits`, or say why the source cannot be prepared
 (`Preparation.Failure`). -/
 def prepare? (label : Name) (range : Option Syntax.Range) (term : Term)
-    (clauses : Array Clause) (budget : Nat) (limits : Limits := .executing)
-    (producer? : Option UInt64 := none) :
+    (clauses : Array RePPL.Choir.Run.Schema.Clause) (budget : Nat)
+    (limits : RePPL.Choir.Dialect.Limits := .executing) (producer? : Option UInt64 := none)
+    (data : Option RePPL.Choir.Dialect.Limits.DataPolicy := none) :
     TermElabM (Except Preparation.Failure Candidate) := do
   let start ← IO.monoNanosNow
   let delivered ← match ← elabSource term with
@@ -445,42 +453,42 @@ def prepare? (label : Name) (range : Option Syntax.Range) (term : Term)
   let current := roots.filter fun constant => (environment.getModuleIdxFor? constant).isNone
   let (claim, request, answer) ← claimOf delivered
   let elaborated ← IO.monoNanosNow
-  let exposed ← expose delivered
+  let exposed ← RePPL.Choir.Deliver.expose delivered
   let exposure ← IO.monoNanosNow
   let ⟨context, packed⟩ ← evaluate exposed
   let evaluated ← IO.monoNanosNow
-  let parameters ← match check context clauses with
+  let parameters ← match RePPL.Choir.Run.Schema.check context clauses with
     | .ok parameters => pure parameters
     | .error message => return .error (.parameters message)
   if packed.argument.isNone then
-    if let .arrow _ _ := packed.result then
-      return .error .functionResult
+    if let .arrow _ _ := packed.result then return .error .functionResult
   let some module := packed.lower budget
-    | let refused := [``Phrase.lift, ``Phrase.score, ``Phrase.normalize, ``Phrase.superpose,
-        ``Phrase.mem, ``Phrase.thunk, ``Phrase.force, ``Phrase.recur]
+    | let refused := [``Phrase.lift, ``Phrase.score, ``Phrase.normalizeTotal, ``Phrase.superpose,
+        ``Phrase.mem, ``Phrase.thunk, ``Phrase.force, ``Phrase.fix]
       let used := (toExpr packed.code).getUsedConstants
       return .error (.outsideFragment (refused.filter used.contains))
-  let written ← match Written.admit limits module.signature module with
+  let written ← match RePPL.Choir.Writer.Written.admit limits module.signature module data with
     | .ok written => pure written
     | .error refusal => return .error (.refused refusal)
   let finished ← IO.monoNanosNow
   let producer ← match producer? with
     | some producer => pure producer
     | none => try producer catch error => return .error (.producerUnknown error.toMessageData)
-  let manifest : Manifest :=
+  let manifest : RePPL.Choir.Run.Manifest :=
     { argument := packed.argument, atoms := written.atoms, claim
-      contract := contractOf packed module, lists := written.lists, loweringBudget := budget
+      contract := contractOf packed module, data := written.data, loweringBudget := budget
       parameters, producer, signature := module.signature, written := written.bytes }
-  let source : Source :=
+  let source : RePPL.Choir.Run.Source :=
     { label, range, term := delivered, claim, request, answer, roots, current, parameters }
   return .ok { source, packed, module, written, manifest,
                phases := ⟨start, elaborated, exposure, evaluated, finished⟩ }
 
 /-- `prepare?`, throwing a failure as a message that names the run. -/
-def prepare (label : Name) (range : Option Syntax.Range) (term : Term) (clauses : Array Clause)
-    (budget : Nat) (limits : Limits := .executing) (producer? : Option UInt64 := none) :
-    TermElabM Candidate := do
-  match ← prepare? label range term clauses budget limits producer? with
+def prepare (label : Name) (range : Option Syntax.Range) (term : Term)
+    (clauses : Array RePPL.Choir.Run.Schema.Clause) (budget : Nat)
+    (limits : RePPL.Choir.Dialect.Limits := .executing) (producer? : Option UInt64 := none)
+    (data : Option RePPL.Choir.Dialect.Limits.DataPolicy := none) : TermElabM Candidate := do
+  match ← prepare? label range term clauses budget limits producer? data with
   | .ok candidate => return candidate
   | .error failure => throwError "{label}: {failure.describe}"
 
@@ -492,11 +500,17 @@ def ofSyntax? (stx : Syntax) : CommandElabM (Except Preparation.Failure Candidat
   let clauses ← match stx[4].getArgs with
     | #[] => pure #[]
     | parts =>
-      match parts.back!.getSepArgs.mapM readClause with
-      | .ok clauses => pure clauses
-      | .error message => return .error (.clauses message)
-  let budget := church.run.budget.get (← getOptions)
-  liftTermElabM (prepare? label stx.getRange? term clauses budget)
+        match parts.back!.getSepArgs.mapM RePPL.Choir.Run.Syntax.readClause with
+        | .ok clauses => pure clauses
+        | .error message => return .error (.clauses message)
+  let options ← getOptions
+  let budget := church.run.budget.get options
+  let words := church.run.dataWords.get options
+  let inputWords := church.run.dataInputWords.get options
+  let data :=
+    if words == 0 then none
+    else some { words, inputWords := if inputWords == 0 then none else some inputWords }
+  liftTermElabM (prepare? label stx.getRange? term clauses budget (data := data))
 
 /-- `ofSyntax?`, throwing a failure as a message that names the run, at the
 clauses when they are at fault. -/
@@ -507,4 +521,4 @@ def ofSyntax (stx : Syntax) : CommandElabM Candidate := do
   | .error (.clauses message) => throwErrorAt stx[4] "{label}: {message}"
   | .error failure => throwError "{label}: {failure.describe}"
 
-end RePPL.Choir.Run
+end RePPLRun.Candidate

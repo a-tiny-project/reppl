@@ -1,19 +1,13 @@
-//! Balanced shard assignment. Every shard reads the same weights table and computes the
-//! same longest-processing-time-first assignment over the binary's selected tests, then
-//! runs only its own share. Coverage and disjointness follow from every shard evaluating
-//! one pure function, and the merge step checks both.
 const std = @import("std");
 
 pub const header = "tiny-timing-weights-v1";
-/// Matches the timing runner's bound on test functions in one binary.
+pub const default_weight_us: u64 = 1_000;
+pub const outlier_threshold_us: u64 = 50_000;
 pub const max_tests: usize = 16 * 1024;
 pub const max_shards: usize = 32;
 pub const max_name_bytes: usize = 1024;
-/// Bounds the table file: one row per test at the longest name and a 20-digit weight.
 pub const max_table_bytes: usize = max_tests * (max_name_bytes + 22) + 64;
 
-/// Recorded microseconds per test name, sorted by name, plus the time each shard process
-/// spends before its first test (shared setup that a `[tiny-test-shard-warmup]` test pays).
 pub const Table = struct {
     shard_us: u64 = 0,
     names: []const []const u8 = &.{},
@@ -36,13 +30,9 @@ pub const Table = struct {
         return null;
     }
 
-    /// The weight an unrecorded test receives: the table's mean, or 1 for an empty table.
     pub fn fallback(self: *const Table) u64 {
         std.debug.assert(self.names.len == self.micros.len);
-        if (self.micros.len == 0) return 1;
-        var sum: u64 = 0;
-        for (self.micros) |value| sum +|= value;
-        return @max(1, sum / self.micros.len);
+        return default_weight_us;
     }
 
     pub fn weight(self: *const Table, name: []const u8) u64 {
@@ -59,8 +49,6 @@ pub const ParseError = error{
     TooManyRows,
 };
 
-/// Parses `header\t<shard_us>` then `<name>\t<microseconds>` rows in strictly ascending
-/// name order. Names borrow `text`. The storage slices bound the row count.
 pub fn parse(
     text: []const u8,
     names_storage: [][]const u8,
@@ -102,7 +90,6 @@ pub fn parse(
     };
 }
 
-/// Caller-owned working memory for one assignment, each slice at least the selected count.
 pub const Scratch = struct {
     order: []u32,
     weights: []u64,
@@ -120,9 +107,6 @@ const Heaviest = struct {
     }
 };
 
-/// Assigns each selected test to the least-loaded shard, heaviest first, with ties broken
-/// by name and then by the lower shard index. Writes the selection ordinals that shard
-/// `index` runs, heaviest first, into `out` and returns them.
 pub fn assign(
     table: *const Table,
     names: []const []const u8,

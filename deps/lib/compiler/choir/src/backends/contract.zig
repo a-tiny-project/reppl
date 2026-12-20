@@ -1,7 +1,6 @@
 const std = @import("std");
-const alloc_arena = @import("alloc_arena");
-const ir = @import("../core/root.zig");
-const diagnostics = @import("../root.zig").diagnostics;
+const ir = @import("core");
+const diagnostics = @import("core").diagnostics;
 const interface = @import("interface.zig");
 
 const BackendError = interface.BackendError;
@@ -78,8 +77,6 @@ pub fn verifyModuleWithOptionsAndDiagnostic(
     diagnostic: ?*VerificationDiagnostic,
 ) BackendError!void {
     ir.verifyOperation(module, options) catch |err| {
-        // A verifier that could not buy memory has not checked the module, so the module is not
-        // the thing to blame: the shortfall answers as one, with no diagnostic against the IR.
         if (err == error.OutOfMemory) return BackendError.OutOfMemory;
         const failure = diagnostics.captureVerifierFailure(stage, module, options, err);
         if (diagnostic) |captured| captured.setFailure(failure);
@@ -93,11 +90,8 @@ pub fn verifyModuleWithOptionsAndDiagnostic(
     };
 }
 
-/// Loads the arith dialect that backend lowering builds operations from.
-/// An activated context that lacks it stays usable, and lowering fails later if it needs arith.
-/// Fails with `error.OutOfMemory` when the load cannot allocate.
 pub fn loadArithDialect(ctx: *ir.Context) std.mem.Allocator.Error!void {
-    const dialects = @import("../dialects/root.zig");
+    const dialects = @import("dialects");
     ir.dialects.loadDialectSpec(ctx, dialects.arith.spec) catch |err| switch (err) {
         error.ContextFrozen => {},
         error.OutOfMemory => return error.OutOfMemory,

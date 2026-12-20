@@ -1,5 +1,7 @@
 const std = @import("std");
-const choir = @import("../../root.zig");
+const choir = struct {
+    pub const product = @import("product");
+};
 const composition = @import("../root.zig");
 const callsite = @import("callsite.zig");
 
@@ -58,8 +60,6 @@ pub const CompositionVariantSpec = struct {
     call_sites: []const callsite.CallSiteSpec,
 };
 
-/// A complete physical-program choice for one target and policy identity.
-/// Fragment choices cannot vary independently after this variant is selected.
 pub const CompositionVariant = struct {
     id: CompositionVariantId,
     choice: TargetChoice,

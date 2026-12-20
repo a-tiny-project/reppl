@@ -90,12 +90,6 @@ pub const Report = struct {
     }
 };
 
-/// Renders one report to standard error and suppresses I/O failures.
-///
-/// A standard stream is written in streaming mode. The positional writer starts every
-/// instance at offset 0, so when the stream is a regular file it overwrites whatever the
-/// process wrote before it rather than appending, and the report's own first field is the
-/// first thing lost.
 pub fn writeStderr(report: *Report, options: types.LayoutOptions) void {
     var buffer: [8192]u8 = undefined;
     var writer = std.Io.File.stderr().writerStreaming(fs_io, &buffer);
@@ -103,8 +97,6 @@ pub fn writeStderr(report: *Report, options: types.LayoutOptions) void {
     writeReport(&writer.interface, report, options, null);
 }
 
-// The fallback uses the raw writer, so reporting a depth rejection never
-// enters the same exhausted renderer again. Actual I/O errors remain suppressed.
 fn writeReport(
     writer: *std.Io.Writer,
     report: *Report,
@@ -145,7 +137,6 @@ pub fn writeRenderFailure(
     });
 }
 
-/// Renders one document to standard output and reports I/O failures.
 pub fn writeStdoutDoc(doc: Doc, options: types.LayoutOptions) !void {
     var buffer: [8192]u8 = undefined;
     var writer = std.Io.File.stdout().writerStreaming(fs_io, &buffer);
@@ -153,7 +144,6 @@ pub fn writeStdoutDoc(doc: Doc, options: types.LayoutOptions) !void {
     try writer.interface.flush();
 }
 
-/// Renders one document to standard error and reports I/O failures.
 pub fn writeStderrDoc(doc: Doc, options: types.LayoutOptions) !void {
     var buffer: [8192]u8 = undefined;
     var writer = std.Io.File.stderr().writerStreaming(fs_io, &buffer);
@@ -171,7 +161,6 @@ pub fn writeStderrText(comptime fmt: []const u8, args: anytype) void {
     text.writer.print(fmt, args) catch {};
 }
 
-/// Writes plain formatted text to standard output and suppresses I/O failures.
 pub fn writeStdoutText(comptime fmt: []const u8, args: anytype) void {
     var file_buffer: [4096]u8 = undefined;
     var file_writer = std.Io.File.stdout().writerStreaming(fs_io, &file_buffer);

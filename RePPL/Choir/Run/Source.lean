@@ -1,6 +1,10 @@
-import Lean.Expr
-import Lean.Syntax
-import RePPL.Choir.Run.Manifest
+module
+
+public import Lean.Expr
+public import Lean.Syntax
+public import RePPL.Choir.Run.Manifest
+
+@[expose] public section
 
 /-! A run declaration's source record.
 
@@ -24,7 +28,7 @@ structure Source where
   range : Option Syntax.Range
   /-- The program as elaborated, a `Delivered`, before exposure. -/
   term : Expr
-  claim : Claim
+  claim : Manifest.Claim
   /-- For a weighted-sampler claim, the instantiated request. -/
   request : Option Expr
   /-- For a weighted-sampler claim, the answer that certifies it. -/
@@ -34,6 +38,6 @@ structure Source where
   /-- The roots from the current file, whose checks a verdict waits for. -/
   current : Array Name
   /-- In clause order, each labelling context slot `n - 1 - i`. -/
-  parameters : Array Parameter
+  parameters : Array Schema.Parameter
 
 end RePPL.Choir.Run

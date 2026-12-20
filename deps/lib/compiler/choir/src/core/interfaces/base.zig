@@ -46,7 +46,7 @@ pub const InterfaceEntries = struct {
     ) InsertError!void {
         if (self.findIndex(item.id) != null) return error.DuplicateInterface;
         try self.storage.append(allocator, item);
-        std.mem.sort(InterfaceEntry, self.storage.valuesMut(), {}, lessThan);
+        std.mem.sortUnstable(InterfaceEntry, self.storage.valuesMut(), {}, lessThan);
     }
 
     pub fn insertOrReplace(
@@ -59,7 +59,7 @@ pub const InterfaceEntries = struct {
             return;
         }
         try self.storage.append(allocator, item);
-        std.mem.sort(InterfaceEntry, self.storage.valuesMut(), {}, lessThan);
+        std.mem.sortUnstable(InterfaceEntry, self.storage.valuesMut(), {}, lessThan);
     }
 
     pub fn get(self: *const InterfaceEntries, id: InterfaceId) ?*const anyopaque {

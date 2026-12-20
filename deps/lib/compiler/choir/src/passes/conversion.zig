@@ -2,8 +2,9 @@ const std = @import("std");
 const alloc_observe = @import("alloc_observe");
 const alloc_arena = @import("alloc_arena");
 const alloc_phase = @import("alloc_phase");
-const ir = @import("../core/root.zig");
+const ir = @import("core");
 const rewrite = ir.rewrite;
+const pass_model = @import("pass/root.zig");
 
 pub const Legality = enum {
     legal,
@@ -129,10 +130,7 @@ pub const ConversionTarget = struct {
     }
 };
 
-pub const ConversionResult = enum {
-    success,
-    failure,
-};
+pub const ConversionResult = pass_model.PassResult;
 
 pub const ConversionOptions = struct {
     type_converter: ?*const rewrite.TypeConverter = null,
@@ -158,7 +156,7 @@ pub fn applyPartialConversionWithOptions(
     patterns: *rewrite.RewritePatternSet,
     options: ConversionOptions,
 ) ConversionResult {
-    patterns.seal() catch return .failure;
+    patterns.seal() catch |err| return pass_model.failure(err, op, "sealing the partial conversion's patterns");
     var rewriter = rewrite.PatternRewriter.initWithTypeConverter(allocator, ir_ctx, options.type_converter);
     defer rewriter.deinit();
 
@@ -183,7 +181,7 @@ pub fn applyFullConversionWithOptions(
     patterns: *rewrite.RewritePatternSet,
     options: ConversionOptions,
 ) ConversionResult {
-    patterns.seal() catch return .failure;
+    patterns.seal() catch |err| return pass_model.failure(err, op, "sealing the full conversion's patterns");
     var rewriter = rewrite.PatternRewriter.initWithTypeConverter(allocator, ir_ctx, options.type_converter);
     defer rewriter.deinit();
 
@@ -572,7 +570,7 @@ fn runConversion(
         rewriter.allocator,
         root_op,
         target,
-    ) catch return .failure;
+    ) catch |err| return pass_model.failure(err, root_op, "collecting the conversion's worklist");
     defer worklist.deinit(rewriter.allocator);
 
     var changed = true;
@@ -620,7 +618,7 @@ fn runConversion(
                                 rewriter.allocator,
                                 new_op,
                                 target,
-                            ) catch return .failure;
+                            ) catch |err| return pass_model.failure(err, new_op, "scheduling a created operation for conversion");
                         }
                         break;
                     }
@@ -628,7 +626,7 @@ fn runConversion(
             }
 
             if (!pattern_applied and mustLegalizeOp(target, op, allow_unknown_ops, require_full)) {
-                return .failure;
+                return pass_model.failure(error.IllegalOperation, op, "legalizing an operation no pattern converts");
             }
 
             i += 1;
@@ -641,7 +639,12 @@ fn runConversion(
         while (work_index < worklist.len()) : (work_index += 1) {
             const work_op = worklist.get(work_index);
             if (rewriter.isScheduledForErase(work_op)) continue;
-            if (!isOpLegal(target, work_op, options, allow_unknown_ops)) return .failure;
+            if (!isOpLegal(target, work_op, options, allow_unknown_ops)) return pass_model.failureExceeding(
+                error.IllegalOperation,
+                work_op,
+                "legalizing within the conversion's iteration limit",
+                .{ .bound = "conversion iterations", .limit = max_iterations, .in_use = iterations, .request = 1 },
+            );
         }
     }
 
@@ -671,7 +674,6 @@ const GreedyRewriteTermination = enum {
 pub const GreedyRewriteResult = struct {
     termination: Termination,
     changed: bool = false,
-    /// Traversals begun, including the converging or interrupted traversal.
     iterations: u32 = 0,
     rewrites: u32 = 0,
 
@@ -714,8 +716,9 @@ fn GreedyRewriteWalk(comptime PatternSource: type) type {
                 return .interrupt;
             }
             if (!op.createdBefore(self.creation_boundary)) return .skip;
-            if (self.rewriter.isScheduledForErase(op)) return .advance;
+            if (self.rewriter.isScheduledForErase(op)) return .skip;
 
+            const before = op.prev_op;
             if (self.source.applyFirstMatchingPattern(op, self.rewriter)) {
                 self.changed = true;
                 self.rewrites.* += 1;
@@ -723,8 +726,25 @@ fn GreedyRewriteWalk(comptime PatternSource: type) type {
                     self.limit_reached = true;
                     return .interrupt;
                 }
+                if (self.rewriter.isScheduledForErase(op)) {
+                    return if (self.reach(op, before)) .skip else .interrupt;
+                }
             }
             return .advance;
+        }
+
+        fn reach(self: *Self, op: *ir.Operation, before: ?*ir.Operation) bool {
+            const block = op.parent_block orelse return true;
+            var placed: ?*ir.Operation = if (before) |earlier|
+                earlier.next_op
+            else
+                @ptrCast(@alignCast(block.operations.head));
+            while (placed) |moved| {
+                if (moved == op) return true;
+                placed = moved.next_op;
+                if (!self.apply(moved)) return false;
+            }
+            return true;
         }
 
         fn apply(self: *Self, op: *ir.Operation) bool {
@@ -770,50 +790,156 @@ pub fn applyPatternsGreedilyFromSource(
     const rewrite_limit = if (config.max_rewrites == 0) std.math.maxInt(u32) else config.max_rewrites;
 
     var result = GreedyRewriteResult{ .termination = .iteration_limit };
+    var waiting: Waiting = .{};
+    defer waiting.deinit(allocator);
 
     while (result.iterations < iteration_limit) {
         result.iterations += 1;
+        if (!sweepGreedily(Walk, allocator, ir_ctx, root_op, source, config, rewrite_limit, &result, &waiting)) {
+            return result;
+        }
+        if (!revisitWaiting(allocator, ir_ctx, root_op, source, rewrite_limit, &result, &waiting)) {
+            return result;
+        }
+        if (result.termination == .converged) return result;
+    }
+
+    return result;
+}
+
+fn sweepGreedily(
+    comptime Walk: type,
+    allocator: std.mem.Allocator,
+    ir_ctx: *ir.Context,
+    root_op: *ir.Operation,
+    source: anytype,
+    config: GreedyRewriteConfig,
+    rewrite_limit: u32,
+    result: *GreedyRewriteResult,
+    waiting: *Waiting,
+) bool {
+    var rewrite_storage = GreedyRewriteIterationStorage.init(allocator);
+    var rewriter = rewrite.PatternRewriter.init(rewrite_storage.allocator(), ir_ctx);
+    defer rewriter.deinit();
+    defer rewriter.finalize(root_op);
+
+    const process_new_ops = config.strictness == .existing_and_new_ops;
+    var walk = Walk{
+        .source = source,
+        .rewriter = &rewriter,
+        .creation_boundary = ir_ctx.operationCreationBoundary(),
+        .rewrite_limit = rewrite_limit,
+        .rewrites = &result.rewrites,
+    };
+    if (!walk.apply(root_op)) {
+        walk.assertInterrupted();
+        result.changed = result.changed or walk.changed;
+        result.termination = if (walk.limit_reached) .rewrite_limit else .invalid_context;
+        return false;
+    }
+
+    if (process_new_ops) {
+        var created_index: usize = 0;
+        while (created_index < rewriter.created_ops.items.len) : (created_index += 1) {
+            walk.creation_boundary = ir_ctx.operationCreationBoundary();
+            if (!walk.apply(rewriter.created_ops.items[created_index])) {
+                walk.assertInterrupted();
+                result.changed = result.changed or walk.changed;
+                result.termination = if (walk.limit_reached) .rewrite_limit else .invalid_context;
+                return false;
+            }
+        }
+    }
+
+    result.changed = result.changed or walk.changed;
+    if (!walk.changed) result.termination = .converged;
+    waiting.collect(allocator, &rewriter);
+    return true;
+}
+
+fn revisitWaiting(
+    allocator: std.mem.Allocator,
+    ir_ctx: *ir.Context,
+    root_op: *ir.Operation,
+    source: anytype,
+    rewrite_limit: u32,
+    result: *GreedyRewriteResult,
+    waiting: *Waiting,
+) bool {
+    while (waiting.count() > 0) {
         var rewrite_storage = GreedyRewriteIterationStorage.init(allocator);
         var rewriter = rewrite.PatternRewriter.init(rewrite_storage.allocator(), ir_ctx);
         defer rewriter.deinit();
         defer rewriter.finalize(root_op);
 
-        const process_new_ops = config.strictness == .existing_and_new_ops;
-        var walk = Walk{
-            .source = source,
-            .rewriter = &rewriter,
-            .creation_boundary = ir_ctx.operationCreationBoundary(),
-            .rewrite_limit = rewrite_limit,
-            .rewrites = &result.rewrites,
-        };
-        if (!walk.apply(root_op)) {
-            walk.assertInterrupted();
-            result.changed = result.changed or walk.changed;
-            result.termination = if (walk.limit_reached) .rewrite_limit else .invalid_context;
-            return result;
-        }
-
-        if (process_new_ops) {
-            var created_index: usize = 0;
-            while (created_index < rewriter.created_ops.items.len) : (created_index += 1) {
-                walk.creation_boundary = ir_ctx.operationCreationBoundary();
-                if (!walk.apply(rewriter.created_ops.items[created_index])) {
-                    walk.assertInterrupted();
-                    result.changed = result.changed or walk.changed;
-                    result.termination = if (walk.limit_reached) .rewrite_limit else .invalid_context;
-                    return result;
-                }
+        var index = waiting.count();
+        while (index > 0) {
+            index -= 1;
+            const op = waiting.at(index);
+            if (nestsWithScheduled(&rewriter, op)) continue;
+            if (!source.applyFirstMatchingPattern(op, &rewriter)) continue;
+            result.changed = true;
+            result.rewrites += 1;
+            if (result.rewrites >= rewrite_limit) {
+                result.termination = .rewrite_limit;
+                waiting.clear();
+                return false;
             }
         }
+        waiting.clear();
+        waiting.collect(allocator, &rewriter);
+    }
+    return true;
+}
 
-        result.changed = result.changed or walk.changed;
-        if (!walk.changed) {
-            result.termination = .converged;
-            return result;
-        }
+const Waiting = struct {
+    const inline_capacity = 64;
+
+    held: [inline_capacity]*ir.Operation = undefined,
+    held_count: usize = 0,
+    spilled: std.ArrayListUnmanaged(*ir.Operation) = .empty,
+
+    fn deinit(self: *Waiting, allocator: std.mem.Allocator) void {
+        self.spilled.deinit(allocator);
     }
 
-    return result;
+    fn count(self: *const Waiting) usize {
+        return self.held_count + self.spilled.items.len;
+    }
+
+    fn at(self: *const Waiting, index: usize) *ir.Operation {
+        if (index < self.held_count) return self.held[index];
+        return self.spilled.items[index - self.held_count];
+    }
+
+    fn clear(self: *Waiting) void {
+        self.held_count = 0;
+        self.spilled.clearRetainingCapacity();
+    }
+
+    fn collect(
+        self: *Waiting,
+        allocator: std.mem.Allocator,
+        rewriter: *const rewrite.PatternRewriter,
+    ) void {
+        for (rewriter.ops_to_erase.items) |erased| {
+            const parent = erased.getParentOp() orelse continue;
+            if (self.count() > 0 and self.at(self.count() - 1) == parent) continue;
+            if (self.held_count < inline_capacity) {
+                self.held[self.held_count] = parent;
+                self.held_count += 1;
+            } else {
+                self.spilled.append(allocator, parent) catch return;
+            }
+        }
+    }
+};
+
+fn nestsWithScheduled(rewriter: *const rewrite.PatternRewriter, op: *ir.Operation) bool {
+    for (rewriter.ops_to_erase.items) |erased| {
+        if (op.isAncestor(erased) or erased.isAncestor(op)) return true;
+    }
+    return false;
 }
 
 fn checkGreedyEraseIterationStorage(
@@ -824,7 +950,7 @@ fn checkGreedyEraseIterationStorage(
     expected_failure: bool,
 ) !void {
     const testing = std.testing;
-    const test_dialect = @import("../dialects/fixture/root.zig");
+    const test_dialect = @import("dialects_fixture");
 
     var arena = alloc_arena.Arena.init(testing.allocator);
     defer arena.deinit();
@@ -954,7 +1080,7 @@ fn checkGreedyTermination(
         .iterations = iterations,
         .rewrites = rewrites,
     };
-    const fixture = @import("../dialects/fixture/root.zig");
+    const fixture = @import("dialects_fixture");
     const allocator = std.testing.allocator;
     var context = try ir.Context.init(allocator, ir.Context.Limits.testing);
     defer context.deinit(allocator);

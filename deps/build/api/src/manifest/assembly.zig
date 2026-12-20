@@ -1,6 +1,3 @@
-//! Restricted standalone assembly closure, not instruction correctness. The caller
-//! binds these same bytes to committed origin, Linux, the pinned integrated assembler
-//! and an effective configuration without external macros or extra assembly flags.
 const std = @import("std");
 
 pub const maximum_source_bytes = 64 * 1024;
@@ -9,8 +6,6 @@ pub const maximum_lines = 4096;
 pub const maximum_definitions = 16;
 pub const maximum_conditional_depth = 8;
 pub const maximum_tokens_per_line = 256;
-/// Every token consumes at least one source byte. Lookup work counts definition
-/// comparisons, with room for checking both a token's role and its numeric value.
 pub const maximum_token_work = maximum_source_bytes;
 pub const maximum_macro_work = maximum_token_work * maximum_definitions * 2;
 pub const maximum_constant = std.math.maxInt(u32);
@@ -29,9 +24,6 @@ pub const Error = error{
     CompilerAssemblyWorkExceeded,
 };
 
-/// No allocation, recursion, preprocessing, file access or source rewriting.
-/// LF terminates a line; a final LF does not create an extra empty line.
-/// Comments, strings and line continuations are outside this restricted grammar.
 pub fn validate(bytes: []const u8, arch: std.Target.Cpu.Arch) Error!void {
     if (arch != .x86_64 and arch != .aarch64)
         return error.UnqualifiedCompilerAssemblyInputs;
@@ -98,15 +90,10 @@ const State = struct {
     definition_count: usize = 0,
     conditionals: [maximum_conditional_depth]Conditional = undefined,
     depth: usize = 0,
-    /// Four combinations of (__MACH__, __clang__), including inactive Linux
-    /// branches. A numeric use must have a prior definition on every reaching
-    /// combination. Duplicate definitions are refused even in disjoint branches.
     branches: u4 = 0b1111,
     token_work: usize = 0,
     macro_work: usize = 0,
 
-    /// Refuses comments, quotes, splices, semicolons, CR, NUL, non-ASCII and
-    /// alternate CPP spellings before any token can take a statement role.
     fn tokenize(self: *State, line_bytes: []const u8, output: *[maximum_tokens_per_line][]const u8) Error!usize {
         std.debug.assert(line_bytes.len <= maximum_line_bytes);
         var count: usize = 0;
@@ -139,8 +126,6 @@ const State = struct {
         return count;
     }
 
-    /// CPP sees the identifier after "." too. No numeric definition may take
-    /// an assembler directive, instruction, register or label role.
     fn line(self: *State, tokens: []const []const u8) Error!void {
         var cursor: Cursor = .{ .tokens = tokens };
         const first = try cursor.take();
@@ -195,8 +180,6 @@ const State = struct {
         self.branches &= selected;
     }
 
-    /// Object replacement lists are literal-only: no aliases, recursive
-    /// expansion, calls, token paste, stringification or statement tokens.
     fn define(self: *State, cursor: *Cursor) Error!void {
         const name = try cursor.take();
         try self.plain(name);
@@ -445,7 +428,6 @@ fn oneOf(value: []const u8, choices: []const []const u8) bool {
     return false;
 }
 
-/// Decimal or hex only, without octal, suffixes, floats or digit separators.
 fn literal(text: []const u8) Error!i64 {
     if (text.len == 0 or !std.ascii.isDigit(text[0])) return error.UnqualifiedCompilerAssemblySyntax;
     const hex = std.mem.startsWith(u8, text, "0x") or std.mem.startsWith(u8, text, "0X");
@@ -469,8 +451,6 @@ fn signedLiteral(cursor: *Cursor) Error!i64 {
     return if (negative) -value else if (complement) ~value else value;
 }
 
-const testing = std.testing;
-
 const TestSource = struct {
     bytes: [maximum_source_bytes + 1]u8 = undefined,
     len: usize = 0,
@@ -486,7 +466,6 @@ const TestSource = struct {
     }
 };
 
-/// Exact retained amd64 test input, including its final LF.
 const saved_amd64 =
     \\#ifdef __MACH__
     \\.global _mp_setjmp
@@ -584,7 +563,6 @@ const saved_amd64 =
     \\
 ;
 
-/// Exact retained arm64 test input, including its final LF.
 const saved_arm64 =
     \\.align 2
     \\.global mp_setjmp

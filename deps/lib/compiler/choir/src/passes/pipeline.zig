@@ -238,7 +238,7 @@ fn noopPass(_: *pass_mod.PassContext) pass_mod.PassResult {
 }
 
 const test_pass = pass_mod.Pass{
-    .name = "choir-pipeline-test-pass",
+    .name = .of("choir-pipeline-test-pass"),
     .description = "test pass for pipeline registry",
     .run_fn = noopPass,
 };

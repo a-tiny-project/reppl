@@ -217,25 +217,33 @@ fn getOrCreateDialectObject(
     return .{ .dialect = dialect, .created = true };
 }
 
+const ResourceSchemas = @import("schema").ResourceSchemas;
+
 const FakeContext = struct {
+    resource_schemas: ResourceSchemas,
     allocator: std.mem.Allocator,
     dialect_registry: dialects.DialectRegistry,
     freeze_policy: freeze_ctx.Policy = freeze_ctx.Policy.init(),
     multithreaded: bool = false,
+    dialect_load_transactions: struct { items: []const u8 } = .{ .items = &.{} },
 
     pub const Error = error{
         ContextFrozen,
         ContextMutationDuringMultithreadedExecution,
     } || std.mem.Allocator.Error;
 
-    fn init(allocator: std.mem.Allocator) FakeContext {
+    fn init(allocator: std.mem.Allocator) !FakeContext {
+        const resource_schemas = try ResourceSchemas.init(allocator, .{ .entries = 0, .name_bytes = 0 });
+        errdefer resource_schemas.deinit(allocator);
         return .{
+            .resource_schemas = resource_schemas,
             .allocator = allocator,
-            .dialect_registry = dialects.DialectRegistry.init(allocator, allocator),
+            .dialect_registry = try dialects.DialectRegistry.init(allocator, allocator),
         };
     }
 
     fn deinit(self: *FakeContext) void {
+        self.resource_schemas.deinit(self.allocator);
         self.dialect_registry.deinit(self.allocator, self.allocator, self.allocator);
     }
 

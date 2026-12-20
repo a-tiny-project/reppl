@@ -7,6 +7,8 @@ const proc_pid_vnodepathinfo: c_int = 9;
 const ctl_kern: c_int = 1;
 const kern_procargs2: c_int = 49;
 const process_zombie: u32 = 5;
+const proc_pgrp_only: u32 = 2;
+const proc_ppid_only: u32 = 6;
 const max_path_bytes: usize = 1024;
 const rusage_info_v2: c_int = 2;
 
@@ -35,7 +37,6 @@ const ProcBsdInfo = extern struct {
     start_microseconds: u64,
 };
 
-/// `struct rusage_info_v2` from <sys/resource.h>.
 const RusageInfo = extern struct {
     uuid: [16]u8,
     user_time: u64,
@@ -104,11 +105,7 @@ const ProcVnodePathInfo = extern struct {
 };
 
 extern "c" fn proc_listallpids(buffer: ?*anyopaque, size: c_int) c_int;
-extern "c" fn proc_listchildpids(
-    pid: types.ProcessId,
-    buffer: ?*anyopaque,
-    size: c_int,
-) c_int;
+extern "c" fn proc_listpids(kind: u32, typeinfo: u32, buffer: ?*anyopaque, size: c_int) c_int;
 extern "c" fn proc_pidinfo(
     pid: types.ProcessId,
     flavor: c_int,
@@ -117,6 +114,9 @@ extern "c" fn proc_pidinfo(
     size: c_int,
 ) c_int;
 extern "c" fn proc_pid_rusage(pid: types.ProcessId, flavor: c_int, buffer: *RusageInfo) c_int;
+extern "c" fn proc_pidpath(pid: types.ProcessId, buffer: [*]u8, size: u32) c_int;
+
+const proc_pidpathinfo_maxsize = 4 * 1024;
 
 const ArgumentsPart = enum {
     command,
@@ -143,24 +143,37 @@ pub fn children(
     pid: types.ProcessId,
     storage: []types.ProcessId,
 ) types.Error![]types.ProcessId {
+    return listMatching(proc_ppid_only, pid, storage);
+}
+
+pub fn groupMembers(
+    group_id: types.ProcessId,
+    storage: []types.ProcessId,
+) types.Error![]types.ProcessId {
+    return listMatching(proc_pgrp_only, group_id, storage);
+}
+
+fn listMatching(
+    kind: u32,
+    key: types.ProcessId,
+    storage: []types.ProcessId,
+) types.Error![]types.ProcessId {
     const byte_count = std.math.mul(usize, storage.len, @sizeOf(types.ProcessId)) catch
         return error.BufferTooSmall;
     if (byte_count > std.math.maxInt(c_int)) return error.BufferTooSmall;
     if (storage.len == 0) return error.BufferTooSmall;
     std.c._errno().* = 0;
-    const count = proc_listchildpids(pid, @ptrCast(storage.ptr), @intCast(byte_count));
-    if (count < 0) return systemFailure();
-    if (count == 0 and std.c._errno().* != 0) return systemFailure();
-    if (@as(usize, @intCast(count)) >= storage.len) return error.BufferTooSmall;
-    return compactPids(storage[0..@intCast(count)]);
+    const filled = proc_listpids(kind, @bitCast(key), @ptrCast(storage.ptr), @intCast(byte_count));
+    if (filled < 0) return systemFailure();
+    if (filled == 0 and std.c._errno().* != 0) return systemFailure();
+    const count = @as(usize, @intCast(filled)) / @sizeOf(types.ProcessId);
+    if (count >= storage.len) return error.BufferTooSmall;
+    return compactPids(storage[0..count]);
 }
 
 pub fn info(pid: types.ProcessId) types.Error!types.Info {
     if (pid <= 0) return error.ProcessNotFound;
     const bsd = try bsdInfo(pid);
-    // The physical footprint counts the process's dirty private pages,
-    // compressed ones included, and leaves out clean pages it shares with
-    // other processes, such as a memory-mapped file.
     var usage: RusageInfo = undefined;
     const footprint: ?u64 = if (proc_pid_rusage(pid, rusage_info_v2, &usage) == 0)
         usage.physical_footprint
@@ -187,16 +200,45 @@ pub fn group(pid: types.ProcessId) types.Error!types.ProcessId {
 }
 
 pub fn exists(pid: types.ProcessId) types.Error!bool {
+    if (pid <= 0) return false;
     _ = bsdInfo(pid) catch |err| switch (err) {
-        error.ProcessNotFound => return false,
+        error.ProcessNotFound => return entryRemains(pid),
         else => return err,
     };
     return true;
 }
 
+fn entryRemains(pid: types.ProcessId) types.Error!bool {
+    std.debug.assert(pid > 0);
+    if (std.c.kill(pid, @fromBackingInt(@intCast(0))) == 0) return true;
+    return switch (std.c.errno(-1)) {
+        .SRCH => false,
+        .PERM => true,
+        else => error.QueryFailed,
+    };
+}
+
 pub fn exitDescriptor(pid: types.ProcessId) types.Error!types.Descriptor {
-    _ = pid;
-    return error.UnsupportedPlatform;
+    if (pid <= 0) return error.ProcessNotFound;
+    const queue = std.c.kqueue();
+    if (queue < 0) return error.QueryFailed;
+    const change = [1]std.c.Kevent{.{
+        .ident = @intCast(pid),
+        .filter = std.c.EVFILT.PROC,
+        .flags = std.c.EV.ADD,
+        .fflags = std.c.NOTE.EXIT,
+        .data = 0,
+        .udata = 0,
+    }};
+    var none: [0]std.c.Kevent = .{};
+    if (std.c.kevent(queue, &change, 1, &none, 0, null) == 0) return queue;
+    const failure = std.c.errno(@as(c_int, -1));
+    _ = std.c.close(queue);
+    return switch (failure) {
+        .SRCH => error.ProcessNotFound,
+        .PERM, .ACCES => error.PermissionDenied,
+        else => error.QueryFailed,
+    };
 }
 
 pub fn name(pid: types.ProcessId, storage: []u8) types.Error![]const u8 {
@@ -242,6 +284,14 @@ pub fn cwd(pid: types.ProcessId, storage: []u8) types.Error![]const u8 {
     const value = std.mem.sliceTo(paths.current.path[0..], 0);
     if (value.len == 0) return error.InvalidData;
     return copyText(storage, value);
+}
+
+pub fn executable(pid: types.ProcessId, storage: []u8) types.Error![]const u8 {
+    if (pid <= 0) return error.ProcessNotFound;
+    var path: [proc_pidpathinfo_maxsize]u8 = undefined;
+    const count = proc_pidpath(pid, &path, path.len);
+    if (count <= 0) return systemFailure();
+    return copyText(storage, path[0..@intCast(count)]);
 }
 
 pub fn command(pid: types.ProcessId, storage: []u8) types.Error![]const u8 {

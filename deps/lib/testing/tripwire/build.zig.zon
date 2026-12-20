@@ -1,0 +1,15 @@
+.{
+    .name = .tripwire,
+    .version = "26.6.2",
+    .fingerprint = 0x71d9d9757ea6e765,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .build_api = .{ .path = "../../../build/api" },
+        .sys = .{ .path = "../../base/sys" },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "build",
+    },
+}

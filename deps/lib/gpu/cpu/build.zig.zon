@@ -1,0 +1,18 @@
+.{
+    .name = .gpu_cpu,
+    .version = "26.11.0",
+    .fingerprint = 0x3fc259a3fd477a6e,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .build_api = .{ .path = "../../../build/api" },
+        .choir_load = .{ .path = "../../compiler/choir/load" },
+        .gpu_abi = .{ .path = "../abi" },
+        .gpu_core = .{ .path = "../core" },
+        .tldr = .{ .path = "../../compiler/tldr" },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}

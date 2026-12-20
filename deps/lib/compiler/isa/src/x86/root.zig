@@ -3,6 +3,8 @@ const form = @import("form.zig");
 const instruction = @import("instruction.zig");
 const operand = @import("operand.zig");
 
+pub const spec = @import("spec/root.zig");
+
 pub const Access = form.Access;
 pub const AddressKind = form.AddressKind;
 pub const Diagnostic = form.Diagnostic;

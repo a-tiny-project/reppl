@@ -5,8 +5,6 @@ pub const maximum_compiles = manifest.model.maximum_compiles;
 pub const maximum_depth = 64;
 pub const maximum_references = manifest.model.maximum_references;
 
-/// One immutable view after attachment isolates every participating compiler.
-/// Dense IDs follow compiler discovery, sorted imports and original link slots.
 pub const Plan = struct {
     build: *std.Build,
     excluded: []const *std.Build.Module,
@@ -98,8 +96,6 @@ pub const Plan = struct {
         }
     }
 
-    /// White/gray/black traversal uses at most64 stack frames, before the
-    /// generator adds any output dependency. Module import cycles are separate.
     pub fn checkCycles(self: *Plan) !void {
         var colors: [maximum_compiles]u2 = @splat(0);
         const Frame = struct { node: usize, next: usize = 0 };
@@ -137,10 +133,6 @@ fn less(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.lessThan(u8, a, b);
 }
 
-/// Maker clears per-file C flags before each assembly input. Module macros are
-/// rejected across the whole local closure. The pinned compiler consumes these
-/// native-path variables through NativePaths, never as arbitrary Clang flags.
-/// Foreign capture subsequently retains every admitted path and invocation value.
 fn assemblyEnvironment(b: *std.Build) !void {
     var present = false;
     var bytes: usize = 0;

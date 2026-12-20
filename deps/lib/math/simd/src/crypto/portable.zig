@@ -1,51 +1,31 @@
-//! Portable lowering of the crypto operations, in software with masks in
-//! place of branches and no table lookups, so it takes the same time for
-//! every input. The AES operations run byte at a time with the semantics of
-//! x86 AES-NI, computing each S-box entry as a GF(2^8) inverse followed by
-//! the affine map. Carryless multiplication adds a shifted copy of one factor
-//! for each set bit of the other, 64 steps per product. Targets without a
-//! family's instructions use it, comptime evaluation uses it, and the
-//! hardware lowerings are tested against it.
-
 const std = @import("std");
 const block = @import("block.zig");
 
-/// AESENC on every block: ShiftRows, SubBytes and MixColumns, then the round
-/// key added.
 pub fn aesRound(comptime D: type, state: D.Vector, round_key: D.Vector) D.Vector {
     block.validate(D, u8);
     return addRoundKey(D, mixColumns(D, shiftSubBytes(D, state, false), false), round_key);
 }
 
-/// AESENCLAST on every block: ShiftRows and SubBytes, then the round key
-/// added.
 pub fn aesLastRound(comptime D: type, state: D.Vector, round_key: D.Vector) D.Vector {
     block.validate(D, u8);
     return addRoundKey(D, shiftSubBytes(D, state, false), round_key);
 }
 
-/// AESDEC on every block: InvShiftRows, InvSubBytes and InvMixColumns, then
-/// the round key added.
 pub fn aesRoundInv(comptime D: type, state: D.Vector, round_key: D.Vector) D.Vector {
     block.validate(D, u8);
     return addRoundKey(D, mixColumns(D, shiftSubBytes(D, state, true), true), round_key);
 }
 
-/// AESDECLAST on every block: InvShiftRows and InvSubBytes, then the round
-/// key added.
 pub fn aesLastRoundInv(comptime D: type, state: D.Vector, round_key: D.Vector) D.Vector {
     block.validate(D, u8);
     return addRoundKey(D, shiftSubBytes(D, state, true), round_key);
 }
 
-/// AESIMC on every block: InvMixColumns alone.
 pub fn aesInvMixColumns(comptime D: type, state: D.Vector) D.Vector {
     block.validate(D, u8);
     return mixColumns(D, state, true);
 }
 
-/// AESKEYGENASSIST on every block: SubWord of words 1 and 3, each followed by
-/// its rotation with `rcon` added to the rotated word's low byte.
 pub fn aesKeyGenAssist(comptime D: type, comptime rcon: u8, value: D.Vector) D.Vector {
     block.validate(D, u8);
     const input: [D.lane_count]u8 = value;
@@ -61,12 +41,10 @@ pub fn aesKeyGenAssist(comptime D: type, comptime rcon: u8, value: D.Vector) D.V
     return result;
 }
 
-/// The carryless product of the lower u64 lanes of each 128-bit block.
 pub fn clMulLower(comptime D: type, a: D.Vector, b: D.Vector) D.Vector {
     return clMul(D, a, b, 0);
 }
 
-/// The carryless product of the upper u64 lanes of each 128-bit block.
 pub fn clMulUpper(comptime D: type, a: D.Vector, b: D.Vector) D.Vector {
     return clMul(D, a, b, 1);
 }

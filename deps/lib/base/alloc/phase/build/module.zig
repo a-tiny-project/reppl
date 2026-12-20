@@ -17,11 +17,6 @@ pub fn capacityRegistered(
     return module;
 }
 
-/// `observer` selects the Stardust observer root when its source is present
-/// and the silent root otherwise. The package manifest omits the Stardust
-/// root from `.paths`, so released sources never name `@stardustClaim`.
-/// The probe and selected module use the same source root. The directory
-/// dependency reruns configuration when the file appears or goes.
 pub fn observer(
     b: *std.Build,
     policy: build_api.ModuleOptions,
@@ -70,8 +65,6 @@ pub fn capacityTestModule(
     }));
 }
 
-/// `capacity_metadata` is the typed capacity fixture that its tests and the
-/// Stardust metadata fixtures compile.
 pub fn metadataRegistered(
     b: *std.Build,
     options: build_api.ModuleOptions,

@@ -7,7 +7,6 @@ pub const Configuration = struct {
     optimize: std.builtin.OptimizeMode,
     test_filters: []const []const u8,
     observe_allocations: bool,
-    browserish: bool,
     wasm_node_path: []const u8 = "",
     wasm_node_version: []const u8 = "",
 };
@@ -22,7 +21,6 @@ pub fn configure(b: *std.Build) Configuration {
         @panic("wasm qualification needs both Node path and version");
     if (node_path.len != 0) {
         if (!std.fs.path.isAbsolute(node_path)) @panic("wasm qualification needs an absolute Node path");
-        // The merged filters also carry discovery names, so judge the requested set.
         const requested = build_api.testFilters(b);
         if (requested.len != 0 and !(requested.len == 2 and
             ((std.mem.eql(u8, requested[0], "WASM") and std.mem.eql(u8, requested[1], "wasm")) or
@@ -39,14 +37,11 @@ pub fn configure(b: *std.Build) Configuration {
         .optimize = optimize,
         .test_filters = test_filters,
         .observe_allocations = observe_allocations,
-        .browserish = isBrowserish(target.result),
         .wasm_node_path = node_path,
         .wasm_node_version = node_version,
     };
 }
 
-/// Returns `configuration` retargeted to the profiling policy, which never builds the browser
-/// system module.
 pub fn profilingConfiguration(
     configuration: Configuration,
     policy: build_api.ModuleOptions,
@@ -54,7 +49,6 @@ pub fn profilingConfiguration(
     var result = configuration;
     result.target = policy.target;
     result.optimize = policy.optimize;
-    result.browserish = false;
     return result;
 }
 
@@ -63,7 +57,6 @@ pub fn resolveRequested(b: *std.Build, configuration: Configuration) module.Inpu
     node_options.addOption([]const u8, "path", configuration.wasm_node_path);
     node_options.addOption([]const u8, "version", configuration.wasm_node_version);
     const wasm_node_options = node_options.createModule();
-    // Its own module, so the qualification runners share the tests' records.
     const wasm_census = b.createModule(.{
         .root_source_file = b.path("src/backends/wasm/fixture/census.zig"),
         .imports = &.{.{ .name = "wasm_node_options", .module = wasm_node_options }},
@@ -83,23 +76,18 @@ pub fn resolveRequested(b: *std.Build, configuration: Configuration) module.Inpu
         configuration.observe_allocations,
     ).module("alloc_fixed");
     build_api.requireImport(fixed, "alloc_observe", alloc_observe);
-    const sys = b.dependency("sys", .{
-        .target = configuration.target,
-        .optimize = configuration.optimize,
-    });
     const pretty = b.dependency("pretty_core", .{
         .target = configuration.target,
         .optimize = configuration.optimize,
     });
-    const sys_module = sys.module(if (configuration.browserish) "sys_no_libc" else "sys");
     return .{
         .wasm_node_options = wasm_node_options,
         .wasm_census = wasm_census,
-        // Its own module, so dev runs the same fixture without sharing a file.
         .wasm_node = b.createModule(.{
             .root_source_file = b.path("src/backends/wasm/fixture/root.zig"),
+            .target = configuration.target,
+            .optimize = configuration.optimize,
             .imports = &.{
-                .{ .name = "sys", .module = sys_module },
                 .{ .name = "wasm_census", .module = wasm_census },
                 .{ .name = "wasm_node_options", .module = wasm_node_options },
             },
@@ -115,6 +103,10 @@ pub fn resolveRequested(b: *std.Build, configuration: Configuration) module.Inpu
             .target = configuration.target,
             .optimize = configuration.optimize,
         }).module("gpu_abi"),
+        .choir_load = b.dependency("choir_load", .{
+            .target = configuration.target,
+            .optimize = configuration.optimize,
+        }).module("choir_load"),
         .pretty = pretty.module("pretty"),
         .isa = b.dependency("isa", .{
             .target = configuration.target,
@@ -124,7 +116,10 @@ pub fn resolveRequested(b: *std.Build, configuration: Configuration) module.Inpu
             .target = configuration.target,
             .optimize = configuration.optimize,
         }).module("simd"),
-        .sys = sys_module,
+        .image = b.dependency("tldr_image", .{
+            .target = configuration.target,
+            .optimize = configuration.optimize,
+        }).module("tldr_image"),
     };
 }
 
@@ -164,8 +159,4 @@ fn fixedDependency(
         .optimize = optimize,
         .@"observe-allocations" = true,
     });
-}
-
-fn isBrowserish(target: std.Target) bool {
-    return target.cpu.arch.isWasm() and target.os.tag == .freestanding;
 }

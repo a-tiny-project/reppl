@@ -1,8 +1,7 @@
 const std = @import("std");
 const revision = @import("root.zig").revision;
-const bytecode = @import("../bytecode/root.zig");
+const bytecode = @import("bytecode");
 
-/// A retained view owns only immutable bytes and bytecode lookup metadata.
 pub const Image = opaque {
     pub fn create(
         allocator: std.mem.Allocator,

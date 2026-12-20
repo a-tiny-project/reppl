@@ -6,11 +6,7 @@ pub const maximum_compiles = 64;
 pub const maximum_modules = 512;
 pub const maximum_references = 4096;
 pub const maximum_graph_bytes = 4 * 1024 * 1024;
-/// Maximum link expansions along one logical input path, including ancestors.
 pub const maximum_symlink_depth: u32 = 32;
-/// The encoded length of a directory alias. No file reaches it, because a
-/// file's length is at most `maximum_file_bytes`, so a reader that does not
-/// know aliases refuses the record as an oversized file.
 pub const alias_length: u64 = std.math.maxInt(u64);
 pub const maximum_manifest_bytes: u32 = 16 * 1024 * 1024;
 pub const maximum_path_bytes: u32 = 4096;
@@ -31,8 +27,6 @@ pub const Request = struct {
     compilation: bool = false,
 };
 
-/// Foreign bytes are identified by complete per-input SHA-256 records.
-/// The resulting manifest is an owner product compared as exact bytes.
 pub const Entry = struct {
     path: []const u8,
     pinned_source: []const u8,
@@ -41,13 +35,8 @@ pub const Entry = struct {
     kind: Kind = .file,
 };
 
-/// An alias is a directory link that re-enters a directory open on the walk.
-/// Its logical path names the directory whose canonical pinned path is
-/// `pinned_source`, whose files carry their own entries. It holds no bytes.
 pub const Kind = enum { file, alias };
 
-/// Physical keys borrow canonical pinned paths from the capture or schema owner.
-/// A null key preserves per-entry accounting for unpinned and generated inputs.
 pub const ByteCounter = struct {
     const Identity = struct {
         byte_length: u64,
@@ -106,7 +95,6 @@ pub const ByteCounter = struct {
         self.logical_count += 1;
     }
 
-    /// An alias is metadata: it takes an entry and no foreign bytes.
     pub fn alias(self: *ByteCounter) !void {
         std.debug.assert(self.logical_count <= maximum_entries);
         if (self.logical_count == maximum_entries) return error.CompilerInputCountExceeded;
@@ -191,7 +179,6 @@ pub fn encode(allocator: std.mem.Allocator, entries: []const Entry) ![]u8 {
     return output.toOwnedSlice();
 }
 
-/// Returned fields borrow the validated byte string; only the entry array is allocated.
 pub fn decode(allocator: std.mem.Allocator, bytes: []const u8) ![]Entry {
     if (bytes.len > maximum_manifest_bytes) return error.CompilerManifestTooLarge;
     var reader = std.Io.Reader.fixed(bytes);

@@ -15,8 +15,8 @@ pub fn write(writer: *Writer, value: model.CallSite) serialization.SerializeErro
     try writer.writeString(value.runtime_import);
     try writer.writeInt(u64, value.callee.value);
     try writer.writeString(value.callee_export);
-    try serialization.source.writeBoundaryIds(writer, value.inputs);
-    try serialization.source.writeBoundaryIds(writer, value.outputs);
+    try serialization.source.writePorts(writer, value.inputs);
+    try serialization.source.writePorts(writer, value.outputs);
     try writer.writeInt(u32, value.abi_version);
     try serialization.provenance.write(writer, value.provenance);
 }
@@ -32,9 +32,9 @@ pub fn read(
     const runtime_import = try reader.readString();
     const callee = source.FragmentId{ .value = try reader.readInt(u64) };
     const callee_export = try reader.readString();
-    const inputs = try serialization.source.readBoundaryIds(allocator, reader);
+    const inputs = try serialization.source.readPorts(allocator, reader);
     errdefer allocator.free(inputs);
-    const outputs = try serialization.source.readBoundaryIds(allocator, reader);
+    const outputs = try serialization.source.readPorts(allocator, reader);
     errdefer allocator.free(outputs);
     const abi_version = try reader.readInt(u32);
     const provenance = try serialization.provenance.read(reader);

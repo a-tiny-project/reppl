@@ -26,6 +26,7 @@ pub const NSEventTypeRightMouseDragged: apple.foundation.NSUInteger = 7;
 pub const NSEventTypeKeyDown: apple.foundation.NSUInteger = 10;
 pub const NSEventTypeKeyUp: apple.foundation.NSUInteger = 11;
 pub const NSEventTypeFlagsChanged: apple.foundation.NSUInteger = 12;
+pub const NSEventTypeApplicationDefined: apple.foundation.NSUInteger = 15;
 pub const NSEventTypeScrollWheel: apple.foundation.NSUInteger = 22;
 pub const NSEventTypeOtherMouseDown: apple.foundation.NSUInteger = 25;
 pub const NSEventTypeOtherMouseUp: apple.foundation.NSUInteger = 26;
@@ -36,6 +37,7 @@ pub const NSEventModifierFlagShift: apple.foundation.NSUInteger = 1 << 17;
 pub const NSEventModifierFlagControl: apple.foundation.NSUInteger = 1 << 18;
 pub const NSEventModifierFlagOption: apple.foundation.NSUInteger = 1 << 19;
 pub const NSEventModifierFlagCommand: apple.foundation.NSUInteger = 1 << 20;
+pub const NSEventModifierFlagFunction: apple.foundation.NSUInteger = 1 << 23;
 
 pub const NSWindowStyleMaskTitled: apple.foundation.NSUInteger = 1 << 0;
 pub const NSWindowStyleMaskClosable: apple.foundation.NSUInteger = 1 << 1;

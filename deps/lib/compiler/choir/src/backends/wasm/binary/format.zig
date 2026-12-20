@@ -1,4 +1,3 @@
-const std = @import("std");
 const binary = @import("root.zig");
 
 pub fn writeHeader(out: anytype) !void {

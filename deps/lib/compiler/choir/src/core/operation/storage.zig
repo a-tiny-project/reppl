@@ -214,11 +214,6 @@ pub fn PoolAllocator(
         second: SecondPool = .{},
         third: ThirdPool = .{},
         fourth: FourthPool = .{},
-        /// How many times storage outside the four classes has been handed back to `backing`,
-        /// by a free, a resize or a remap. A pool slot is only ever reused as a slot of its own
-        /// class, so an address that held an operation's header there holds a header or a free
-        /// slot from then on. Storage handed back to `backing` may be reused under any layout.
-        /// While this count stands still, no address that held a header has stopped being one.
         backing_releases: u64 = 0,
         observation_id: if (alloc_observe.enabled) u64 else void,
 

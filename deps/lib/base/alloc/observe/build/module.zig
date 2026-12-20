@@ -15,7 +15,7 @@ pub fn registered(
             },
             .{
                 .name = "build_options",
-                .module = optionsModule(b, enabled),
+                .module = optionsModule(b, policy, enabled),
             },
         }),
     );
@@ -33,14 +33,11 @@ pub fn testing(
         },
         .{
             .name = "build_options",
-            .module = optionsModule(b, enabled),
+            .module = optionsModule(b, policy, enabled),
         },
     }));
 }
 
-/// `channel` resolves the option-free sink channel package. Every
-/// `alloc_observe` instance and every other consumer that passes the same
-/// target and optimize mode shares its one module, whatever `enabled` says.
 fn channel(b: *std.Build, policy: build_api.ModuleOptions) *std.Build.Module {
     return b.dependency("alloc_observe_channel", .{
         .target = policy.target,
@@ -48,8 +45,11 @@ fn channel(b: *std.Build, policy: build_api.ModuleOptions) *std.Build.Module {
     }).module("alloc_observe_channel");
 }
 
-fn optionsModule(b: *std.Build, enabled: bool) *std.Build.Module {
-    const options = b.addOptions();
-    options.addOption(bool, "allocation_observation_enabled", enabled);
-    return options.createModule();
+fn optionsModule(
+    b: *std.Build,
+    policy: build_api.ModuleOptions,
+    enabled: bool,
+) *std.Build.Module {
+    const path = if (enabled) "src/enabled.zig" else "src/disabled.zig";
+    return b.createModule(policy.createOptions(b, path, &.{}));
 }

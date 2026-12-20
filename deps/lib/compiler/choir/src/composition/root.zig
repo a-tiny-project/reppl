@@ -1,8 +1,3 @@
-//! Durable cross-pipeline compilation products and their runtime materialization.
-//! Source products own logical partitions and boundaries. Composition products own verified
-//! fragments, complete target variants, the shared invocation ABI, and source provenance.
-//! Process-local backend state exists only under `LoadedComposition` and per-call `Invocation`.
-
 pub const source = @import("source/root.zig");
 pub const module = @import("module/root.zig");
 pub const diagnostic = @import("diagnostic/root.zig");
@@ -13,15 +8,18 @@ pub const invocation = @import("invocation.zig");
 pub const plan = @import("plan.zig");
 
 pub const PartitionId = source.PartitionId;
+pub const Port = source.Port;
 pub const BoundaryId = source.BoundaryId;
 pub const FragmentId = source.FragmentId;
 pub const CallSiteId = source.CallSiteId;
-pub const Pipeline = source.Pipeline;
+pub const pipeline = source.pipeline;
+pub const Pipelines = source.Pipelines;
 pub const Access = source.Access;
 pub const Ownership = source.Ownership;
 pub const Provenance = source.Provenance;
 pub const ProvenanceSpec = source.ProvenanceSpec;
-pub const ElementType = source.ElementType;
+pub const View = source.View;
+pub const Value = source.Value;
 pub const Alias = source.Alias;
 pub const Boundary = source.Boundary;
 pub const BoundarySpec = source.BoundarySpec;
@@ -63,3 +61,6 @@ pub const LifecycleObserver = loaded.LifecycleObserver;
 pub const ResourceSpec = invocation.ResourceSpec;
 pub const Invocation = invocation.Invocation;
 pub const Entry = invocation.Entry;
+
+pub const partitioner = @import("partitioner/root.zig");
+pub const host_lower = @import("host_lower.zig");

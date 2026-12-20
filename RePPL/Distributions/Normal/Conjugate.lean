@@ -1,6 +1,11 @@
-import Problib.Analysis.Gaussian.Conjugate
-import RePPL.Distributions.Normal.Moments
-import Trust.Claim
+module
+
+public import Probability.Analysis.Gaussian.Conjugate
+public import Probability.Measure.Kernel.Score
+public import RePPL.Distributions.Normal.Moments
+meta import Trust.Claim
+
+@[expose] public section
 
 set_option autoImplicit false
 
@@ -18,9 +23,9 @@ claim.
 
 namespace RePPL.Distributions.Normal.Conjugate
 
-open Problib.Measure Problib.Measure.Real Problib.Real
-open Problib.Real.Construction.Dedekind
-open Problib.Analysis
+open Probability.Measure Probability.Measure.Real Probability.Real
+open Probability.Real.Construction.Dedekind
+open Probability.Analysis
 
 /-- Runtime parameters: `((observation, prior mean), (prior variance,
 likelihood variance))`, with both variances strictly positive. -/
@@ -42,9 +47,8 @@ def parameterSpace : Space Parameters :=
     (Space.product (Space.product borel borel) (Space.product borel borel))
 
 /-- Measurability into a pullback space is measurability of the composite. -/
-private theorem comap_lift {source target carrier : Type}
-    {domain : Space source} {codomain : Space carrier} {embed : target → carrier}
-    {map : source → target}
+private theorem comap_lift {source target carrier : Type} {domain : Space source}
+    {codomain : Space carrier} {embed : target → carrier} {map : source → target}
     (composed : MeasurableMap domain codomain (fun input => embed (map input))) :
     MeasurableMap domain (Space.comap embed codomain) map := by
   intro region measurable
@@ -89,9 +93,9 @@ noncomputable def evidenceParameters (parameters : Parameters) : Normal.Paramete
 
 /-- The posterior's Normal parameters, both computed from the runtime tuple. -/
 noncomputable def posteriorParameters (parameters : Parameters) : Normal.Parameters :=
-  ⟨(Gaussian.posteriorMean (observation parameters) (priorMean parameters) (priorVariance parameters)
-      (likelihoodVariance parameters),
-    Gaussian.posteriorVariance (priorVariance parameters) (likelihoodVariance parameters)),
+  ⟨(Gaussian.posteriorMean (observation parameters) (priorMean parameters)
+        (priorVariance parameters) (likelihoodVariance parameters),
+      Gaussian.posteriorVariance (priorVariance parameters) (likelihoodVariance parameters)),
     Gaussian.posteriorVariance_positive parameters.property.1 parameters.property.2⟩
 
 /-- The posterior mean as a function of the runtime parameters. -/
@@ -104,24 +108,27 @@ noncomputable def posteriorParameters (parameters : Parameters) : Normal.Paramet
 
 @[trust_claim] theorem posteriorMeanValue_eq (parameters : Parameters) :
     posteriorMeanValue parameters =
-      div (add (mul (priorVariance parameters) (observation parameters))
+      div
+        (add (mul (priorVariance parameters) (observation parameters))
           (mul (likelihoodVariance parameters) (priorMean parameters)))
-        (add (priorVariance parameters) (likelihoodVariance parameters)) := rfl
+        (add (priorVariance parameters) (likelihoodVariance parameters)) :=
+  rfl
 
 @[trust_claim] theorem posteriorVarianceValue_eq (parameters : Parameters) :
     posteriorVarianceValue parameters =
       div (mul (priorVariance parameters) (likelihoodVariance parameters))
-        (add (priorVariance parameters) (likelihoodVariance parameters)) := rfl
+        (add (priorVariance parameters) (likelihoodVariance parameters)) :=
+  rfl
 
-private theorem priorParameters_measurable :
+theorem priorParameters_measurable :
     MeasurableMap parameterSpace Normal.parameterSpace priorParameters :=
   comap_lift (Space.pair_measurable priorMean_measurable priorVariance_measurable)
 
-private theorem posteriorParameters_measurable :
+theorem posteriorParameters_measurable :
     MeasurableMap parameterSpace Normal.parameterSpace posteriorParameters :=
   comap_lift (Space.pair_measurable
-    (measurable_div (measurable_add
-        (measurable_mul priorVariance_measurable observation_measurable)
+    (measurable_div
+      (measurable_add (measurable_mul priorVariance_measurable observation_measurable)
         (measurable_mul likelihoodVariance_measurable priorMean_measurable))
       (measurable_add priorVariance_measurable likelihoodVariance_measurable))
     (measurable_div (measurable_mul priorVariance_measurable likelihoodVariance_measurable)
@@ -150,8 +157,7 @@ noncomputable def posteriorKernel : Kernel parameterSpace borel :=
     rw [(priorKernel_probability parameters).univ_eq_one]
     exact ENNReal.le_refl _⟩⟩
 
-noncomputable def priorKernelSFinite : Kernel.IsSFinite priorKernel :=
-  priorKernel_finite.toSFinite
+noncomputable def priorKernelSFinite : Kernel.IsSFinite priorKernel := priorKernel_finite.toSFinite
 
 /-- The likelihood density of the observation given the latent, at the runtime
 likelihood variance. It is a density in the observation, and a weight in the
@@ -175,29 +181,28 @@ the summed variance is positive there. -/
     lt zero (evidence parameters).toReal :=
   Gaussian.density_positive _ _ (add_positive parameters.property.1 parameters.property.2) _
 
-@[trust_claim] theorem evidence_nonzero (parameters : Parameters) : evidence parameters ≠ NNReal.zero :=
+@[trust_claim] theorem evidence_nonzero (parameters : Parameters) :
+    evidence parameters ≠ NNReal.zero :=
   (NNReal.zero_lt_iff_ne_zero _).mp (evidence_positive parameters)
 
 /-- The evidence is finite by construction: it is a value of the density, which
 is `NNReal`, so its extended image is never `top`. -/
 @[trust_claim] theorem evidence_finite (parameters : Parameters) :
-    ENNReal.Finite (ENNReal.finite (evidence parameters)) := True.intro
+    ENNReal.Finite (ENNReal.finite (evidence parameters)) :=
+  True.intro
 
 @[trust_claim] theorem likelihoodDensity_measurable :
     ENNRealMeasurable (Space.product parameterSpace borel)
-      (fun pair : Parameters × Carrier =>
-        ENNReal.finite (likelihoodDensity pair.1 pair.2)) := by
+      (fun pair : Parameters × Carrier => ENNReal.finite (likelihoodDensity pair.1 pair.2)) := by
   have variance : MeasurableMap (Space.product parameterSpace borel) borel
       (fun pair : Parameters × Carrier => likelihoodVariance pair.1) :=
-    MeasurableMap.comp likelihoodVariance_measurable
-      (Space.first_measurable parameterSpace borel)
+    MeasurableMap.comp likelihoodVariance_measurable (Space.first_measurable parameterSpace borel)
   have value : MeasurableMap (Space.product parameterSpace borel) borel
       (fun pair : Parameters × Carrier => observation pair.1) :=
     MeasurableMap.comp observation_measurable (Space.first_measurable parameterSpace borel)
   have arranged : MeasurableMap (Space.product parameterSpace borel)
-      (Space.product (Space.product borel borel) borel)
-      (fun pair : Parameters × Carrier => ((pair.2, likelihoodVariance pair.1),
-        observation pair.1)) :=
+      (Space.product (Space.product borel borel) borel) (fun pair : Parameters × Carrier =>
+        ((pair.2, likelihoodVariance pair.1), observation pair.1)) :=
     Space.pair_measurable
       (Space.pair_measurable (Space.second_measurable parameterSpace borel) variance) value
   exact ENNRealMeasurable.comp
@@ -206,6 +211,20 @@ is `NNReal`, so its extended image is never `top`. -/
     (before := fun pair : Parameters × Carrier =>
       ((pair.2, likelihoodVariance pair.1), observation pair.1))
     Gaussian.density_measurable arranged
+
+/-- The likelihood at a fixed parameter tuple is measurable in the latent. -/
+theorem likelihoodDensity_measurable_slice (parameters : Parameters) :
+    ENNRealMeasurable borel (fun latent => ENNReal.finite (likelihoodDensity parameters latent)) :=
+  ENNRealMeasurable.comp
+    (map := fun triple : (Carrier × Carrier) × Carrier =>
+      ENNReal.finite (Gaussian.density triple.1.1 triple.1.2 triple.2))
+    (before := fun latent : Carrier =>
+      ((latent, likelihoodVariance parameters), observation parameters))
+    Gaussian.density_measurable
+    (Space.pair_measurable
+      (Space.pair_measurable (MeasurableMap.identity borel)
+        (MeasurableMap.constant borel borel (likelihoodVariance parameters)))
+      (MeasurableMap.constant borel borel (observation parameters)))
 
 /-- The unnormalized posterior: the prior reweighted by the likelihood of the
 observation. This is exactly what a Church `score` followed by a return
@@ -226,31 +245,22 @@ parameter in the domain. -/
       Measure.smul (ENNReal.finite (evidence parameters)) (posteriorKernel parameters) := by
   have prior : priorKernel parameters =
       volume.withDensity (fun latent =>
-        ENNReal.finite (Gaussian.density (priorMean parameters) (priorVariance parameters)
-          latent)) :=
+        ENNReal.finite
+          (Gaussian.density (priorMean parameters) (priorVariance parameters) latent)) :=
     Gaussian.law_eq_withDensity (priorMean parameters) (priorVariance parameters)
       (priorParameters parameters).property
   have posterior : posteriorKernel parameters =
       volume.withDensity (fun latent =>
         ENNReal.finite (Gaussian.density (posteriorMeanValue parameters)
           (posteriorVarianceValue parameters) latent)) :=
-    Gaussian.law_eq_withDensity (posteriorMeanValue parameters)
-      (posteriorVarianceValue parameters) (posteriorParameters parameters).property
+    Gaussian.law_eq_withDensity (posteriorMeanValue parameters) (posteriorVarianceValue parameters)
+      (posteriorParameters parameters).property
   change (priorKernel parameters).withDensity
     (fun latent => ENNReal.finite (likelihoodDensity parameters latent)) = _
-  rw [prior, Measure.withDensity_withDensity volume
+  rw [prior,
+    Measure.withDensity_withDensity volume
       (Gaussian.density_measurable_slice (priorMean parameters) (priorVariance parameters))
-      (by
-        exact ENNRealMeasurable.comp
-          (map := fun triple : (Carrier × Carrier) × Carrier =>
-            ENNReal.finite (Gaussian.density triple.1.1 triple.1.2 triple.2))
-          (before := fun latent : Carrier =>
-            ((latent, likelihoodVariance parameters), observation parameters))
-          Gaussian.density_measurable
-          (Space.pair_measurable
-            (Space.pair_measurable (MeasurableMap.identity borel)
-              (MeasurableMap.constant borel borel (likelihoodVariance parameters)))
-            (MeasurableMap.constant borel borel (observation parameters)))),
+      (likelihoodDensity_measurable_slice parameters),
     posterior,
     Measure.smul_withDensity volume (ENNReal.finite (evidence parameters))
       (Gaussian.density_measurable_slice (posteriorMeanValue parameters)
@@ -259,8 +269,8 @@ parameter in the domain. -/
   funext latent
   rw [ENNReal.finite_mul_finite, ENNReal.finite_mul_finite]
   exact congrArg ENNReal.finite
-    (Gaussian.density_conjugate parameters.property.1 parameters.property.2
-      (observation parameters) (priorMean parameters) latent)
+    (Gaussian.density_conjugate parameters.property.1 parameters.property.2 (observation parameters)
+      (priorMean parameters) latent)
 
 /-! ### The score-and-return form
 
@@ -271,66 +281,15 @@ reweighting above.
 -/
 
 /-- The weight-and-return kernel of a fixed parameter tuple. -/
-@[trust_claim] noncomputable def weightedDirac (parameters : Parameters) : Kernel borel borel where
-  toFun := fun latent => Measure.smul (ENNReal.finite (likelihoodDensity parameters latent))
-    (Measure.dirac borel latent)
-  measurable := by
-    intro region regionMeasurable
-    have slice : ENNRealMeasurable borel
-        (fun latent => ENNReal.finite (likelihoodDensity parameters latent)) :=
-      ENNRealMeasurable.comp
-        (map := fun triple : (Carrier × Carrier) × Carrier =>
-          ENNReal.finite (Gaussian.density triple.1.1 triple.1.2 triple.2))
-        (before := fun latent : Carrier =>
-          ((latent, likelihoodVariance parameters), observation parameters))
-        Gaussian.density_measurable
-        (Space.pair_measurable
-          (Space.pair_measurable (MeasurableMap.identity borel)
-            (MeasurableMap.constant borel borel (likelihoodVariance parameters)))
-          (MeasurableMap.constant borel borel (observation parameters)))
-    have equal : (fun latent => Measure.smul
-          (ENNReal.finite (likelihoodDensity parameters latent))
-          (Measure.dirac borel latent) region) =
-        ennrealIndicator region
-          (fun latent => ENNReal.finite (likelihoodDensity parameters latent)) := by
-      classical
-      funext latent
-      rw [Measure.smul_apply_measurable _ _ regionMeasurable,
-        Measure.dirac_apply borel latent regionMeasurable]
-      unfold ennrealIndicator ennrealPiecewise
-      by_cases member : region latent
-      · rw [ite_eq_left member, ite_eq_left member, ENNReal.mul_one]
-      · rw [ite_eq_right member, ite_eq_right member, ENNReal.mul_zero]
-    rw [equal]
-    exact slice.indicator regionMeasurable
+@[trust_claim] noncomputable def weightedDirac (parameters : Parameters) : Kernel borel borel :=
+  Kernel.score (fun latent => ENNReal.finite (likelihoodDensity parameters latent))
+    (likelihoodDensity_measurable_slice parameters)
 
 /-- Scoring the prior draw and returning it denotes the unnormalized posterior. -/
 @[trust_claim] theorem bind_weightedDirac (parameters : Parameters) :
     Measure.bind (priorKernel parameters) (weightedDirac parameters) =
-      unnormalizedPosterior parameters := by
-  apply Measure.ext
-  intro region regionMeasurable
-  rw [Measure.bind_apply _ _ regionMeasurable]
-  change lintegral (priorKernel parameters)
-    (fun latent => Measure.smul (ENNReal.finite (likelihoodDensity parameters latent))
-      (Measure.dirac borel latent) region) = _
-  have equal : (fun latent => Measure.smul
-        (ENNReal.finite (likelihoodDensity parameters latent))
-        (Measure.dirac borel latent) region) =
-      ennrealIndicator region
-        (fun latent => ENNReal.finite (likelihoodDensity parameters latent)) := by
-    classical
-    funext latent
-    rw [Measure.smul_apply_measurable _ _ regionMeasurable,
-      Measure.dirac_apply borel latent regionMeasurable]
-    unfold ennrealIndicator ennrealPiecewise
-    by_cases member : region latent
-    · rw [ite_eq_left member, ite_eq_left member, ENNReal.mul_one]
-    · rw [ite_eq_right member, ite_eq_right member, ENNReal.mul_zero]
-  rw [equal, lintegral_indicator (priorKernel parameters) region regionMeasurable]
-  change _ = (priorKernel parameters).withDensity
-    (fun latent => ENNReal.finite (likelihoodDensity parameters latent)) region
-  rw [Measure.withDensity_apply _ _ regionMeasurable]
+      unnormalizedPosterior parameters :=
+  Kernel.bind_score _ _
 
 /-- The score-and-return program's law is the evidence times the posterior. -/
 @[trust_claim] theorem bind_weightedDirac_apply (parameters : Parameters) :
@@ -377,8 +336,7 @@ likelihood weight never exceeds the reciprocal of `sqrt(2*pi*likelihoodVariance)
 uniformly in the latent. -/
 @[trust_claim] theorem likelihoodDensity_bound (parameters : Parameters) (latent : Carrier) :
     NNReal.le (likelihoodDensity parameters latent)
-      (NNReal.ofReal (inverse
-        (Gaussian.normalizer (likelihoodVariance parameters)).toReal)) :=
+      (NNReal.ofReal (inverse (Gaussian.normalizer (likelihoodVariance parameters)).toReal)) :=
   Gaussian.density_bound (likelihoodVariance parameters) parameters.property.2 latent
     (observation parameters)
 
@@ -393,14 +351,14 @@ integral certificate. -/
 signed integral certificate for the centered square. -/
 @[trust_claim] theorem posterior_variance_integral (parameters : Parameters) :
     HasRealIntegral (posteriorKernel parameters)
-      (Normal.centeredSquare (posteriorParameters parameters))
+      (Moments.centeredSquare (posteriorParameters parameters))
       (posteriorVarianceValue parameters) :=
-  Normal.variance_integral (posteriorParameters parameters)
+  Moments.variance_integral (posteriorParameters parameters)
 
 /-- The posterior's raw second moment. -/
 @[trust_claim] theorem posterior_second_moment_integral (parameters : Parameters) :
     HasRealIntegral (posteriorKernel parameters) (fun latent => mul latent latent)
-      (Normal.secondMomentValue (posteriorParameters parameters)) :=
-  Normal.second_moment_integral (posteriorParameters parameters)
+      (Moments.secondMomentValue (posteriorParameters parameters)) :=
+  Moments.second_moment_integral (posteriorParameters parameters)
 
 end RePPL.Distributions.Normal.Conjugate

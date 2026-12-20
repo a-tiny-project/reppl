@@ -1,8 +1,7 @@
 const std = @import("std");
-const ir = @import("../../core/root.zig");
-const revision = @import("../../product/revision/root.zig");
+const ir = @import("core");
+const vocabulary = @import("work");
 
-/// Structural and byte counts read without allocation before producer admission.
 pub const Census = struct {
     operations: u64 = 0,
     values: u64 = 0,
@@ -64,7 +63,6 @@ pub const Census = struct {
 
 pub const Phase = enum { pass, analysis };
 
-/// Borrowed failure observations for independently bounded producer storage owners.
 pub const AllocationFailure = struct {
     workspace: ?*const bool = null,
     context: ?*const ir.Context = null,
@@ -89,21 +87,18 @@ pub const Input = struct {
 };
 
 pub const Bounds = struct {
-    work: revision.WorkVector,
+    work: vocabulary.WorkVector,
     workspace: u64 = 0,
     retained_storage: u64 = 0,
 };
 
-/// Estimation reads declared inputs without mutation or allocation. It includes
-/// the producer's deterministic traversal, options and scheduling bounds.
 pub const Contract = struct {
-    identity: revision.record.Version,
+    identity: vocabulary.Version,
     estimate: *const fn (Input) anyerror!Bounds,
 };
 
-/// A missing declaration permits transient work but revokes publication authority.
 pub fn begin(
-    accounting: ?*revision.AccountingV1,
+    accounting: ?*vocabulary.AccountingV1,
     phase: Phase,
     contract: ?Contract,
     input: Input,
@@ -146,7 +141,6 @@ pub fn multiply(left: u64, right: u64) error{WorkOverflow}!u64 {
     return std.math.mul(u64, left, right) catch return error.WorkOverflow;
 }
 
-/// Capacity for a default-load-factor std.HashMap on the pinned toolchain.
 pub fn hashMapCapacity(entries: u64) !u64 {
     if (entries == 0) return 0;
     const needed = try add(try multiply(entries, 100) / 80, 1);
@@ -157,7 +151,6 @@ pub fn hashMapCapacity(entries: u64) !u64 {
     return @max(8, capacity);
 }
 
-/// Conservative cumulative allocation traffic, including old tables and alignment.
 pub fn hashMapGrowth(comptime Key: type, comptime Value: type, entries: u64) !u64 {
     const alignment = @max(@alignOf(usize), @alignOf(Key), @alignOf(Value));
     const slot = 1 + @sizeOf(Key) + @sizeOf(Value);
@@ -165,7 +158,6 @@ pub fn hashMapGrowth(comptime Key: type, comptime Value: type, entries: u64) !u6
     return multiply(try multiply(2, try hashMapCapacity(entries)), slot + overhead);
 }
 
-/// Conservative cumulative std.ArrayList traffic, including geometric growth.
 pub fn arrayListGrowth(comptime Item: type, entries: u64) !u64 {
     if (entries == 0) return 0;
     const capacity = try add(try multiply(4, entries), 64);

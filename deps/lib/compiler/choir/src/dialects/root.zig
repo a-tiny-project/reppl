@@ -7,7 +7,6 @@ pub const rc = @import("rc.zig");
 pub const scf = @import("scf.zig");
 pub const func = @import("func.zig");
 pub const tile = @import("tile.zig");
-pub const aarch64 = @import("aarch64.zig");
 pub const gpu = @import("gpu/root.zig");
 
 pub const BuiltinDialect = builtin.BuiltinDialect;
@@ -21,7 +20,6 @@ pub const AddressSpace = memref.AddressSpace;
 pub const AtomicRmwKind = memref.AtomicRmwKind;
 pub const FenceScope = memref.FenceScope;
 pub const FenceOrdering = memref.FenceOrdering;
-pub const AArch64Dialect = aarch64.AArch64Dialect;
 
 pub const TileMemLevel = tile.TileMemLevel;
 

@@ -1,0 +1,19 @@
+const module = @import("module.zig");
+const register = @import("register.zig");
+
+pub const Inputs = module.Inputs;
+pub const headers = module.headers;
+pub const createCoreModule = module.createCoreModule;
+pub const createCoreAbiModule = module.createCoreAbiModule;
+pub const createModule = module.createModule;
+pub const createAbiModule = module.createAbiModule;
+pub const createPrimitivesModule = module.createPrimitivesModule;
+pub const createFenvModule = module.createFenvModule;
+pub const createCrtModule = module.createCrtModule;
+pub const addCoreStaticLibrary = module.addCoreStaticLibrary;
+pub const addCoreObject = module.addCoreObject;
+pub const addStaticLibrary = module.addStaticLibrary;
+pub const addPrimitivesObject = module.addPrimitivesObject;
+pub const addObject = module.addObject;
+pub const addCrtObject = module.addCrtObject;
+pub const build = register.build;

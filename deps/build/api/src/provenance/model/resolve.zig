@@ -1,13 +1,9 @@
 const std = @import("std");
 
-/// Exact lowercase hexadecimal Git revision width used by public source links.
 pub const revision_bytes: usize = 40;
-/// One fixed identity slot bounds generated code, child arguments, and links.
 pub const source_base_bytes_max: usize = 4096;
-/// Maximum revision-free prefix that can still form one complete source URL.
 pub const source_prefix_bytes_max: usize =
     source_base_bytes_max - revision_bytes - 1;
-/// Release labels share one bounded slot larger than supported CalVer forms.
 pub const version_bytes_max: usize = 128;
 
 pub const Inputs = struct {
@@ -109,7 +105,6 @@ pub fn writeStringModule(writer: *std.Io.Writer, value: []const u8) !void {
     try writer.writeAll(";\n");
 }
 
-/// A missing optional URL fails only the consumer that reads the generated value.
 pub fn writeUnavailableStringModule(writer: *std.Io.Writer, message: []const u8) !void {
     if (message.len > source_base_bytes_max) return error.RepositoryValueCapacityExceeded;
     try writer.writeAll("pub const value: []const u8 = @compileError(");

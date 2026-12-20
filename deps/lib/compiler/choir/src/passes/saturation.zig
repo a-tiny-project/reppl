@@ -1,10 +1,11 @@
 const std = @import("std");
-const ir = @import("../core/root.zig");
+const ir = @import("core");
+const vocabulary = @import("work");
 const passes = @import("root.zig");
 const pass_mod = passes.pass;
 const rewrite = ir.rewrite;
 const effects = passes.effects;
-const egraph = @import("../egraph/root.zig");
+const egraph = @import("egraph");
 const graph_mod = egraph.graph;
 const rules_mod = egraph.rules;
 const pattern_mod = egraph.pattern;
@@ -18,10 +19,6 @@ const CandidateFn = rules_mod.CandidateFn;
 const PopulateRulesFn = rules_mod.PopulateRulesFn;
 const work = pass_mod.work;
 
-/// Bounds for a fixed rule set that only merges a result with a dominating SSA
-/// value. Such rules add no nodes. Their cost model permits only linear failed
-/// materialization paths: extraction can explore a cycle before retaining an
-/// operation, but cannot create an expression. Arbitrary rules do not qualify.
 pub fn eliminationWorkBound(input: work.Input, rule_count: u64, iterations: u32) !work.Bounds {
     if (iterations == 0) return error.MissingWorkContract;
     const census = try work.Census.inspect(input.operation);
@@ -91,16 +88,18 @@ pub const OptimizationStats = struct {
 
 pub const OptimizationTermination = enum { converged, iteration_limit, rewrite_limit };
 
-/// Physical counters do not replace pre-pass admission. Transient callers may
-/// consume partial optimization; an accounted producer cannot publish it as success.
-pub fn observeOptimization(ctx: *pass_mod.PassContext, stats: OptimizationStats) bool {
-    const ledger = ctx.analysis_cache.accounting orelse return true;
+pub fn observeOptimization(ctx: *pass_mod.PassContext, stats: OptimizationStats) pass_mod.PassResult {
+    const ledger = ctx.analysis_cache.accounting orelse return .success;
     if (stats.termination != .converged) ledger.fail(.exhausted);
     ledger.observeCounters(.{
         .successful_rewrites = stats.rewrites,
         .rewrite_iterations = stats.iterations,
-    }) catch return false;
-    return stats.termination == .converged;
+    }) catch |err| return ctx.fail(err, null, "recording the saturation counters");
+    return switch (stats.termination) {
+        .converged => .success,
+        .iteration_limit => ctx.fail(error.SaturationIterationLimit, null, "saturating the e-graph within its accounted work"),
+        .rewrite_limit => ctx.fail(error.SaturationRewriteLimit, null, "saturating the e-graph within its accounted work"),
+    };
 }
 
 pub const PassConfig = struct {
@@ -115,7 +114,7 @@ pub fn EGraphPass(comptime config: PassConfig) type {
     return struct {
         pub fn create() pass_mod.Pass {
             return .{
-                .name = config.name,
+                .name = .of(config.name),
                 .description = config.description,
                 .run_fn = run,
                 .mutation_scope = config.mutation_scope,
@@ -126,15 +125,15 @@ pub fn EGraphPass(comptime config: PassConfig) type {
             var rules = RewriteSet.init(ctx.allocator);
             defer rules.deinit();
 
-            config.populate_rules(&rules) catch return .failure;
-            const stats = runOptimization(ctx.allocator, ctx.ir_ctx, ctx.op, &rules, config.options) catch return .failure;
+            config.populate_rules(&rules) catch |err| return ctx.fail(err, null, "populating the saturation rules");
+            const stats = runOptimization(ctx.allocator, ctx.ir_ctx, ctx.op, &rules, config.options) catch |err|
+                return ctx.fail(err, null, "saturating the e-graph");
             if (stats.modified()) {
                 ctx.markModified();
             } else {
                 ctx.preserveAllAnalyses();
             }
-            if (!observeOptimization(ctx, stats)) return .failure;
-            return .success;
+            return observeOptimization(ctx, stats);
         }
     };
 }
@@ -147,8 +146,6 @@ pub fn defaultCandidate(_: ?*anyopaque, op: *ir.Operation) anyerror!bool {
     const traits = op.getTraits();
     if (traits.is_terminator) return false;
     if (op.hasInterface(ir.interfaces.SymbolOpInterface)) return false;
-    // A call reaches here, and its summary draws on the context: a shortfall is a refusal, never
-    // a candidate this budget leaves out and a larger one keeps.
     return switch (effects.repeatableExpressionPermission(op)) {
         .yes => true,
         .no => false,
@@ -361,6 +358,7 @@ const OptimizerState = struct {
 
             if (extraction.usableValue(root, candidate.order, candidate.value)) |value| {
                 try self.rewriter.replaceOpWithValue(candidate.op, value);
+                graph.retireValue(root, candidate.value);
                 self.stats.replacements += 1;
                 continue;
             }
@@ -381,6 +379,7 @@ const OptimizerState = struct {
             ) orelse continue;
             if (replacement == candidate.value) continue;
             try self.rewriter.replaceOpWithValue(candidate.op, replacement);
+            graph.retireValue(root, candidate.value);
             self.stats.replacements += 1;
         }
     }
@@ -426,9 +425,8 @@ fn checkSaturationTermination(
 
 fn checkOptimizationReceipt(root: *ir.Operation, stats: OptimizationStats) !void {
     const allocator = std.testing.allocator;
-    const revision = @import("../product/root.zig").revision;
-    const identity = revision.record.Version{ .name = "saturation-test", .version = 1 };
-    const ledger = try revision.AccountingV1.create(allocator, .{
+    const identity = vocabulary.Version{ .name = "saturation-test", .version = 1 };
+    const ledger = try vocabulary.AccountingV1.create(allocator, .{
         .allowance = .uniform(std.math.maxInt(u64)),
         .workspace = 1024 * 1024,
         .events = 16,
@@ -441,7 +439,7 @@ fn checkOptimizationReceipt(root: *ir.Operation, stats: OptimizationStats) !void
     const token = try ledger.begin(.pass, .{ .identity = identity, .work = .{} });
     try std.testing.expectEqual(
         stats.termination == .converged,
-        observeOptimization(&context, stats),
+        observeOptimization(&context, stats) == .success,
     );
     try ledger.finish(token, .success, .{});
     const receipt = ledger.view();

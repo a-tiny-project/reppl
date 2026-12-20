@@ -100,6 +100,23 @@ pub fn registerModule(
     }
 }
 
+var derivations: std.StringHashMapUnmanaged(*std.Build.Module) = .empty;
+
+fn derivedName(b: *std.Build, kind: []const u8, from: []const *std.Build.Module) []const u8 {
+    var name = b.fmt("{x}:{s}", .{ @intFromPtr(b), kind });
+    for (from) |module| name = b.fmt("{s}:{x}", .{ name, @intFromPtr(module) });
+    return name;
+}
+
+pub fn derived(b: *std.Build, kind: []const u8, from: []const *std.Build.Module) ?*std.Build.Module {
+    return derivations.get(derivedName(b, kind, from));
+}
+
+pub fn derive(b: *std.Build, kind: []const u8, from: []const *std.Build.Module, module: *std.Build.Module) *std.Build.Module {
+    derivations.put(b.graph.arena, derivedName(b, kind, from), module) catch @panic("OOM");
+    return module;
+}
+
 pub fn requireImport(
     module: *std.Build.Module,
     name: []const u8,

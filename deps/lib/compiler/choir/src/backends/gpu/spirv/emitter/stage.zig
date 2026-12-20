@@ -1,23 +1,8 @@
-//! Vertex and fragment emission. A stage function's interface slots become
-//! Input and Output variables with Location decorations, made the first time
-//! an op names them, so emission stays one pass over the function. A sampled
-//! texture becomes one UniformConstant combined image sampler per group and
-//! binding, shared by every stage function in the module.
-//!
-//! Block reads name a member by byte offset, so each block is declared as an
-//! array of 32-bit words and a read indexes the words its member covers. The
-//! push-constant block is `{ uint words[n] }` with stride 4. A uniform block
-//! is `{ uvec4 rows[m] }` with stride 16, which std140 requires of arrays; an
-//! aligned member never crosses a row, so each word is one row and one
-//! component. A uniform element read computes its row from its index, and its
-//! column stays the one its member takes in element 0. A scan before emission
-//! sizes each array to the furthest member the module reads, an element read's
-//! last element included, which the variable's type needs before its first
-//! read.
-
 const std = @import("std");
-const choir = @import("../../../../root.zig");
-const gpu_target = @import("../../../../dialects/gpu/root.zig");
+const choir = struct {
+    pub const ir = @import("core");
+};
+const gpu_target = @import("dialects").gpu;
 const gpu = @import("gpu.zig");
 const scalar = @import("scalar.zig");
 const spec = @import("spec.zig");
@@ -37,14 +22,12 @@ pub const Slot = struct {
     width: u32,
 };
 
-/// The interface of the stage function being emitted.
 pub const Interface = struct {
     stage: Stage,
     inputs: [max_locations]?Slot = @splat(null),
     outputs: [max_locations]?Slot = @splat(null),
 };
 
-/// A descriptor's group and binding.
 pub const ResourceKey = struct {
     group: u32,
     binding: u32,
@@ -52,7 +35,6 @@ pub const ResourceKey = struct {
 
 pub const Lod = enum { implicit, explicit };
 
-/// A uniform block: the bytes its reads reach, and its variable once made.
 pub const UniformBlock = struct {
     extent: u32,
     var_id: ?u32 = null,
@@ -69,8 +51,6 @@ pub fn executionModel(stage: Stage) u32 {
     };
 }
 
-/// Integer varyings do not interpolate: a vertex writes them and a fragment
-/// reads them Flat. Vulkan forbids the decoration on vertex inputs.
 fn isFlat(stage: Stage, direction: Direction, kind: ScalarKind) bool {
     if (scalar.isFloat(kind)) return false;
     return switch (stage) {
@@ -142,8 +122,6 @@ fn interfaceSlot(
     return slot;
 }
 
-/// Binds each result of `op` to one component of `composite_id`, or the
-/// single result to the whole value.
 fn bindComponents(self: anytype, op: *ir.Operation, composite_id: u32, kind: ScalarKind) !void {
     const count = op.getNumResults();
     if (count == 1) return self.bindValue(op.getResult(0).?, composite_id);
@@ -160,8 +138,6 @@ fn bindComponents(self: anytype, op: *ir.Operation, composite_id: u32, kind: Sca
     }
 }
 
-/// Builds the value that `operands` spell, one component each, after checking
-/// that every component has `kind`.
 fn composeComponents(self: anytype, operands: []const *ir.Value, kind: ScalarKind) !u32 {
     var ids: [gpu_target.stage.max_components]u32 = undefined;
     for (operands, 0..) |operand, index| {
@@ -247,9 +223,6 @@ fn sampledImageType(self: anytype) !u32 {
     return id;
 }
 
-/// Binds a sampled texture to the variable for its group and binding. The
-/// map gains a key only once its variable exists, so a failed emit leaves no
-/// entry naming an id that was never written.
 pub fn emitSampledTexture(self: anytype, op: *ir.Operation) !void {
     const texture = GpuDialect.SampledTextureOp{ .op = op };
     const key: ResourceKey = .{
@@ -322,8 +295,6 @@ pub fn emitSample(self: anytype, op: *ir.Operation, lod: Lod) !void {
     try bindComponents(self, op, texel, .f32);
 }
 
-/// Emits a fine derivative. A plain OpDPdx lets the device pick the flavour: lavapipe, the RTX 4090
-/// and Metal take fine, and RADV coarse, so only the explicit op draws one frame on all of them.
 pub fn emitDerivative(self: anytype, op: *ir.Operation, opcode: u16) !void {
     try self.requireCapability(spec.Capability.DerivativeControl);
     const value_id = try floatOperand(self, op.getOperandValues()[0]);
@@ -336,8 +307,6 @@ pub fn emitDerivative(self: anytype, op: *ir.Operation, opcode: u16) !void {
     try self.bindValue(op.getResult(0).?, result_id);
 }
 
-/// Records how far into each block the module reads, refusing a member the
-/// block cannot place.
 pub fn scanBlocks(self: anytype, module: *ir.Operation) !void {
     self.push_extent = 0;
     self.push_var = null;
@@ -374,7 +343,6 @@ pub fn scanBlocks(self: anytype, module: *ir.Operation) !void {
             return .advance;
         }
 
-        /// Extends the block at `key` to reach `end` bytes.
         fn reach(scan: *@This(), key: ResourceKey, end: u32) !void {
             const entry = try scan.codegen.uniform_blocks.getOrPut(scan.codegen.allocator, key);
             if (!entry.found_existing) entry.value_ptr.* = .{ .extent = 0 };
@@ -394,10 +362,6 @@ pub fn scanBlocks(self: anytype, module: *ir.Operation) !void {
     if (scan.refused) return error.UnsupportedOperation;
 }
 
-/// Declares a Block struct whose one member is an array of `length`
-/// elements of `element_type` at `stride` bytes, and a variable of it in
-/// `storage_class`. The array type is not shared with the cache, since its
-/// ArrayStride belongs only in explicitly laid out storage.
 fn blockVariable(
     self: anytype,
     storage_class: u32,
@@ -476,7 +440,6 @@ fn uniformVariable(self: anytype, key: ResourceKey) !u32 {
     return id;
 }
 
-/// The kind every result of a block read shares.
 fn blockReadKind(op: *ir.Operation) !ScalarKind {
     const kind = try interfaceKind(op.getResult(0).?.type);
     for (0..op.getNumResults()) |index| {
@@ -485,8 +448,6 @@ fn blockReadKind(op: *ir.Operation) !ScalarKind {
     return kind;
 }
 
-/// Loads the word that the constant `indices` reach from `var_id` and binds
-/// it, as `kind`, to `result`.
 fn loadBlockWord(
     self: anytype,
     result: *ir.Value,
@@ -502,8 +463,6 @@ fn loadBlockWord(
     try loadBlockWordAt(self, result, kind, storage_class, var_id, ids[0..indices.len]);
 }
 
-/// Loads the word that the u32 ids `index_ids` reach from `var_id` and binds
-/// it, as `kind`, to `result`.
 fn loadBlockWordAt(
     self: anytype,
     result: *ir.Value,
@@ -571,9 +530,6 @@ pub fn emitUniform(self: anytype, op: *ir.Operation) !void {
     }
 }
 
-/// Reads a member of element `index` of a uniform array. The row is `index`
-/// times the stride's rows plus the member's row in element 0, computed in
-/// u32. The access chain does not check it against the block's rows.
 pub fn emitUniformElement(self: anytype, op: *ir.Operation) !void {
     const uniform = GpuDialect.UniformElementOp{ .op = op };
     const elements = uniform.elements() orelse return error.MissingAttribute;

@@ -1,12 +1,6 @@
-pub const hashing = @import("hashing/root.zig");
 pub const incremental = @import("incremental.zig");
 pub const entity = @import("entity.zig");
 pub const operation = @import("operation.zig");
-
-pub const StableHasher = hashing.StableHasher;
-pub const StableValueNumbering = hashing.StableValueNumbering;
-pub const OperationFingerprintError = hashing.OperationFingerprintError;
-pub const operationFingerprint = hashing.operationFingerprint;
 
 pub const EntityNamespace = revision.record.Namespace;
 pub const EntityRef = revision.store.Entity;

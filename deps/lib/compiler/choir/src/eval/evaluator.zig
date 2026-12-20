@@ -1,14 +1,14 @@
 const std = @import("std");
-const alloc_arena = @import("alloc_arena");
 const alloc_observe = @import("alloc_observe");
-const ir = @import("../core/root.zig");
-const interfaces = @import("../core/root.zig").interfaces;
+const ir = @import("core");
+const interfaces = @import("core").interfaces;
 const rewrite_builder = @import("rewrite.zig");
 
 pub const Evaluator = struct {
     allocator: std.mem.Allocator,
     ir_ctx: *ir.Context,
 
+    index_layout: interfaces.EvalContext.IndexLayout = .{},
     branch_fuel: u32 = 10_000,
     iteration_fuel: u32 = 100_000,
     recursion_depth: u32 = 0,
@@ -26,15 +26,33 @@ pub const Evaluator = struct {
     root_op: ?*ir.Operation = null,
     symbol_table: ir.SymbolTable,
 
-    /// The operation whose own evaluation failed first in the latest `evaluateFunctionOp` or
-    /// `evaluateSymbol`, or null when that call returned a value or failed outside any
-    /// operation, as a missing symbol does. An operation the evaluator has no rule for is named
-    /// like one whose rule failed. A structured operation or a call that fails because an
-    /// operation inside it failed is not named: the innermost one is.
     failed_op: ?*ir.Operation = null,
 
     handle_table: std.ArrayList(HandleEntry),
     rewrite_builders: std.ArrayListUnmanaged(*rewrite_builder.RewriteBuilder),
+
+    observation: ?*Observation = null,
+
+    pub const Observation = struct {
+        identify: *const fn (*const ir.Operation) ?u64,
+        events: []u64,
+        used: usize = 0,
+        overflowed: bool = false,
+
+        fn completed(self: *Observation, op: *const ir.Operation) void {
+            const event = self.identify(op) orelse return;
+            if (self.used == self.events.len) {
+                self.overflowed = true;
+                return;
+            }
+            self.events[self.used] = event;
+            self.used += 1;
+        }
+
+        pub fn recorded(self: *const Observation) []const u64 {
+            return self.events[0..self.used];
+        }
+    };
 
     pub const Diagnostic = struct {
         kind: interfaces.DiagnosticKind,
@@ -176,6 +194,7 @@ pub const Evaluator = struct {
             if (self.failed_op == null) self.failed_op = op;
             return mapEvalInterfaceError(err);
         };
+        if (self.observation) |observation| observation.completed(op);
 
         return result;
     }
@@ -221,7 +240,6 @@ pub const Evaluator = struct {
         frame.values.deinit();
     }
 
-    /// A structured region reads lexical parents, but never crosses a call.
     pub fn getValue(self: *Evaluator, value: *ir.Value) ?ir.Attribute {
         var remaining = self.frames.items.len;
         while (remaining > 0) {
@@ -267,6 +285,7 @@ pub const Evaluator = struct {
         return .{
             .state = self,
             .allocator = self.allocator,
+            .index_layout = self.index_layout,
             .emitDiagnostic = evalContextEmitDiagnostic,
             .evaluateRegion = evalContextEvaluateRegion,
             .evaluateRegionWithArgs = evalContextEvaluateRegionWithArgs,
@@ -352,8 +371,6 @@ pub const Evaluator = struct {
         return self.evaluateRegionInternal(region);
     }
 
-    /// Forget the last failure when a caller outside any evaluation starts a new one. A call
-    /// made while a function is being evaluated keeps what its caller has seen.
     fn beginInvocation(self: *Evaluator) void {
         if (self.recursion_depth == 0) self.failed_op = null;
     }

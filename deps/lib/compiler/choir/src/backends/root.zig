@@ -1,20 +1,22 @@
-pub const artifact = @import("artifact/root.zig");
-pub const aarch64 = @import("aarch64/root.zig");
+pub const artifact = @import("artifact");
 pub const contract = @import("contract.zig");
+pub const cpu = @import("cpu/root.zig");
 pub const debug_info = @import("debug.zig");
 pub const elf_object = @import("elf.zig");
+pub const coff_object = @import("coff.zig");
+pub const fixup = @import("fixup.zig");
 pub const execution = @import("execution/root.zig");
 pub const gpu = @import("gpu/root.zig");
 pub const interface = @import("interface.zig");
+pub const library = @import("lower").library;
 pub const machine_code = @import("machine.zig");
 pub const data = @import("data.zig");
 pub const macho = @import("macho/root.zig");
-pub const regalloc = @import("regalloc/root.zig");
+pub const mcfg = @import("mcfg");
 pub const signature = @import("signature.zig");
 pub const target = @import("target.zig");
-pub const translation = @import("translation.zig");
+pub const translation = @import("translation");
 pub const wasm = @import("wasm/root.zig");
-pub const x86_64 = @import("x64/root.zig");
 
 pub const ConversionLegalitySpec = target.ConversionLegalitySpec;
 pub const ConversionPatternEntry = target.ConversionPatternEntry;

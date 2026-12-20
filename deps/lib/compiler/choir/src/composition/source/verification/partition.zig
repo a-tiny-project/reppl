@@ -1,4 +1,4 @@
-const std = @import("std");
+const schema = @import("schema");
 const source = @import("../root.zig");
 const verification = @import("root.zig");
 
@@ -6,7 +6,9 @@ pub fn verifySpec(module: *const source.PartitionedModule, spec: source.Partitio
     if (spec.name.len == 0) return error.EmptyPartition;
     if (spec.product.stage.len == 0) return error.EmptyProductRef;
     if (spec.provenance.path.len == 0 or spec.provenance.symbol.len == 0) return error.EmptyProvenance;
+    schema.validate(spec.pipeline) catch return error.MalformedIdentity;
     try verifyBoundaryRoles(module, spec.inputs, spec.outputs);
+    try verifyProducers(module, spec.id, spec.outputs);
     for (module.partitions.items) |partition_value| {
         if (partition_value.product.eql(spec.product)) return error.DuplicateProductRef;
     }
@@ -16,35 +18,67 @@ pub fn verifyValue(module: *const source.PartitionedModule, partition_value: sou
     if (partition_value.name.len == 0) return error.EmptyPartition;
     if (partition_value.product.stage.len == 0) return error.EmptyProductRef;
     if (partition_value.provenance.path.len == 0 or partition_value.provenance.symbol.len == 0) return error.EmptyProvenance;
+    schema.validate(partition_value.pipeline) catch return error.MalformedIdentity;
     try verifyBoundaryRoles(module, partition_value.inputs, partition_value.outputs);
+    try verifyProducers(module, partition_value.id, partition_value.outputs);
 }
 
 pub fn verifyBoundaryRoles(
     module: *const source.PartitionedModule,
-    inputs: []const source.BoundaryId,
-    outputs: []const source.BoundaryId,
+    inputs: []const source.Port,
+    outputs: []const source.Port,
 ) verification.Error!void {
-    for (inputs) |id| {
-        const boundary_value = module.boundary(id) orelse return error.MissingBoundary;
-        if (boundary_value.access == .write) return error.AccessMismatch;
-        if (boundary_value.ownership == .produced) return error.OwnershipMismatch;
+    for (inputs, 0..) |port, index| {
+        _ = module.boundary(port.boundary) orelse return error.MissingBoundary;
+        if (port.access == .write) return error.AccessMismatch;
+        if (port.ownership != .borrowed) return error.OwnershipMismatch;
+        for (inputs[0..index]) |previous| if (previous.boundary.value == port.boundary.value) return error.DuplicateBoundaryUse;
     }
-    for (outputs) |id| {
-        const boundary_value = module.boundary(id) orelse return error.MissingBoundary;
-        if (boundary_value.access == .read) return error.AccessMismatch;
+    for (outputs, 0..) |port, index| {
+        _ = module.boundary(port.boundary) orelse return error.MissingBoundary;
+        if (port.access == .read) return error.AccessMismatch;
+        for (outputs[0..index]) |previous| if (previous.boundary.value == port.boundary.value) return error.DuplicateBoundaryUse;
+    }
+    const use_count = inputs.len + outputs.len;
+    for (0..use_count) |index| {
+        const use = useAt(module, inputs, outputs, index);
+        const use_extent = verification.boundary.extent(use.boundary) orelse continue;
+        for (0..index) |previous_index| {
+            const previous = useAt(module, inputs, outputs, previous_index);
+            const previous_extent = verification.boundary.extent(previous.boundary) orelse continue;
+            if (!use_extent.overlaps(previous_extent)) continue;
+            if (use.writes or previous.writes) return error.AliasHazard;
+        }
     }
 }
 
-fn mutableBoundary(module: *source.PartitionedModule, id: source.BoundaryId) ?*source.Boundary {
-    for (module.boundaries.items) |*boundary_value| {
-        if (boundary_value.id.value == id.value) return boundary_value;
+const Use = struct {
+    boundary: *const source.Boundary,
+    writes: bool,
+};
+
+fn useAt(
+    module: *const source.PartitionedModule,
+    inputs: []const source.Port,
+    outputs: []const source.Port,
+    index: usize,
+) Use {
+    if (index < inputs.len) {
+        const boundary_value = module.boundary(inputs[index].boundary).?;
+        return .{ .boundary = boundary_value, .writes = inputs[index].access != .read };
     }
-    return null;
+    return .{ .boundary = module.boundary(outputs[index - inputs.len].boundary).?, .writes = true };
 }
 
-fn mutablePartition(module: *source.PartitionedModule, id: source.PartitionId) ?*source.Partition {
-    for (module.partitions.items) |*partition_value| {
-        if (partition_value.id.value == id.value) return partition_value;
+fn verifyProducers(module: *const source.PartitionedModule, id: source.PartitionId, outputs: []const source.Port) verification.Error!void {
+    for (outputs) |port| {
+        if (port.ownership != .produced) continue;
+        for (module.partitions.items) |partition| {
+            if (partition.id.value == id.value) continue;
+            for (partition.outputs) |previous| {
+                if (previous.ownership == .produced and previous.boundary.value == port.boundary.value)
+                    return error.DuplicateProducer;
+            }
+        }
     }
-    return null;
 }

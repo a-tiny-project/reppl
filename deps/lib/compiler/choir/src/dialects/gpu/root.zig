@@ -11,5 +11,6 @@ pub const MemoryOrder = tags.MemoryOrder;
 pub const ShuffleMode = tags.ShuffleMode;
 pub const WarpOpKind = tags.WarpOpKind;
 pub const MmaShape = tags.MmaShape;
+pub const MmaPrecision = tags.MmaPrecision;
 pub const Stage = tags.Stage;
 pub const GpuDialect = dialect.GpuDialect;

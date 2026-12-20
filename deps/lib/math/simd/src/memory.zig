@@ -250,7 +250,7 @@ fn verifyStream(comptime T: type) !void {
     }
     var output: [8]T = @splat(0);
     stream(D, @as(D.Vector, expected), &output);
-    simd.flushStream();
+    simd.cache.flushStream();
     try std.testing.expectEqualSlices(T, &expected, output[0..4]);
     try std.testing.expectEqualSlices(T, &@as([4]T, @splat(0)), output[4..]);
 }

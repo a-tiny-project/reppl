@@ -1,8 +1,8 @@
 const std = @import("std");
 const apple = @import("root.zig");
-const sys = @import("../root.zig");
+const capabilities = @import("../rt/capabilities.zig");
 
-pub const available = sys.capabilities.current.supportsAppleMetal();
+pub const available = capabilities.current.supportsAppleMetal();
 
 pub const Device = *opaque {};
 pub const CommandQueue = *opaque {};
@@ -29,8 +29,17 @@ pub const IndirectCommandBufferDescriptor = *opaque {};
 pub const IndirectCommandBuffer = *opaque {};
 pub const IndirectRenderCommand = *opaque {};
 pub const Drawable = *opaque {};
-/// A `CAMetalLayer`.
 pub const Layer = *opaque {};
+pub const BinaryArchiveDescriptor = *opaque {};
+pub const BinaryArchive = *opaque {};
+pub const ComputePipelineDescriptor = *opaque {};
+
+pub const PipelineOption = apple.foundation.NSUInteger;
+pub const pipeline_option_none: PipelineOption = 0;
+pub const pipeline_option_fail_on_binary_archive_miss: PipelineOption = 1 << 2;
+
+pub const DrawablePresentedBlock = apple.block.Literal(*const fn (*const anyopaque, Drawable) callconv(.c) void);
+pub const CommandBufferCompletedBlock = apple.block.Literal(*const fn (*const anyopaque, CommandBuffer) callconv(.c) void);
 
 pub const ResourceOptions = apple.foundation.NSUInteger;
 pub const resource_storage_mode_shared: ResourceOptions = 0;
@@ -47,7 +56,6 @@ pub const Origin = extern struct {
     z: apple.foundation.NSUInteger = 0,
 };
 
-/// `MTLViewport`: a pixel rectangle with its origin at the top left, and the depth range.
 pub const Viewport = extern struct {
     origin_x: f64,
     origin_y: f64,
@@ -71,7 +79,6 @@ pub const ClearColor = extern struct {
     alpha: f64,
 };
 
-/// `NSRange`.
 pub const Range = extern struct {
     location: apple.foundation.NSUInteger,
     length: apple.foundation.NSUInteger,
@@ -119,7 +126,6 @@ pub const IndexType = enum(apple.foundation.NSUInteger) {
     _,
 };
 
-/// `MTLCompareFunction`, which applies as `fragment op stored`.
 pub const CompareFunction = enum(apple.foundation.NSUInteger) {
     never = 0,
     less = 1,
@@ -140,7 +146,6 @@ pub const BlendFactor = enum(apple.foundation.NSUInteger) {
     _,
 };
 
-/// The factors of one additive blend, `source * s + destination * d` per channel group.
 pub const Blend = struct {
     source_rgb: BlendFactor,
     destination_rgb: BlendFactor,
@@ -196,11 +201,8 @@ pub const RenderStages = apple.foundation.NSUInteger;
 pub const render_stage_vertex: RenderStages = 1 << 0;
 pub const render_stage_fragment: RenderStages = 1 << 1;
 
-/// How a library compiled from source treats floating point.
 pub const MathSetting = enum {
-    /// `mathMode` is `MTLMathModeSafe`, which macOS 15 introduced.
     math_mode_safe,
-    /// `fastMathEnabled` is `NO`, the older property the safe mode replaces.
     fast_math_disabled,
 };
 
@@ -233,8 +235,26 @@ pub const CommandBufferError = enum(apple.foundation.NSUInteger) {
 
 extern fn MTLCreateSystemDefaultDevice() ?Device;
 
+const CreateSystemDefaultDeviceFn = *const fn () callconv(.c) ?Device;
+var dynamic_create_device_addr = std.atomic.Value(usize).init(0);
+
 pub fn systemDefaultDevice() ?Device {
     return MTLCreateSystemDefaultDevice();
+}
+
+pub fn systemDefaultDeviceDynamic() ?Device {
+    if (comptime !available) return null;
+    const cached = dynamic_create_device_addr.load(.acquire);
+    if (cached != 0) {
+        const func: CreateSystemDefaultDeviceFn = @ptrFromInt(cached);
+        return func();
+    }
+    const handle = std.c.dlopen("/System/Library/Frameworks/Metal.framework/Metal", .{ .LAZY = true }) orelse return null;
+    const sym = std.c.dlsym(handle, "MTLCreateSystemDefaultDevice") orelse return null;
+    const addr = @intFromPtr(sym);
+    dynamic_create_device_addr.store(addr, .release);
+    const func: CreateSystemDefaultDeviceFn = @ptrFromInt(addr);
+    return func();
 }
 
 pub fn newCommandQueue(device: Device) ?CommandQueue {
@@ -243,6 +263,10 @@ pub fn newCommandQueue(device: Device) ?CommandQueue {
 
 pub fn newSharedEvent(device: Device) ?SharedEvent {
     return apple.objc.send(?SharedEvent, @ptrCast(device), apple.objc.selector("newSharedEvent"), .{});
+}
+
+pub fn maxBufferLength(device: Device) usize {
+    return apple.objc.send(usize, @ptrCast(device), apple.objc.selector("maxBufferLength"), .{});
 }
 
 pub fn newBuffer(device: Device, byte_size: usize) ?Buffer {
@@ -298,6 +322,94 @@ pub fn newComputePipelineState(
     );
 }
 
+pub fn newBinaryArchive(
+    device: Device,
+    file_path: ?[]const u8,
+    out_error: *?apple.foundation.Error,
+) ?BinaryArchive {
+    const descriptor = newObject(BinaryArchiveDescriptor, "MTLBinaryArchiveDescriptor") orelse return null;
+    defer apple.objc.release(descriptor);
+    if (file_path) |path| {
+        const url = fileUrlWithPath(path) orelse return null;
+        apple.objc.send(void, @ptrCast(descriptor), apple.objc.selector("setUrl:"), .{url});
+    }
+    return apple.objc.send(
+        ?BinaryArchive,
+        @ptrCast(device),
+        apple.objc.selector("newBinaryArchiveWithDescriptor:error:"),
+        .{ descriptor, out_error },
+    );
+}
+
+pub fn addComputePipelineFunctions(
+    archive: BinaryArchive,
+    descriptor: ComputePipelineDescriptor,
+    out_error: *?apple.foundation.Error,
+) bool {
+    const added = apple.objc.send(
+        apple.objc.BOOL,
+        @ptrCast(archive),
+        apple.objc.selector("addComputePipelineFunctionsWithDescriptor:error:"),
+        .{ descriptor, out_error },
+    );
+    return apple.objc.isTrue(added);
+}
+
+pub fn serializeBinaryArchive(
+    archive: BinaryArchive,
+    file_path: []const u8,
+    out_error: *?apple.foundation.Error,
+) bool {
+    const url = fileUrlWithPath(file_path) orelse return false;
+    const saved = apple.objc.send(
+        apple.objc.BOOL,
+        @ptrCast(archive),
+        apple.objc.selector("serializeToURL:error:"),
+        .{ url, out_error },
+    );
+    return apple.objc.isTrue(saved);
+}
+
+pub fn newComputePipelineDescriptor(
+    function: Function,
+    archive: ?BinaryArchive,
+) ?ComputePipelineDescriptor {
+    const descriptor = newObject(ComputePipelineDescriptor, "MTLComputePipelineDescriptor") orelse return null;
+    const target: apple.objc.Id = @ptrCast(descriptor);
+    apple.objc.send(void, target, apple.objc.selector("setComputeFunction:"), .{function});
+    if (archive) |binary_archive| {
+        const array_class = apple.objc.class("NSArray") orelse {
+            apple.objc.release(descriptor);
+            return null;
+        };
+        const array = apple.objc.send(
+            ?apple.objc.Id,
+            array_class,
+            apple.objc.selector("arrayWithObject:"),
+            .{binary_archive},
+        ) orelse {
+            apple.objc.release(descriptor);
+            return null;
+        };
+        apple.objc.send(void, target, apple.objc.selector("setBinaryArchives:"), .{array});
+    }
+    return descriptor;
+}
+
+pub fn newComputePipelineStateWithDescriptor(
+    device: Device,
+    descriptor: ComputePipelineDescriptor,
+    options: PipelineOption,
+    out_error: *?apple.foundation.Error,
+) ?ComputePipelineState {
+    return apple.objc.send(
+        ?ComputePipelineState,
+        @ptrCast(device),
+        apple.objc.selector("newComputePipelineStateWithDescriptor:options:reflection:error:"),
+        .{ descriptor, options, @as(?*anyopaque, null), out_error },
+    );
+}
+
 pub fn commandBuffer(queue: CommandQueue) ?CommandBuffer {
     return apple.objc.send(?CommandBuffer, @ptrCast(queue), apple.objc.selector("commandBuffer"), .{});
 }
@@ -317,6 +429,19 @@ pub fn setSignaledValue(event: SharedEvent, value: u64) void {
 
 pub fn signaledValue(event: SharedEvent) u64 {
     return apple.objc.send(u64, @ptrCast(event), apple.objc.selector("signaledValue"), .{});
+}
+
+pub fn waitUntilSignaledValue(event: SharedEvent, value: u64, timeout_ms: u64) bool {
+    const sel = apple.objc.selector("waitUntilSignaledValue:timeoutMS:");
+    if (!apple.objc.respondsTo(@ptrCast(event), sel)) {
+        return signaledValue(event) >= value;
+    }
+    return apple.objc.isTrue(apple.objc.send(
+        apple.objc.BOOL,
+        @ptrCast(event),
+        sel,
+        .{ value, timeout_ms },
+    ));
 }
 
 pub fn encodeSignalEvent(command_buffer: CommandBuffer, event: SharedEvent, value: u64) void {
@@ -399,6 +524,10 @@ pub fn waitUntilCompleted(command_buffer: CommandBuffer) void {
     apple.objc.send(void, @ptrCast(command_buffer), apple.objc.selector("waitUntilCompleted"), .{});
 }
 
+pub fn waitUntilScheduled(command_buffer: CommandBuffer) void {
+    apple.objc.send(void, @ptrCast(command_buffer), apple.objc.selector("waitUntilScheduled"), .{});
+}
+
 pub fn commandBufferStatus(command_buffer: CommandBuffer) CommandBufferStatus {
     const raw = apple.objc.send(
         apple.foundation.NSUInteger,
@@ -422,8 +551,6 @@ pub fn bufferContents(buffer: Buffer) ?*anyopaque {
     return apple.objc.send(?*anyopaque, @ptrCast(buffer), apple.objc.selector("contents"), .{});
 }
 
-/// Compile options with fast math off: no reassociation, no finite-math assumption and no flush of
-/// subnormals beyond what the device does itself. The caller releases the options.
 pub fn newSafeCompileOptions(setting: *MathSetting) ?CompileOptions {
     const options = newObject(CompileOptions, "MTLCompileOptions") orelse return null;
     if (apple.objc.respondsTo(@ptrCast(options), apple.objc.selector("setMathMode:"))) {
@@ -436,11 +563,37 @@ pub fn newSafeCompileOptions(setting: *MathSetting) ?CompileOptions {
     return options;
 }
 
+pub fn detectMathSetting() MathSetting {
+    const options_class = apple.objc.class("MTLCompileOptions") orelse return .fast_math_disabled;
+    const responds = apple.objc.send(
+        apple.objc.BOOL,
+        options_class,
+        apple.objc.selector("instancesRespondToSelector:"),
+        .{apple.objc.selector("setMathMode:")},
+    );
+    return if (apple.objc.isTrue(responds)) .math_mode_safe else .fast_math_disabled;
+}
+
+pub fn operatingSystemVersionString() ?apple.foundation.String {
+    const info_class = apple.objc.class("NSProcessInfo") orelse return null;
+    const process_info = apple.objc.send(
+        ?apple.objc.Id,
+        info_class,
+        apple.objc.selector("processInfo"),
+        .{},
+    ) orelse return null;
+    return apple.objc.send(
+        ?apple.foundation.String,
+        process_info,
+        apple.objc.selector("operatingSystemVersionString"),
+        .{},
+    );
+}
+
 pub fn deviceName(device: Device) ?apple.foundation.String {
     return apple.objc.send(?apple.foundation.String, @ptrCast(device), apple.objc.selector("name"), .{});
 }
 
-/// A private 2D texture without mipmaps. The caller releases it.
 pub fn newTexture2D(
     device: Device,
     format: PixelFormat,
@@ -461,7 +614,6 @@ pub fn newTexture2D(
     return apple.objc.send(?Texture, @ptrCast(device), apple.objc.selector("newTextureWithDescriptor:"), .{descriptor});
 }
 
-/// A 2D texture of `levels` mip levels, level 0 of `width` by `height`. The caller releases it.
 pub fn newTexture2DLevels(
     device: Device,
     format: PixelFormat,
@@ -484,8 +636,6 @@ pub fn newTexture2DLevels(
     return apple.objc.send(?Texture, @ptrCast(device), apple.objc.selector("newTextureWithDescriptor:"), .{descriptor});
 }
 
-/// A sampler that reads `mip` levels and averages up to `max_anisotropy` texels along a read's
-/// long axis. The caller releases it.
 pub fn newSamplerStateMipmapped(
     device: Device,
     filter: SamplerFilter,
@@ -506,7 +656,6 @@ pub fn newSamplerStateMipmapped(
     return apple.objc.send(?SamplerState, @ptrCast(device), apple.objc.selector("newSamplerStateWithDescriptor:"), .{descriptor});
 }
 
-/// A sampler without mipmaps. The caller releases it.
 pub fn newSamplerState(device: Device, filter: SamplerFilter, address: SamplerAddressMode) ?SamplerState {
     const descriptor = newObject(SamplerDescriptor, "MTLSamplerDescriptor") orelse return null;
     defer apple.objc.release(descriptor);
@@ -518,7 +667,6 @@ pub fn newSamplerState(device: Device, filter: SamplerFilter, address: SamplerAd
     return apple.objc.send(?SamplerState, @ptrCast(device), apple.objc.selector("newSamplerStateWithDescriptor:"), .{descriptor});
 }
 
-/// An empty vertex descriptor, autoreleased.
 pub fn vertexDescriptor() ?VertexDescriptor {
     const descriptor_class = apple.objc.class("MTLVertexDescriptor") orelse return null;
     return apple.objc.send(?VertexDescriptor, descriptor_class, apple.objc.selector("vertexDescriptor"), .{});
@@ -551,7 +699,6 @@ pub fn setVertexLayout(
     apple.objc.send(void, layout, apple.objc.selector("setStepRate:"), .{@as(apple.foundation.NSUInteger, 1)});
 }
 
-/// The description of a render pipeline with one color attachment. The caller releases it.
 pub const RenderPipelineDesc = struct {
     vertex: Function,
     fragment: Function,
@@ -559,7 +706,6 @@ pub const RenderPipelineDesc = struct {
     color_format: PixelFormat,
     blend: ?Blend,
     depth_format: ?PixelFormat,
-    /// Whether an indirect command buffer may set the pipeline.
     indirect: bool,
 };
 
@@ -596,7 +742,6 @@ pub fn newRenderPipelineState(
     );
 }
 
-/// A depth test without stencil. The caller releases it.
 pub fn newDepthStencilState(device: Device, compare: CompareFunction, write: bool) ?DepthStencilState {
     const descriptor = newObject(apple.objc.Id, "MTLDepthStencilDescriptor") orelse return null;
     defer apple.objc.release(descriptor);
@@ -605,13 +750,11 @@ pub fn newDepthStencilState(device: Device, compare: CompareFunction, write: boo
     return apple.objc.send(?DepthStencilState, @ptrCast(device), apple.objc.selector("newDepthStencilStateWithDescriptor:"), .{descriptor});
 }
 
-/// An empty render pass descriptor, autoreleased.
 pub fn renderPassDescriptor() ?RenderPassDescriptor {
     const descriptor_class = apple.objc.class("MTLRenderPassDescriptor") orelse return null;
     return apple.objc.send(?RenderPassDescriptor, descriptor_class, apple.objc.selector("renderPassDescriptor"), .{});
 }
 
-/// Makes `texture` color attachment 0, stored at the end of the pass.
 pub fn setColorAttachment(descriptor: RenderPassDescriptor, texture: Texture, load: LoadAction, clear: ClearColor) void {
     const attachments = apple.objc.send(apple.objc.Id, @ptrCast(descriptor), apple.objc.selector("colorAttachments"), .{});
     const color = subscript(attachments, 0);
@@ -619,7 +762,6 @@ pub fn setColorAttachment(descriptor: RenderPassDescriptor, texture: Texture, lo
     apple.objc.send(void, color, apple.objc.selector("setClearColor:"), .{clear});
 }
 
-/// Makes `texture` the depth attachment, stored at the end of the pass.
 pub fn setDepthAttachment(descriptor: RenderPassDescriptor, texture: Texture, load: LoadAction, clear: f64) void {
     const depth = apple.objc.send(apple.objc.Id, @ptrCast(descriptor), apple.objc.selector("depthAttachment"), .{});
     setAttachment(depth, @ptrCast(texture), load);
@@ -670,7 +812,6 @@ pub fn setScissorRect(encoder: RenderCommandEncoder, rect: ScissorRect) void {
     apple.objc.send(void, @ptrCast(encoder), apple.objc.selector("setScissorRect:"), .{rect});
 }
 
-/// `MTLWinding`: the order, as seen on screen, of a front-facing triangle's vertices.
 pub const Winding = enum(apple.foundation.NSUInteger) {
     clockwise = 0,
     counter_clockwise = 1,
@@ -680,7 +821,6 @@ pub fn setFrontFacingWinding(encoder: RenderCommandEncoder, winding: Winding) vo
     apple.objc.send(void, @ptrCast(encoder), apple.objc.selector("setFrontFacingWinding:"), .{@backingInt(winding)});
 }
 
-/// `MTLCullMode`: the faces, by the encoder's front-facing winding, that it leaves undrawn.
 pub const CullMode = enum(apple.foundation.NSUInteger) {
     none = 0,
     front = 1,
@@ -752,7 +892,6 @@ pub fn drawIndexedPrimitives(
     );
 }
 
-/// Makes `buffers` resident for the commands of an indirect command buffer that read them.
 pub fn useResources(encoder: RenderCommandEncoder, buffers: []const Buffer) void {
     if (buffers.len == 0) return;
     apple.objc.send(
@@ -775,7 +914,59 @@ pub fn endBlitEncoding(encoder: BlitCommandEncoder) void {
     apple.objc.send(void, @ptrCast(encoder), apple.objc.selector("endEncoding"), .{});
 }
 
-/// Copies rows of `bytes_per_row` from `buffer` into the whole of mip 0 of `texture`.
+pub fn fillBuffer(encoder: BlitCommandEncoder, buffer: Buffer, range: Range, value: u8) void {
+    apple.objc.send(void, @ptrCast(encoder), apple.objc.selector("fillBuffer:range:value:"), .{ buffer, range, value });
+}
+
+pub fn copyBufferToBuffer(
+    encoder: BlitCommandEncoder,
+    source: Buffer,
+    source_offset: u64,
+    destination: Buffer,
+    destination_offset: u64,
+    size: u64,
+) void {
+    apple.objc.send(
+        void,
+        @ptrCast(encoder),
+        apple.objc.selector("copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:"),
+        .{
+            source,
+            @as(apple.foundation.NSUInteger, source_offset),
+            destination,
+            @as(apple.foundation.NSUInteger, destination_offset),
+            @as(apple.foundation.NSUInteger, size),
+        },
+    );
+}
+
+pub fn copyBufferRegionToTexture(
+    encoder: BlitCommandEncoder,
+    buffer: Buffer,
+    source_offset: u64,
+    bytes_per_row: u64,
+    texture: Texture,
+    size: Size,
+    origin: Origin,
+) void {
+    apple.objc.send(
+        void,
+        @ptrCast(encoder),
+        apple.objc.selector("copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:"),
+        .{
+            buffer,
+            @as(apple.foundation.NSUInteger, source_offset),
+            @as(apple.foundation.NSUInteger, bytes_per_row),
+            @as(apple.foundation.NSUInteger, 0),
+            size,
+            texture,
+            @as(apple.foundation.NSUInteger, 0),
+            @as(apple.foundation.NSUInteger, 0),
+            origin,
+        },
+    );
+}
+
 pub fn copyBufferToTexture(
     encoder: BlitCommandEncoder,
     buffer: Buffer,
@@ -786,8 +977,6 @@ pub fn copyBufferToTexture(
     copyBufferToTextureLevel(encoder, buffer, bytes_per_row, texture, size, 0);
 }
 
-/// Copies rows of `bytes_per_row` from `buffer` into the whole of mip `level` of `texture`, whose
-/// extent is `size`.
 pub fn copyBufferToTextureLevel(
     encoder: BlitCommandEncoder,
     buffer: Buffer,
@@ -804,7 +993,6 @@ pub fn copyBufferToTextureLevel(
     );
 }
 
-/// Copies the whole of mip 0 of `texture` into `buffer`, rows of `bytes_per_row` from the top.
 pub fn copyTextureToBuffer(
     encoder: BlitCommandEncoder,
     texture: Texture,
@@ -815,8 +1003,6 @@ pub fn copyTextureToBuffer(
     copyTextureLevelToBuffer(encoder, texture, size, 0, buffer, bytes_per_row);
 }
 
-/// Copies the whole of mip `level` of `texture`, whose extent is `size`, into `buffer`, rows of
-/// `bytes_per_row` from the top.
 pub fn copyTextureLevelToBuffer(
     encoder: BlitCommandEncoder,
     texture: Texture,
@@ -833,9 +1019,6 @@ pub fn copyTextureLevelToBuffer(
     );
 }
 
-/// An indirect command buffer of up to `max_commands` draws, each of which sets its own pipeline
-/// and buffers and inherits every other state from the encoder that executes it. The caller
-/// releases it.
 pub fn newIndirectCommandBuffer(device: Device, max_commands: u32) ?IndirectCommandBuffer {
     const descriptor = newObject(IndirectCommandBufferDescriptor, "MTLIndirectCommandBufferDescriptor") orelse return null;
     defer apple.objc.release(descriptor);
@@ -854,15 +1037,12 @@ pub fn newIndirectCommandBuffer(device: Device, max_commands: u32) ?IndirectComm
     );
 }
 
-/// Buffer indices an indirect command may bind, in each stage: all 31 of them.
 pub const max_indirect_buffer_bindings = 31;
 
 pub fn indirectRenderCommand(commands: IndirectCommandBuffer, index: u32) IndirectRenderCommand {
     return apple.objc.send(IndirectRenderCommand, @ptrCast(commands), apple.objc.selector("indirectRenderCommandAtIndex:"), .{@as(apple.foundation.NSUInteger, index)});
 }
 
-/// Whether an indirect render command can set its own depth-stencil state and depth bias, as
-/// macOS 14 lets it, rather than inheriting both from the encoder.
 pub fn indirectCommandsCarryDepthState(command: IndirectRenderCommand) bool {
     return apple.objc.respondsTo(@ptrCast(command), apple.objc.selector("setDepthStencilState:")) and
         apple.objc.respondsTo(@ptrCast(command), apple.objc.selector("setDepthBias:slopeScale:clamp:"));
@@ -938,9 +1118,12 @@ fn drawIndexedArguments(
     return .{ @backingInt(primitive), index_count, @backingInt(index_type), index_buffer, index_offset, instance_count, base_vertex, first_instance };
 }
 
-/// A `CAMetalLayer` that draws with `device` into drawables of `format`, readable by blits since
-/// it is not framebuffer-only. The caller releases it.
 pub fn newLayer(device: Device, format: PixelFormat, max_drawables: u32, display_sync: bool) ?Layer {
+    if (comptime available) {
+        if (apple.objc.class("CAMetalLayer") == null) {
+            _ = std.c.dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore", .{ .LAZY = true });
+        }
+    }
     const layer = newObject(Layer, "CAMetalLayer") orelse return null;
     const target: apple.objc.Id = @ptrCast(layer);
     apple.objc.send(void, target, apple.objc.selector("setDevice:"), .{device});
@@ -951,7 +1134,6 @@ pub fn newLayer(device: Device, format: PixelFormat, max_drawables: u32, display
     return layer;
 }
 
-/// Places `layer` over the whole of `parent`, with drawables of `width` by `height` pixels.
 pub fn attachLayer(layer: Layer, parent: apple.objc.Id, width: u32, height: u32) void {
     const target: apple.objc.Id = @ptrCast(layer);
     const bounds = apple.objc.send(apple.cocoa.NSRect, parent, apple.objc.selector("bounds"), .{});
@@ -970,14 +1152,117 @@ pub fn detachLayer(layer: Layer) void {
     apple.objc.send(void, @ptrCast(layer), apple.objc.selector("removeFromSuperlayer"), .{});
 }
 
-/// The layer's next drawable, autoreleased, or null when none frees up within the layer's
-/// one-second timeout.
+pub fn reconfigureLayer(
+    layer: Layer,
+    parent: apple.objc.Id,
+    width: u32,
+    height: u32,
+    display_sync: bool,
+) void {
+    const tx_class = apple.objc.class("CATransaction");
+    if (tx_class) |tx| {
+        apple.objc.send(void, tx, apple.objc.selector("begin"), .{});
+        apple.objc.send(void, tx, apple.objc.selector("setDisableActions:"), .{apple.objc.boolean(true)});
+    }
+    defer if (tx_class) |tx| apple.objc.send(void, tx, apple.objc.selector("commit"), .{});
+
+    const target: apple.objc.Id = @ptrCast(layer);
+    const bounds = apple.objc.send(apple.cocoa.NSRect, parent, apple.objc.selector("bounds"), .{});
+    apple.objc.send(void, target, apple.objc.selector("setFrame:"), .{bounds});
+    const scale: apple.coregraphics.CGFloat = if (bounds.size.width > 0)
+        @as(apple.coregraphics.CGFloat, @floatFromInt(width)) / bounds.size.width
+    else
+        1;
+    apple.objc.send(void, target, apple.objc.selector("setContentsScale:"), .{scale});
+    const drawable_size = apple.cocoa.NSSize{ .width = @floatFromInt(width), .height = @floatFromInt(height) };
+    apple.objc.send(void, target, apple.objc.selector("setDrawableSize:"), .{drawable_size});
+    apple.objc.send(void, target, apple.objc.selector("setDisplaySyncEnabled:"), .{apple.objc.boolean(display_sync)});
+}
+
+pub fn setDisplaySyncEnabled(layer: Layer, enabled: bool) void {
+    apple.objc.send(void, @ptrCast(layer), apple.objc.selector("setDisplaySyncEnabled:"), .{apple.objc.boolean(enabled)});
+}
+
+pub fn setPresentsWithTransaction(layer: Layer, enabled: bool) void {
+    apple.objc.send(void, @ptrCast(layer), apple.objc.selector("setPresentsWithTransaction:"), .{apple.objc.boolean(enabled)});
+}
+
+pub fn windowInLiveResize(window: apple.objc.Id) bool {
+    const sel = apple.objc.selector("inLiveResize");
+    if (!apple.objc.respondsTo(window, sel)) return false;
+    return apple.objc.isTrue(apple.objc.send(apple.objc.BOOL, window, sel, .{}));
+}
+
 pub fn nextDrawable(layer: Layer) ?Drawable {
     return apple.objc.send(?Drawable, @ptrCast(layer), apple.objc.selector("nextDrawable"), .{});
 }
 
 pub fn drawableTexture(drawable: Drawable) ?Texture {
     return apple.objc.send(?Texture, @ptrCast(drawable), apple.objc.selector("texture"), .{});
+}
+
+pub fn textureBackingKey(texture: Texture) usize {
+    const sel = apple.objc.selector("iosurface");
+    if (apple.objc.respondsTo(@ptrCast(texture), sel)) {
+        if (apple.objc.send(?*anyopaque, @ptrCast(texture), sel, .{})) |surface| {
+            return @intFromPtr(surface);
+        }
+    }
+    return @intFromPtr(texture);
+}
+
+pub fn presentDrawableSync(drawable: Drawable) void {
+    apple.objc.send(void, @ptrCast(drawable), apple.objc.selector("present"), .{});
+}
+
+pub fn drawablePresentedTime(drawable: Drawable) f64 {
+    const sel = apple.objc.selector("presentedTime");
+    if (!apple.objc.respondsTo(@ptrCast(drawable), sel)) return 0;
+    return apple.objc.send(f64, @ptrCast(drawable), sel, .{});
+}
+
+pub fn drawableId(drawable: Drawable) u64 {
+    const sel = apple.objc.selector("drawableID");
+    if (!apple.objc.respondsTo(@ptrCast(drawable), sel)) return 0;
+    return apple.objc.send(apple.foundation.NSUInteger, @ptrCast(drawable), sel, .{});
+}
+
+pub fn addDrawablePresentedHandler(drawable: Drawable, handler: *const DrawablePresentedBlock) bool {
+    const sel = apple.objc.selector("addPresentedHandler:");
+    if (!apple.objc.respondsTo(@ptrCast(drawable), sel)) return false;
+    apple.objc.send(void, @ptrCast(drawable), sel, .{@as(*const anyopaque, @ptrCast(handler))});
+    return true;
+}
+
+pub fn addCommandBufferCompletedHandler(command_buffer: CommandBuffer, handler: *const CommandBufferCompletedBlock) bool {
+    const sel = apple.objc.selector("addCompletedHandler:");
+    if (!apple.objc.respondsTo(@ptrCast(command_buffer), sel)) return false;
+    apple.objc.send(void, @ptrCast(command_buffer), sel, .{@as(*const anyopaque, @ptrCast(handler))});
+    return true;
+}
+
+pub fn commandBufferGpuStartTime(command_buffer: CommandBuffer) f64 {
+    const sel = apple.objc.selector("GPUStartTime");
+    if (!apple.objc.respondsTo(@ptrCast(command_buffer), sel)) return 0;
+    return apple.objc.send(f64, @ptrCast(command_buffer), sel, .{});
+}
+
+pub fn commandBufferGpuEndTime(command_buffer: CommandBuffer) f64 {
+    const sel = apple.objc.selector("GPUEndTime");
+    if (!apple.objc.respondsTo(@ptrCast(command_buffer), sel)) return 0;
+    return apple.objc.send(f64, @ptrCast(command_buffer), sel, .{});
+}
+
+fn fileUrlWithPath(path: []const u8) ?apple.objc.Id {
+    const path_string = apple.foundation.stringFromBytes(path) orelse return null;
+    defer apple.objc.release(path_string);
+    const url_class = apple.objc.class("NSURL") orelse return null;
+    return apple.objc.send(
+        ?apple.objc.Id,
+        url_class,
+        apple.objc.selector("fileURLWithPath:isDirectory:"),
+        .{ path_string, apple.objc.boolean(false) },
+    );
 }
 
 fn newObject(comptime T: type, class_name: [*:0]const u8) ?T {

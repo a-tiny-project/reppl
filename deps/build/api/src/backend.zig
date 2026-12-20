@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const target = @import("target.zig");
 
 pub const Product = enum {
@@ -6,7 +7,41 @@ pub const Product = enum {
     llvm,
 };
 
+pub const ValidationError = error{
+    LlvmBackendUnavailable,
+};
+
 pub const option = "product-backend";
+
+pub fn compilerSupportsLlvm(
+    compiler_backend: @TypeOf(builtin.zig_backend),
+    zig_exe: []const u8,
+) bool {
+    if (compiler_backend == .other) return false;
+    if (isZagExecutable(zig_exe)) return false;
+    return true;
+}
+
+pub fn activeCompilerHasLlvm(b: *const std.Build) bool {
+    return compilerSupportsLlvm(builtin.zig_backend, b.graph.zig_exe);
+}
+
+pub fn validateConfigured(
+    requested: ?Product,
+    compiler_backend: @TypeOf(builtin.zig_backend),
+    zig_exe: []const u8,
+) ValidationError!?Product {
+    if (requested == .llvm and !compilerSupportsLlvm(compiler_backend, zig_exe)) {
+        return error.LlvmBackendUnavailable;
+    }
+    return requested;
+}
+
+fn isZagExecutable(zig_exe: []const u8) bool {
+    const base = std.fs.path.basename(zig_exe);
+    if (std.mem.eql(u8, base, "zag")) return true;
+    return std.mem.indexOf(u8, zig_exe, "-zag-") != null;
+}
 
 pub const RawCompileOptions = struct {
     owner: ?Product = null,
@@ -38,6 +73,18 @@ pub const RawCompileSelection = struct {
 };
 
 pub fn configured(b: *std.Build) ?Product {
+    const requested = readOption(b);
+    return validateConfigured(requested, builtin.zig_backend, b.graph.zig_exe) catch {
+        std.debug.panic(
+            "-D{s}=llvm requires a Zig compiler with an LLVM backend, " ++
+                "but active compiler '{s}' ({s}) has no LLVM backend; " ++
+                "omit -D{s}=llvm or invoke an external LLVM Zig compiler",
+            .{ option, b.graph.zig_exe, @tagName(builtin.zig_backend), option },
+        );
+    };
+}
+
+fn readOption(b: *std.Build) ?Product {
     if (b.available_options_map.contains(option)) {
         const input = b.user_input_options.get(option) orelse return null;
         return switch (input) {
@@ -72,13 +119,6 @@ pub fn apply(
     );
 }
 
-/// Pairs a compile's linker with its backend once the graph is complete, projections included.
-/// LLD links only LLVM output, and the compiler refuses `-fno-llvm -flld`. A compile that links
-/// and asks for LLD compiles through LLVM, even when its owner chose the native backend, and an
-/// LLVM compile keeps LLD whether or not it links. A compile that links nothing on another backend
-/// drops the request and keeps the backend selected for it. The outputs requested by finalization
-/// decide: a binary requested later from such a native or default-backend compile links without
-/// the LLD its owner asked for.
 pub fn settleLinker(compile: *std.Build.Step.Compile) void {
     const settled = settledLinkage(compile.use_llvm, compile.use_lld, links(compile));
     compile.use_llvm = settled.use_llvm;
@@ -166,7 +206,7 @@ fn ordinaryHostDebug(
     if (optimize != .debug) return false;
     const resolved = root.resolved_target orelse return false;
     if (!ordinaryHostTarget(b, resolved)) return false;
-    if (moduleUsesThreadSanitizer(b, root)) return false;
+    if (moduleUsesThreadSanitizer(root)) return false;
     if (compile.kind == .lib and
         compile.linkage == .dynamic and
         resolved.result.os.tag.isDarwin())
@@ -182,17 +222,10 @@ fn ordinaryHostDebug(
     return true;
 }
 
-/// Returns the backend for a tool or test that runs on the build host: the self-hosted backend
-/// where `supportedNativeTarget` admits the host, and the compiler default elsewhere. Validation
-/// suites and native qualification projections keep an explicit pin instead, because their
-/// evidence records the native backend and `validation/verify.zig` refuses an LLVM compile.
 pub fn hostTool(b: *std.Build) ?bool {
     return if (supportedNativeTarget(b.graph.host.result)) false else null;
 }
 
-/// Admits x86_64 ELF only. The pinned self-hosted x86_64 backend emits Mach-O executables that
-/// dyld refuses (`segment '__CONST_ZIG' vm address out of order`) or that panic on misaligned
-/// heap allocations, and the stage2 AArch64 backend allocates without bound.
 fn supportedNativeTarget(value: std.Target) bool {
     if (value.cpu.arch != .x86_64) return false;
     if (value.ptrBitWidth() != 64) return false;
@@ -200,24 +233,9 @@ fn supportedNativeTarget(value: std.Target) bool {
     return value.ofmt == .elf;
 }
 
-fn moduleUsesThreadSanitizer(
-    b: *std.Build,
-    root: *std.Build.Module,
-) bool {
-    var visited: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
-    return moduleClosureUsesThreadSanitizer(b, &visited, root);
-}
-
-fn moduleClosureUsesThreadSanitizer(
-    b: *std.Build,
-    visited: *std.AutoHashMapUnmanaged(*std.Build.Module, void),
-    module: *std.Build.Module,
-) bool {
-    const entry = visited.getOrPut(b.graph.arena, module) catch @panic("OOM");
-    if (entry.found_existing) return false;
-    if (module.sanitize_thread == true) return true;
-    for (module.import_table.values()) |imported| {
-        if (moduleClosureUsesThreadSanitizer(b, visited, imported)) return true;
+fn moduleUsesThreadSanitizer(root: *std.Build.Module) bool {
+    for (root.getGraph().modules) |module| {
+        if (module.sanitize_thread == true) return true;
     }
     return false;
 }
@@ -244,8 +262,6 @@ fn settledLinkage(use_llvm: ?bool, use_lld: ?bool, linking: bool) Linkage {
     return .{ .use_llvm = use_llvm, .use_lld = null };
 }
 
-/// A compile links when it emits a binary or an import library. Otherwise the compiler runs with
-/// `-fno-emit-bin`, as for every `check.project` copy, and links nothing.
 fn links(compile: *const std.Build.Step.Compile) bool {
     return compile.generated_bin != .none or compile.generated_implib != .none;
 }

@@ -13,7 +13,6 @@
         "build.zig.zon",
         "build",
         "LICENSE",
-        "logo.svg",
         "src",
     },
 }

@@ -1,76 +1,126 @@
 const std = @import("std");
+const schema = @import("schema");
 const source = @import("../root.zig");
 const verification = @import("root.zig");
 
-pub fn verifySpec(spec: source.BoundarySpec) verification.Error!void {
-    if (spec.byte_size == 0 or spec.name.len == 0) return error.EmptyBoundary;
-    if (spec.provenance.path.len == 0 or spec.provenance.symbol.len == 0) return error.EmptyProvenance;
-    switch (spec.alias) {
-        .disjoint => {},
-        .boundary => |id| {
-            if (id.value == spec.id.value) return error.SelfBoundaryAlias;
-            if (spec.ownership == .produced) return error.ProducedBoundaryAlias;
-        },
+const Facts = struct {
+    id: source.BoundaryId,
+    name: []const u8,
+    value: source.boundary.Value,
+    alias: source.Alias,
+    path: []const u8,
+    symbol: []const u8,
+
+    fn ofSpec(spec: source.BoundarySpec) Facts {
+        return .{
+            .id = spec.id,
+            .name = spec.name,
+            .value = spec.value,
+            .alias = spec.alias,
+            .path = spec.provenance.path,
+            .symbol = spec.provenance.symbol,
+        };
     }
-    const byte_size = source.boundary.staticByteSize(spec.element_type, spec.dimensions) orelse return error.InvalidBoundaryShape;
-    if (byte_size != spec.byte_size) return error.BoundarySizeMismatch;
+
+    fn ofValue(value: *const source.Boundary) Facts {
+        return .{
+            .id = value.id,
+            .name = value.name,
+            .value = value.value,
+            .alias = value.alias,
+            .path = value.provenance.path,
+            .symbol = value.provenance.symbol,
+        };
+    }
+};
+
+pub fn verifySpec(spec: source.BoundarySpec) verification.Error!void {
+    try verifyFacts(Facts.ofSpec(spec));
 }
 
 pub fn verifyValue(boundary_value: source.Boundary) verification.Error!void {
-    if (boundary_value.name.len == 0 or boundary_value.byte_size == 0) return error.EmptyBoundary;
-    if (boundary_value.provenance.path.len == 0 or boundary_value.provenance.symbol.len == 0) return error.EmptyProvenance;
-    switch (boundary_value.alias) {
-        .disjoint => {},
-        .boundary => |id| {
-            if (id.value == boundary_value.id.value) return error.SelfBoundaryAlias;
-            if (boundary_value.ownership == .produced) return error.ProducedBoundaryAlias;
-        },
-    }
-    const byte_size = source.boundary.staticByteSize(boundary_value.element_type, boundary_value.dimensions) orelse return error.InvalidBoundaryShape;
-    if (byte_size != boundary_value.byte_size) return error.BoundarySizeMismatch;
+    try verifyFacts(Facts.ofValue(&boundary_value));
 }
 
 pub fn verifyAliasSpec(module: *const source.PartitionedModule, spec: source.BoundarySpec) verification.Error!void {
-    const alias_id = switch (spec.alias) {
+    const region = switch (spec.alias) {
         .disjoint => return,
-        .boundary => |id| id,
+        .region => |region| region,
     };
-    const aliased = module.boundary(alias_id) orelse return;
-    try verifyAliasTarget(aliased, spec.element_type, spec.dimensions, spec.byte_size, spec.ownership);
+    const target = module.boundary(region.boundary) orelse return;
+    try verifyAliasTarget(Facts.ofSpec(spec), region, target);
 }
 
 pub fn verifyAlias(module: *const source.PartitionedModule, boundary_value: source.Boundary) verification.Error!void {
-    const alias_id = switch (boundary_value.alias) {
+    const region = switch (boundary_value.alias) {
         .disjoint => return,
-        .boundary => |id| id,
+        .region => |region| region,
     };
-    const aliased = module.boundary(alias_id) orelse return error.MissingAliasBoundary;
-    try verifyAliasTarget(
-        aliased,
-        boundary_value.element_type,
-        boundary_value.dimensions,
-        boundary_value.byte_size,
-        boundary_value.ownership,
-    );
+    const target = module.boundary(region.boundary) orelse return error.MissingAliasBoundary;
+    try verifyAliasTarget(Facts.ofValue(&boundary_value), region, target);
+}
+
+fn verifyFacts(facts: Facts) verification.Error!void {
+    if (facts.name.len == 0) return error.EmptyBoundary;
+    if (facts.path.len == 0 or facts.symbol.len == 0) return error.EmptyProvenance;
+    switch (facts.value) {
+        .tensor => |view| {
+            const bytes = try source.boundary.footprint(view);
+            if (bytes != view.byte_size) return error.BoundarySizeMismatch;
+        },
+        .handle => |identity| {
+            schema.validate(identity) catch return error.MalformedIdentity;
+            if (facts.alias != .disjoint) return error.HandleAlias;
+        },
+    }
+    switch (facts.alias) {
+        .disjoint => {},
+        .region => |region| {
+            if (region.boundary.value == facts.id.value) return error.SelfBoundaryAlias;
+            if (!facts.value.tensor.isDense()) return error.StridedAlias;
+            _ = std.math.add(u64, region.byte_offset, facts.value.tensor.byte_size) catch
+                return error.AliasOutOfBounds;
+        },
+    }
 }
 
 fn verifyAliasTarget(
-    aliased: *const source.Boundary,
-    element_type: source.ElementType,
-    dimensions: []const u64,
-    byte_size: u64,
-    ownership: source.Ownership,
+    facts: Facts,
+    region: source.Alias.Region,
+    target: *const source.Boundary,
 ) verification.Error!void {
-    switch (aliased.alias) {
+    const target_view = target.tensor() orelse return error.HandleAlias;
+    switch (target.alias) {
         .disjoint => {},
-        .boundary => return error.NonCanonicalBoundaryAlias,
+        .region => return error.NonCanonicalBoundaryAlias,
     }
-    if (aliased.ownership == .produced) return error.ProducedAliasTarget;
-    if (aliased.ownership != ownership) return error.OwnershipMismatch;
-    if (aliased.element_type != element_type or
-        aliased.byte_size != byte_size or
-        !std.mem.eql(u64, aliased.dimensions, dimensions))
-    {
-        return error.BoundaryAliasMismatch;
+    if (!target_view.isDense()) return error.StridedAlias;
+    const view = facts.value.tensor;
+    if (view.dtype != target_view.dtype) return error.BoundaryAliasMismatch;
+    if (view.byte_size != 0 and region.byte_offset % view.dtype.alignOf() != 0) return error.MisalignedAlias;
+    const end = std.math.add(u64, region.byte_offset, view.byte_size) catch return error.AliasOutOfBounds;
+    if (end > target_view.byte_size) return error.AliasOutOfBounds;
+}
+
+pub const Extent = struct {
+    root: source.BoundaryId,
+    start: u64,
+    end: u64,
+
+    pub fn overlaps(self: Extent, other: Extent) bool {
+        return self.start < self.end and other.start < other.end and
+            self.root.value == other.root.value and self.start < other.end and other.start < self.end;
     }
+};
+
+pub fn extent(boundary_value: *const source.Boundary) ?Extent {
+    const view = boundary_value.tensor() orelse return null;
+    return switch (boundary_value.alias) {
+        .disjoint => .{ .root = boundary_value.id, .start = 0, .end = view.byte_size },
+        .region => |region| .{
+            .root = region.boundary,
+            .start = region.byte_offset,
+            .end = region.byte_offset + view.byte_size,
+        },
+    };
 }

@@ -1,16 +1,13 @@
 const std = @import("std");
-const alloc_arena = @import("alloc_arena");
 const Operation = @import("operation/root.zig").Operation;
 const Block = @import("block.zig").Block;
 const Region = @import("region.zig").Region;
-const Location = @import("location.zig").Location;
 const Value = @import("value.zig").Value;
 const OpOperand = @import("value.zig").OpOperand;
 const Attribute = @import("attribute.zig").Attribute;
 const cfg = @import("cfg.zig");
 const interfaces = @import("interfaces/root.zig");
 const trait_definitions = @import("traits.zig");
-const context_mod = @import("context/root.zig");
 const structure_item_limit = 1_000_000;
 
 pub const VerifyError = error{
@@ -72,7 +69,7 @@ pub const default_options = VerifyOptions{
 };
 
 pub fn verifyOperationStructure(op: *Operation, options: VerifyOptions) VerifyError!void {
-    return verifyStructureWithDepth(.{ .operation = op }, options, 0, null);
+    return verifyStructureWithDepth(.{ .operation = op }, .{ .operation = op }, options, 0, null);
 }
 
 const StructureTarget = union(enum) {
@@ -83,6 +80,7 @@ const StructureTarget = union(enum) {
 
 fn verifyStructureWithDepth(
     target: StructureTarget,
+    scope: StructureTarget,
     options: VerifyOptions,
     depth: usize,
     known_region_ssa_dominance: ?bool,
@@ -105,7 +103,7 @@ fn verifyStructureWithDepth(
                     break :block blockMayHaveSSADominance(parent_block);
                 };
                 for (op.operands.items) |operand| {
-                    try verifyOperandLocalDominance(op, operand.value, may_have_ssa_dominance);
+                    try verifyOperandLocalDominance(op, operand.value, may_have_ssa_dominance, scope);
                 }
             }
 
@@ -120,7 +118,7 @@ fn verifyStructureWithDepth(
                 }
 
                 if (options.recursive) {
-                    try verifyStructureWithDepth(.{ .region = region }, options, depth + 1, null);
+                    try verifyStructureWithDepth(.{ .region = region }, scope, options, depth + 1, null);
                 }
             }
         },
@@ -149,7 +147,7 @@ fn verifyStructureWithDepth(
                 }
 
                 if (options.recursive) {
-                    try verifyStructureWithDepth(.{ .block = block }, options, depth, may_have_ssa_dominance);
+                    try verifyStructureWithDepth(.{ .block = block }, scope, options, depth, may_have_ssa_dominance);
                 }
 
                 prev_block = block;
@@ -231,7 +229,7 @@ fn verifyStructureWithDepth(
                     }
 
                     if (options.recursive) {
-                        try verifyStructureWithDepth(.{ .operation = current }, options, depth, may_have_ssa_dominance);
+                        try verifyStructureWithDepth(.{ .operation = current }, scope, options, depth, may_have_ssa_dominance);
                     }
 
                     prev = current;
@@ -296,18 +294,18 @@ fn verifyOperandUse(operand: *const OpOperand) VerifyError!void {
     }
 }
 
-fn verifyOperandLocalDominance(user: *const Operation, value: *const Value, may_have_ssa_dominance: bool) VerifyError!void {
+fn verifyOperandLocalDominance(user: *const Operation, value: *const Value, may_have_ssa_dominance: bool, scope: StructureTarget) VerifyError!void {
     const user_block = user.parent_block orelse return;
     return switch (value.kind) {
         .block_argument => |info| {
             const defining_block: *const Block = @ptrCast(@alignCast(info.owner));
-            try verifyBlockDominatesUse(defining_block, user_block, may_have_ssa_dominance);
+            try verifyBlockDominatesUse(defining_block, user_block, may_have_ssa_dominance, scope);
         },
         .op_result => |info| {
             const defining_op: *const Operation = @ptrCast(@alignCast(info.owner));
             const defining_block = defining_op.parent_block orelse return;
             if (user_block != defining_block) {
-                return verifyBlockDominatesUse(defining_block, user_block, may_have_ssa_dominance);
+                return verifyBlockDominatesUse(defining_block, user_block, may_have_ssa_dominance, scope);
             }
             if (defining_op == user) return error.InvalidLocalDominance;
             if (!may_have_ssa_dominance) return;
@@ -320,14 +318,39 @@ fn verifyOperandLocalDominance(user: *const Operation, value: *const Value, may_
     };
 }
 
-fn verifyBlockDominatesUse(defining_block: *const Block, user_block: *const Block, may_have_ssa_dominance: bool) VerifyError!void {
+fn verifyBlockDominatesUse(defining_block: *const Block, user_block: *const Block, may_have_ssa_dominance: bool, scope: StructureTarget) VerifyError!void {
     if (defining_block == user_block) return;
     const defining_region = blockParentRegion(defining_block) orelse return;
     const user_region = blockParentRegion(user_block) orelse return;
-    if (defining_region != user_region) return;
+    if (defining_region != user_region) {
+        if (!encloses(defining_region, user_region) and within(scope, defining_block)) return error.InvalidLocalDominance;
+        return;
+    }
     if (!may_have_ssa_dominance) return;
     if (!try blockDominates(defining_region, defining_block, user_block)) {
         return error.InvalidLocalDominance;
+    }
+}
+
+fn encloses(outer: *const Region, inner: *const Region) bool {
+    var region: ?*const Region = inner;
+    while (region) |current| {
+        if (current == outer) return true;
+        const parent = current.getParentOperation() orelse return false;
+        region = parent.getParentRegion();
+    }
+    return false;
+}
+
+fn within(scope: StructureTarget, block: *const Block) bool {
+    var current: *const Block = block;
+    while (true) {
+        if (scope == .block and scope.block == current) return true;
+        const region = current.getParentRegion() orelse return false;
+        if (scope == .region and scope.region == region) return true;
+        const parent = region.getParentOperation() orelse return false;
+        if (scope == .operation and scope.operation == parent) return true;
+        current = parent.parent_block orelse return false;
     }
 }
 
@@ -399,7 +422,7 @@ fn blockDominates(region: *const Region, defining_block: *const Block, user_bloc
 }
 
 pub fn verifyBlockStructure(block: *Block, options: VerifyOptions) VerifyError!void {
-    return verifyStructureWithDepth(.{ .block = block }, options, 0, null);
+    return verifyStructureWithDepth(.{ .block = block }, .{ .block = block }, options, 0, null);
 }
 
 fn blockAllowsMissingTerminator(block: *const Block) bool {
@@ -427,7 +450,7 @@ fn verifyPredecessors(block: *Block) VerifyError!void {
 }
 
 pub fn verifyRegionStructure(region: *Region, options: VerifyOptions) VerifyError!void {
-    return verifyStructureWithDepth(.{ .region = region }, options, 0, null);
+    return verifyStructureWithDepth(.{ .region = region }, .{ .region = region }, options, 0, null);
 }
 
 pub fn verifyOperation(op: *Operation, options: VerifyOptions) !void {
@@ -479,8 +502,11 @@ pub const VerifyOpInterface = struct {
     pub const interface_name = "ir.interface.verify_op";
     pub const id: interfaces.InterfaceId = interfaces.interfaceId(interface_name);
 
+    pub const Explain = *const fn (op_ptr: *const anyopaque, buffer: []u8) []const u8;
+
     pub const VTable = struct {
         verify: *const fn (op_ptr: *const anyopaque) anyerror!void,
+        explain: ?Explain = null,
     };
 
     pub fn entry(vtable: *const VTable) interfaces.InterfaceEntry {
@@ -493,6 +519,13 @@ pub const VerifyOpInterface = struct {
 
     pub fn entryFor(comptime verify_fn: *const fn (op_ptr: *const anyopaque) anyerror!void) interfaces.InterfaceEntry {
         return entry(vtableFor(verify_fn));
+    }
+
+    pub fn entryWithExplain(
+        comptime verify_fn: *const fn (op_ptr: *const anyopaque) anyerror!void,
+        comptime explain_fn: Explain,
+    ) interfaces.InterfaceEntry {
+        return entry(&.{ .verify = verify_fn, .explain = explain_fn });
     }
 };
 
@@ -709,4 +742,26 @@ fn runOperationVerifiersWithinIsolation(op: *Operation, options: VerifyOptions, 
             try vtable.verify(@ptrCast(op));
         }
     }
+}
+
+fn regionedOperation(ctx: anytype, name: []const u8) !*Operation {
+    var state = Operation.State.init(name, .unknown);
+    state.addRegion();
+    const op = try ctx.createOperation(state);
+    _ = try op.getRegion(0).?.addBlock();
+    return op;
+}
+
+fn producedIn(ctx: anytype, block: *Block) !*Operation {
+    var state = Operation.State.init("region.producer", .unknown);
+    state.addTypes(&.{try ctx.getDialectTypeFromName("region.i64")});
+    const producer = try ctx.createOperation(state);
+    try block.addOperation(producer);
+    return producer;
+}
+
+fn consumedIn(ctx: anytype, block: *Block, value: *Value) !void {
+    var state = Operation.State.init("region.consumer", .unknown);
+    state.addOperands(&.{value});
+    try block.addOperation(try ctx.createOperation(state));
 }

@@ -1,6 +1,6 @@
 const std = @import("std");
-const revision = @import("../../product/revision/root.zig");
-const ir = @import("../../core/root.zig");
+const ir = @import("core");
+const vocabulary = @import("work");
 const passes = @import("../root.zig");
 const subject = @import("root.zig");
 const instrumentation = passes.instrumentation;
@@ -12,6 +12,8 @@ const PassInstrumentor = instrumentation.PassInstrumentor;
 const PassManagerRunOptions = subject.PassManagerRunOptions;
 const PassManagerStats = subject.PassManagerStats;
 const analysisId = subject.analysisId;
+const PassResult = subject.PassResult;
+const Excess = subject.Excess;
 
 pub const AnalysisDescriptor = struct {
     work_contract: ?subject.work.Contract = null,
@@ -130,7 +132,7 @@ pub const AnalysisCache = struct {
     allocator: std.mem.Allocator,
     entries: std.AutoHashMap(AnalysisKey, AnalysisEntry),
     stats: ?*PassManagerStats,
-    accounting: ?*revision.AccountingV1 = null,
+    accounting: ?*vocabulary.AccountingV1 = null,
     allocation_failure: subject.work.AllocationFailure = .{},
     entry_limit: ?u32 = null,
 
@@ -142,11 +144,10 @@ pub const AnalysisCache = struct {
         };
     }
 
-    /// The ledger outlives this fresh cache and every computation using it.
     pub fn initAccounted(
         allocator: std.mem.Allocator,
         stats: ?*PassManagerStats,
-        accounting: *revision.AccountingV1,
+        accounting: *vocabulary.AccountingV1,
         allocation_failure: subject.work.AllocationFailure,
         entry_limit: u32,
     ) !AnalysisCache {
@@ -179,8 +180,6 @@ pub const AnalysisCache = struct {
         return cache;
     }
 
-    /// Bounds the pinned HashMap header, aligned keys/values and one-byte slot metadata.
-    /// The table is allocated once, before the first computation, without later growth.
     pub fn storageBound(entry_limit: u32) !u64 {
         if (entry_limit == 0) return 0;
         const load_capacity = @as(u64, entry_limit) * 100 / 80 + 1;
@@ -245,7 +244,6 @@ pub const AnalysisCache = struct {
         return value;
     }
 
-    /// Refresh replaces the cached value in place; failure must leave it intact.
     pub fn refresh(
         self: *AnalysisCache,
         ctx: *PassContext,
@@ -340,11 +338,11 @@ pub const AnalysisCache = struct {
 };
 
 const Computation = struct {
-    ledger: ?*revision.AccountingV1,
+    ledger: ?*vocabulary.AccountingV1,
     token: ?u32,
 
     fn begin(
-        ledger: ?*revision.AccountingV1,
+        ledger: ?*vocabulary.AccountingV1,
         descriptor: *const AnalysisDescriptor,
         op: *ir.Operation,
         options: PassManagerRunOptions,
@@ -393,6 +391,8 @@ pub const PassContext = struct {
     run_options: PassManagerRunOptions,
 
     pass_info: ?PassInfo,
+
+    analysis_failure: ?struct { operation: *ir.Operation, cause: subject.PassCause } = null,
 
     pub fn init(
         op: *ir.Operation,
@@ -455,6 +455,32 @@ pub const PassContext = struct {
         self.preserved.deinit();
     }
 
+    pub fn reportAnalysisFailure(self: *PassContext, operation: *ir.Operation, cause: subject.PassCause) anyerror {
+        self.analysis_failure = .{ .operation = operation, .cause = cause };
+        return cause.err;
+    }
+
+    pub fn fail(self: *const PassContext, err: anyerror, op: ?*ir.Operation, message: []const u8) PassResult {
+        if (self.analysis_failure) |*reported| {
+            const cause = &reported.cause;
+            if (cause.err == err) {
+                if (cause.excess) |*excess| return self.failExceeding(err, reported.operation, cause.message.slice(), .{ .bound = excess.bound.slice(), .limit = excess.limit, .in_use = excess.in_use, .request = excess.request });
+                return subject.failure(err, reported.operation, cause.message.slice());
+            }
+        }
+        return subject.failure(err, op, message);
+    }
+
+    pub fn failExceeding(
+        _: *const PassContext,
+        err: anyerror,
+        op: ?*ir.Operation,
+        message: []const u8,
+        excess: Excess,
+    ) PassResult {
+        return subject.failureExceeding(err, op, message, excess);
+    }
+
     pub fn markModified(self: *PassContext) void {
         self.modified = true;
     }
@@ -482,7 +508,8 @@ pub const PassContext = struct {
         compute: *const fn (*PassContext, *ir.Operation) anyerror!*anyopaque,
         cleanup: ?*const fn (*anyopaque, std.mem.Allocator) void,
     ) !*anyopaque {
-        return self.analysis_cache.getOrCompute(
+        self.analysis_failure = null;
+        const value = try self.analysis_cache.getOrCompute(
             self,
             op,
             descriptor,
@@ -490,6 +517,8 @@ pub const PassContext = struct {
             cleanup,
             self.instrumentor,
         );
+        self.analysis_failure = null;
+        return value;
     }
 
     pub fn refreshAnalysis(
@@ -498,7 +527,9 @@ pub const PassContext = struct {
         descriptor: *const AnalysisDescriptor,
         refresh: *const fn (*PassContext, *ir.Operation, *anyopaque) anyerror!void,
     ) !void {
+        self.analysis_failure = null;
         try self.analysis_cache.refresh(self, op, descriptor, refresh, self.instrumentor);
+        self.analysis_failure = null;
     }
 
     pub fn incrementStatistic(

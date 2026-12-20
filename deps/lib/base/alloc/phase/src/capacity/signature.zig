@@ -1,15 +1,3 @@
-//! signature.zig contains reflection helpers used by owner shape checks.
-//! Helpers inspect parameter types, return types, supported container kinds and
-//! receiver mutability without invoking the inspected functions. For
-//! allocator-backed owners, derive and init may return their payload directly
-//! or through an error union, and activate may return void or an error union
-//! containing void. Their deinit receives *Owner and Allocator and returns
-//! void. For caller-provisioned owners, derive and init require finite nonempty
-//! error unions, activate receives *Owner and returns void, and deinit receives
-//! *Owner and returns Storage. Lifecycle receiver checks require one mutable
-//! pointer to Owner. The overload-method receiver helper also permits a const
-//! pointer.
-
 const std = @import("std");
 
 const Allocator = std.mem.Allocator;

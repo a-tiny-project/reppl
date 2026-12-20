@@ -1,0 +1,20 @@
+.{
+    .name = .pretty,
+    .version = "26.6.2",
+    .fingerprint = 0x478ad1a08286c8d,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .build_api = .{ .path = "../../../build/api" },
+        .pretty_core = .{ .path = "core" },
+        .sys = .{
+            .path = "../sys",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "build",
+        "core",
+        "src",
+    },
+}

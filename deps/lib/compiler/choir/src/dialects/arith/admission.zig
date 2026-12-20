@@ -1,9 +1,6 @@
-//! The one owner of "operation O admits shape S" for the arith dialect. A shape is an
-//! operation's operand and result types plus the attributes that select its meaning. The effect
-//! declaration, the verifier entry and the evaluator's admission each ask `refuse` and keep no
-//! copy of the rule.
 const std = @import("std");
-const ir = @import("../../core/root.zig");
+const scalar = @import("scalar.zig");
+const ir = @import("core");
 const arith = @import("root.zig");
 const types = arith.types;
 const CmpPredicate = arith.CmpPredicate;
@@ -11,7 +8,6 @@ const ScalarKind = types.ScalarKind;
 const ScalarSet = types.ScalarSet;
 const Constraint = ir.interfaces.OperationTypeConstraint;
 
-/// One value per arith operation that carries an effect declaration.
 pub const Operation = enum {
     constant,
     add,
@@ -38,11 +34,14 @@ pub const Operation = enum {
     log,
     log1p,
     expm1,
+    exp2,
+    log2,
     tanh,
     sin,
     cos,
     tan,
     pow,
+    atan2,
     floor,
     round,
     trunc,
@@ -56,14 +55,13 @@ pub const Operation = enum {
     vec_cmp,
     vec_shuffle,
     vec_constant,
+    any,
     addo,
     subo,
     mulo,
 };
 
-/// Which positions an operation's kinds occupy, and which rule relates them.
 pub const Form = enum {
-    /// Every operand type equals the one result type.
     same,
     constant,
     compare,
@@ -77,23 +75,24 @@ pub const Form = enum {
     insert,
     vector_compare,
     shuffle,
+    any,
 };
 
 pub const Row = struct {
     form: Form,
     operands: u8,
     results: u8 = 1,
-    /// The scalar kinds the form's ruling position admits.
     scalars: ScalarSet = .{},
-    /// The element kinds admitted when that position is a vector type.
     lanes: ScalarSet = .{},
 };
 
-const integers = ScalarSet.init(&.{ .i8, .i16, .i32, .i64, .u8, .u16, .u32, .u64, .index });
+const signed_integers = ScalarSet.init(&.{ .i8, .i16, .i32, .i64 });
+const integers = ScalarSet{ .bits = signed_integers.bits | ScalarSet.init(&.{ .u8, .u16, .u32, .u64, .index }).bits };
 const floats = ScalarSet.init(&.{ .f16, .bf16, .f32, .f64 });
 const numeric = ScalarSet{ .bits = integers.bits | floats.bits };
 const logical = ScalarSet{ .bits = integers.bits | ScalarSet.init(&.{.bool}).bits };
 const every = ScalarSet{ .bits = numeric.bits | logical.bits };
+const masks = ScalarSet.init(&.{.bool});
 
 fn same(operands: u8, scalars: ScalarSet, lanes: ScalarSet) Row {
     return .{ .form = .same, .operands = operands, .scalars = scalars, .lanes = lanes };
@@ -103,21 +102,23 @@ fn derive(operation: Operation) Row {
     return switch (operation) {
         .add, .sub, .mul, .div => same(2, numeric, numeric),
         .neg => same(1, numeric, numeric),
-        .min, .max => same(2, numeric, integers),
+        .min, .max => same(2, numeric, numeric),
         .abs => same(1, numeric, .{}),
-        .@"and", .@"or", .xor => same(2, logical, integers),
-        .not => same(1, logical, integers),
-        .shl, .shr, .ushr, .umulhi => same(2, integers, integers),
+        .@"and", .@"or", .xor => same(2, logical, logical),
+        .not => same(1, logical, logical),
+        .shl, .ushr, .umulhi => same(2, integers, integers),
+        .shr => same(2, signed_integers, signed_integers),
         .popcount => same(1, integers, integers),
         .rem => same(2, integers, .{}),
         .fma => same(3, floats, .{}),
-        .pow => same(2, floats, .{}),
-        .sqrt, .exp, .log, .log1p, .expm1, .tanh, .sin, .cos, .tan, .floor, .round, .trunc => same(1, floats, .{}),
+        .pow, .atan2 => same(2, floats, .{}),
+        .sqrt, .exp, .log, .log1p, .sin, .cos => same(1, floats, floats),
+        .expm1, .exp2, .log2, .tanh, .tan, .floor, .round, .trunc => same(1, floats, .{}),
         .constant => .{ .form = .constant, .operands = 0, .scalars = every },
         .cmp => .{ .form = .compare, .operands = 2, .scalars = every },
-        .select => .{ .form = .select, .operands = 3, .scalars = every, .lanes = numeric },
-        .cast => .{ .form = .cast, .operands = 1, .scalars = every },
-        .bitcast => .{ .form = .bitcast, .operands = 1, .scalars = every },
+        .select => .{ .form = .select, .operands = 3, .scalars = every, .lanes = every },
+        .cast => .{ .form = .cast, .operands = 1, .scalars = every, .lanes = numeric },
+        .bitcast => .{ .form = .bitcast, .operands = 1, .scalars = every, .lanes = numeric },
         .addo, .subo, .mulo => .{
             .form = .overflow,
             .operands = 2,
@@ -130,6 +131,7 @@ fn derive(operation: Operation) Row {
         .insert => .{ .form = .insert, .operands = 2, .lanes = numeric },
         .vec_cmp => .{ .form = .vector_compare, .operands = 2, .lanes = numeric },
         .vec_shuffle => .{ .form = .shuffle, .operands = 1, .lanes = numeric },
+        .any => .{ .form = .any, .operands = 1, .scalars = ScalarSet.init(&.{.bool}), .lanes = masks },
     };
 }
 
@@ -140,7 +142,6 @@ const rows = table: {
     break :table table;
 };
 
-/// 44 rows of read-only data, one load per question.
 pub fn row(operation: Operation) Row {
     return rows[@backingInt(operation)];
 }
@@ -155,17 +156,13 @@ const overflow_results = [_]Constraint{
     .{ .index = 1, .type_name = types.type_names.boolean },
 };
 
-/// The operand positions a form fixes to one unparameterized type. The operation spec registers
-/// these as its type constraints and `refuse` checks the same list.
 pub fn exactOperands(form: Form) []const Constraint {
     return switch (form) {
-        .select => &boolean_position,
         .overflow => &overflow_operands,
         else => &.{},
     };
 }
 
-/// The result positions a form fixes to one unparameterized type.
 pub fn exactResults(form: Form) []const Constraint {
     return switch (form) {
         .compare => &boolean_position,
@@ -176,7 +173,6 @@ pub fn exactResults(form: Form) []const Constraint {
 
 pub const PredicateSet = std.EnumSet(CmpPredicate);
 
-/// The predicates a comparison admits over operands or lanes of `kind`.
 pub fn predicates(kind: ScalarKind) PredicateSet {
     if (kind == .bool) return PredicateSet.initMany(&.{ .eq, .ne });
     if (floats.contains(kind)) return PredicateSet.initMany(&.{ .eq, .ne, .lt, .le, .gt, .ge });
@@ -198,9 +194,9 @@ pub const ArithVerifyError = error{
     ArithVectorLaneOutOfRange,
     ArithVectorShapeMismatch,
     ArithShuffleIndicesInvalid,
+    ArithConstantNonCanonical,
 };
 
-/// Why a shape is refused. `refuse` checks in this order and returns the first that applies.
 pub const Reason = enum {
     operand_count_mismatch,
     result_count_mismatch,
@@ -216,6 +212,7 @@ pub const Reason = enum {
     vector_lane_out_of_range,
     vector_shape_mismatch,
     shuffle_indices_invalid,
+    constant_non_canonical,
 
     pub fn toError(self: Reason) ArithVerifyError {
         return switch (self) {
@@ -233,6 +230,7 @@ pub const Reason = enum {
             .vector_lane_out_of_range => error.ArithVectorLaneOutOfRange,
             .vector_shape_mismatch => error.ArithVectorShapeMismatch,
             .shuffle_indices_invalid => error.ArithShuffleIndicesInvalid,
+            .constant_non_canonical => error.ArithConstantNonCanonical,
         };
     }
 };
@@ -243,24 +241,22 @@ pub const Position = union(enum) {
     result: u8,
 };
 
+pub const Carrier = enum { none, boolean, integer, float, other };
+
 pub const Refusal = struct {
     reason: Reason,
     position: Position = .operation,
-    /// The scalar or element kind found at `position`, when the position holds an arith type.
     found: ?ScalarKind = null,
-    /// The kinds the row admits there, when the refusal is about a kind.
     admitted: ScalarSet = .{},
+    carrier: ?Carrier = null,
+    word: ?i64 = null,
+    canonical: ?i64 = null,
 };
 
-/// What an admitted operation's readers need afterwards, so none of them reclassifies a type.
 pub const Shape = struct {
     form: Form,
-    /// The scalar kind the form's rule ranges over: the result's kind or element kind, and for
-    /// a comparison, an extract or a vector comparison the operand's.
     element: ScalarKind,
-    /// 1 for a scalar shape.
     lanes: u8 = 1,
-    /// The operand's kind, for a cast or a bitcast.
     source: ?ScalarKind = null,
 };
 
@@ -269,8 +265,6 @@ const Outcome = union(enum) {
     refused: Refusal,
 };
 
-/// The verifier's and the evaluator's view of an operation. It answers exactly as the effect
-/// declaration's `EffectSubject` does, so one body of `refuse` serves both.
 pub const OperationView = struct {
     operation: *const ir.Operation,
 
@@ -303,10 +297,6 @@ pub const OperationView = struct {
     }
 };
 
-/// The first reason `operation` does not admit the shape `view` shows, or null. `view` supplies
-/// `operandCount`, `resultCount`, `regionCount`, `operandType`, `resultType`, `attr` and
-/// `attrAs`. Counts and regions are checked first, so no absent position is indexed and the
-/// answer holds for an operation no verifier has seen.
 pub fn refuse(operation: Operation, view: anytype) ?Refusal {
     return switch (resolve(operation, view)) {
         .admitted => null,
@@ -353,11 +343,10 @@ fn resolve(operation: Operation, view: anytype) Outcome {
         .insert => resolveInsert(rule, view),
         .vector_compare => resolveVectorCompare(rule, view),
         .shuffle => resolveShuffle(rule, view),
+        .any => resolveAny(rule, view),
     };
 }
 
-/// The verifier's exact constraint, repeated here because a declaration can be inspected and an
-/// operation evaluated with no verifier before them.
 fn exactType(typ: ir.Type, constraint: Constraint) bool {
     const name = typ.getDialectTypeName() orelse return false;
     if (!std.mem.eql(u8, name, constraint.type_name)) return false;
@@ -471,8 +460,16 @@ fn resolveSelect(rule: Row, view: anytype) Outcome {
             return refused(.operand_type_mismatch, .{ .operand = @intCast(index) });
         }
     }
-    switch (classOf(result)) {
+    const lanes: u8 = switch (classOf(result)) {
         .other => return refused(.type_not_arith, .{ .result = 0 }),
+        .scalar => 1,
+        .vector => |vector| vector.lanes,
+    };
+    if (conditionRefusal(view.operandType(0), lanes)) |reason| {
+        return refused(reason, .{ .operand = 0 });
+    }
+    switch (classOf(result)) {
+        .other => unreachable,
         .scalar => |kind| return .{ .admitted = .{ .form = .select, .element = kind } },
         .vector => |vector| {
             if (!rule.lanes.contains(vector.element)) {
@@ -488,15 +485,41 @@ fn resolveSelect(rule: Row, view: anytype) Outcome {
     }
 }
 
+fn conditionRefusal(condition: ir.Type, lanes: u8) ?Reason {
+    if (exactType(condition, boolean_position[0])) return null;
+    const mask = switch (classOf(condition)) {
+        .vector => |vector| vector,
+        .scalar, .other => return .exact_type_mismatch,
+    };
+    if (mask.element != .bool) return .exact_type_mismatch;
+    if (condition.getDialectParamKey() != null) return .exact_type_mismatch;
+    if (mask.lanes != lanes) return .vector_shape_mismatch;
+    return null;
+}
+
+fn verifySelectCondition(view: OperationView) ArithVerifyError!void {
+    if (view.operandCount() != 3) return;
+    const lanes: u8 = switch (classOf(view.operandType(1))) {
+        .other => return,
+        .scalar => 1,
+        .vector => |vector| vector.lanes,
+    };
+    const reason = conditionRefusal(view.operandType(0), lanes) orelse return;
+    return reason.toError();
+}
+
 fn resolveCast(rule: Row, view: anytype) Outcome {
-    const source = switch (classOf(view.operandType(0))) {
+    const operand = classOf(view.operandType(0));
+    const outcome = classOf(view.resultType(0));
+    if (operand == .vector or outcome == .vector) return resolveLaneCast(rule, operand, outcome);
+    const source = switch (operand) {
         .other => return refused(.type_not_arith, .{ .operand = 0 }),
-        .vector => return refused(.cast_kind_mismatch, .{ .operand = 0 }),
+        .vector => unreachable,
         .scalar => |kind| kind,
     };
-    const result = switch (classOf(view.resultType(0))) {
+    const result = switch (outcome) {
         .other => return refused(.type_not_arith, .{ .result = 0 }),
-        .vector => return refused(.cast_kind_mismatch, .{ .result = 0 }),
+        .vector => unreachable,
         .scalar => |kind| kind,
     };
     if ((source == .bool) != (result == .bool)) {
@@ -505,25 +528,44 @@ fn resolveCast(rule: Row, view: anytype) Outcome {
     return .{ .admitted = .{ .form = .cast, .element = result, .source = source } };
 }
 
-fn resolveBitcast(rule: Row, view: anytype) Outcome {
-    const source = switch (classOf(view.operandType(0))) {
+fn resolveLaneCast(rule: Row, operand: Class, outcome: Class) Outcome {
+    const source = switch (operand) {
         .other => return refused(.type_not_arith, .{ .operand = 0 }),
-        .vector => |vector| return refusedKind(
-            .kind_not_admitted,
-            .{ .operand = 0 },
-            vector.element,
-            rule.scalars,
-        ),
+        .scalar => return refused(.cast_kind_mismatch, .{ .operand = 0 }),
+        .vector => |vector| vector,
+    };
+    const result = switch (outcome) {
+        .other => return refused(.type_not_arith, .{ .result = 0 }),
+        .scalar => return refused(.cast_kind_mismatch, .{ .result = 0 }),
+        .vector => |vector| vector,
+    };
+    if (source.lanes != result.lanes) return refused(.vector_shape_mismatch, .{ .result = 0 });
+    if (!rule.lanes.contains(source.element)) {
+        return refusedKind(.kind_not_admitted, .{ .operand = 0 }, source.element, rule.lanes);
+    }
+    if (!rule.lanes.contains(result.element)) {
+        return refusedKind(.kind_not_admitted, .{ .result = 0 }, result.element, rule.lanes);
+    }
+    return .{ .admitted = .{
+        .form = .cast,
+        .element = result.element,
+        .lanes = result.lanes,
+        .source = source.element,
+    } };
+}
+
+fn resolveBitcast(rule: Row, view: anytype) Outcome {
+    const operand = classOf(view.operandType(0));
+    const outcome = classOf(view.resultType(0));
+    if (operand == .vector or outcome == .vector) return resolveLaneBitcast(rule, operand, outcome);
+    const source = switch (operand) {
+        .other => return refused(.type_not_arith, .{ .operand = 0 }),
+        .vector => unreachable,
         .scalar => |kind| kind,
     };
-    const result = switch (classOf(view.resultType(0))) {
+    const result = switch (outcome) {
         .other => return refused(.type_not_arith, .{ .result = 0 }),
-        .vector => |vector| return refusedKind(
-            .kind_not_admitted,
-            .{ .result = 0 },
-            vector.element,
-            rule.scalars,
-        ),
+        .vector => unreachable,
         .scalar => |kind| kind,
     };
     if (types.scalarBitWidth(source) != types.scalarBitWidth(result)) {
@@ -532,12 +574,40 @@ fn resolveBitcast(rule: Row, view: anytype) Outcome {
     return .{ .admitted = .{ .form = .bitcast, .element = result, .source = source } };
 }
 
+fn resolveLaneBitcast(rule: Row, operand: Class, outcome: Class) Outcome {
+    const source = switch (operand) {
+        .other => return refused(.type_not_arith, .{ .operand = 0 }),
+        .scalar => return refused(.vector_shape_mismatch, .{ .operand = 0 }),
+        .vector => |vector| vector,
+    };
+    const result = switch (outcome) {
+        .other => return refused(.type_not_arith, .{ .result = 0 }),
+        .scalar => return refused(.vector_shape_mismatch, .{ .result = 0 }),
+        .vector => |vector| vector,
+    };
+    if (source.lanes != result.lanes) return refused(.vector_shape_mismatch, .{ .result = 0 });
+    if (!rule.lanes.contains(source.element)) {
+        return refusedKind(.kind_not_admitted, .{ .operand = 0 }, source.element, rule.lanes);
+    }
+    if (!rule.lanes.contains(result.element)) {
+        return refusedKind(.kind_not_admitted, .{ .result = 0 }, result.element, rule.lanes);
+    }
+    if (types.scalarBitWidth(source.element) != types.scalarBitWidth(result.element)) {
+        return refusedKind(.bitcast_width_mismatch, .{ .operand = 0 }, source.element, rule.lanes);
+    }
+    return .{ .admitted = .{
+        .form = .bitcast,
+        .element = result.element,
+        .lanes = result.lanes,
+        .source = source.element,
+    } };
+}
+
 const VectorAt = union(enum) {
     vector: Vector,
     refused: Outcome,
 };
 
-/// A position that must hold a vector type.
 fn vectorAt(typ: ir.Type, position: Position) VectorAt {
     return switch (classOf(typ)) {
         .other => .{ .refused = refused(.type_not_arith, position) },
@@ -546,7 +616,6 @@ fn vectorAt(typ: ir.Type, position: Position) VectorAt {
     };
 }
 
-/// A position that must hold the scalar type of a vector's element kind.
 fn elementAt(typ: ir.Type, position: Position, element: ScalarKind) ?Outcome {
     return switch (classOf(typ)) {
         .other => refused(.type_not_arith, position),
@@ -602,7 +671,6 @@ fn resolveInsert(_: Row, view: anytype) Outcome {
     return admittedVector(.insert, result);
 }
 
-/// A mask lane has its operand lane's width and is either the operand's own kind or an integer.
 fn resolveVectorCompare(rule: Row, view: anytype) Outcome {
     const operand = view.operandType(0);
     if (!operand.eql(view.operandType(1))) {
@@ -616,9 +684,10 @@ fn resolveVectorCompare(rule: Row, view: anytype) Outcome {
         .refused => |outcome| return outcome,
         .vector => |vector| vector,
     };
-    const fits = mask.lanes == source.lanes and
-        types.scalarBitWidth(mask.element) == types.scalarBitWidth(source.element) and
+    const mask_width = types.scalarBitWidth(mask.element);
+    const same_width = mask_width == types.scalarBitWidth(source.element) and
         (mask.element == source.element or integers.contains(mask.element));
+    const fits = mask.lanes == source.lanes and (mask.element == .bool or same_width);
     if (!fits) return refused(.vector_shape_mismatch, .{ .result = 0 });
     if (!predicateAdmitted(view, source.element)) {
         return refusedKind(.predicate_not_admitted, .operation, source.element, rule.lanes);
@@ -642,11 +711,22 @@ fn resolveShuffle(_: Row, view: anytype) Outcome {
     return admittedVector(.shuffle, result);
 }
 
+fn resolveAny(rule: Row, view: anytype) Outcome {
+    const mask = switch (vectorAt(view.operandType(0), .{ .operand = 0 })) {
+        .refused => |outcome| return outcome,
+        .vector => |vector| vector,
+    };
+    if (!rule.lanes.contains(mask.element)) {
+        return refusedKind(.kind_not_admitted, .{ .operand = 0 }, mask.element, rule.lanes);
+    }
+    if (elementAt(view.resultType(0), .{ .result = 0 }, .bool)) |outcome| return outcome;
+    return admittedVector(.any, mask);
+}
+
 fn constantMatches(view: anytype, kind: ScalarKind) bool {
     const attr = view.attr("value") orelse return false;
     return switch (types.scalarDescriptor(kind).class) {
-        .boolean => attr.cast(ir.Attribute.BoolAttr) != null or
-            attr.cast(ir.Attribute.IntegerAttr) != null,
+        .boolean => attr.cast(ir.Attribute.BoolAttr) != null,
         .signed_integer, .unsigned_integer, .index => attr.cast(ir.Attribute.IntegerAttr) != null,
         .float => attr.cast(ir.Attribute.FloatAttr) != null,
     };
@@ -664,8 +744,6 @@ fn laneInRange(view: anytype, lanes: u8) bool {
     return index >= 0 and index < lanes;
 }
 
-/// One decimal index per result lane, each naming a source lane. The work is the result's lane
-/// count plus the bytes of the index string.
 fn shuffleIndicesValid(view: anytype, source_lanes: u8, result_lanes: u8) bool {
     std.debug.assert(source_lanes <= 16);
     std.debug.assert(result_lanes <= 16);
@@ -679,19 +757,98 @@ fn shuffleIndicesValid(view: anytype, source_lanes: u8, result_lanes: u8) bool {
     return chunks.next() == null;
 }
 
-/// The verifier entry runs these in this order and the first refusal wins. Each landing turns on
-/// the check it owns: `shape` refuses what `refuse` returns, `predicate` refuses a comparison
-/// whose predicate does not state its order for the operand's kind, and `word` refuses an integer
-/// constant whose word is not the canonical one for its kind.
 pub const Check = enum { shape, predicate, word };
 
-pub const enabled = std.EnumSet(Check).empty;
+pub const enabled = std.EnumSet(Check).initMany(&.{.word});
+
+pub fn canonicalInteger(value: i64, kind: ScalarKind) i64 {
+    const bits = types.scalarBitWidth(kind);
+    return switch (types.scalarDescriptor(kind).class) {
+        .signed_integer => scalar.canonicalWord(value, bits, .signed),
+        .unsigned_integer, .index => scalar.canonicalWord(value, bits, .unsigned),
+        .boolean, .float => unreachable,
+    };
+}
+
+fn carrierOf(view: anytype) Carrier {
+    const attr = view.attr("value") orelse return .none;
+    if (attr.cast(ir.Attribute.BoolAttr) != null) return .boolean;
+    if (attr.cast(ir.Attribute.IntegerAttr) != null) return .integer;
+    if (attr.cast(ir.Attribute.FloatAttr) != null) return .float;
+    return .other;
+}
+
+pub fn refuseConstant(operation: Operation, view: anytype) ?Refusal {
+    if (operation != .constant and operation != .vec_constant) return null;
+    if (view.resultCount() != 1) return null;
+    const kind = switch (classOf(view.resultType(0))) {
+        .other => return null,
+        .scalar => |kind| kind,
+        .vector => |vector| vector.element,
+    };
+    const carrier = carrierOf(view);
+    if (carrier == .none) return null;
+    switch (types.scalarDescriptor(kind).class) {
+        .boolean => {
+            if (carrier == .boolean) return null;
+            return .{ .reason = .constant_class_mismatch, .found = kind, .carrier = carrier };
+        },
+        .float => {
+            if (carrier == .float) return null;
+            return .{ .reason = .constant_class_mismatch, .found = kind, .carrier = carrier };
+        },
+        .signed_integer, .unsigned_integer, .index => {
+            if (carrier != .integer) {
+                return .{ .reason = .constant_class_mismatch, .found = kind, .carrier = carrier };
+            }
+            const word = view.attrAs(ir.Attribute.IntegerAttr, "value").?.getValue();
+            const canonical = canonicalInteger(word, kind);
+            if (word == canonical) return null;
+            return .{
+                .reason = .constant_non_canonical,
+                .found = kind,
+                .carrier = carrier,
+                .word = word,
+                .canonical = canonical,
+            };
+        },
+    }
+}
+
+pub fn refuseEnabled(operation: Operation, view: OperationView) ?Refusal {
+    if (comptime enabled.contains(.shape)) {
+        if (refuse(operation, view)) |refusal| return refusal;
+    }
+    if (comptime enabled.contains(.word)) {
+        if (refuseConstant(operation, view)) |refusal| return refusal;
+    }
+    return null;
+}
+
+pub fn explain(operation: Operation, view: OperationView, buffer: []u8) []const u8 {
+    const refusal = refuseEnabled(operation, view) orelse return buffer[0..0];
+    const kind = if (refusal.found) |found| @tagName(found) else "unknown";
+    const name = @tagName(operation);
+    return switch (refusal.reason) {
+        .constant_non_canonical => std.fmt.bufPrint(
+            buffer,
+            "arith.{s} of kind {s} holds the word {d}, and the canonical word is {d}",
+            .{ name, kind, refusal.word.?, refusal.canonical.? },
+        ),
+        .constant_class_mismatch => std.fmt.bufPrint(
+            buffer,
+            "arith.{s} of kind {s} holds a value attribute of class {s}",
+            .{ name, kind, @tagName(refusal.carrier orelse .none) },
+        ),
+        else => std.fmt.bufPrint(buffer, "arith.{s}: {s}", .{ name, @tagName(refusal.reason) }),
+    } catch buffer[0..0];
+}
 
 fn run(comptime check: Check, operation: Operation, view: OperationView) ArithVerifyError!void {
     switch (check) {
         .shape => if (refuse(operation, view)) |refusal| return refusal.reason.toError(),
         .predicate => @compileError("the predicate check is not written yet"),
-        .word => @compileError("the constant word check is not written yet"),
+        .word => if (refuseConstant(operation, view)) |refusal| return refusal.reason.toError(),
     }
 }
 
@@ -699,24 +856,29 @@ fn Verifier(comptime operation: Operation) type {
     return struct {
         fn verify(op_ptr: *const anyopaque) anyerror!void {
             const view = OperationView{ .operation = @ptrCast(@alignCast(op_ptr)) };
+            if (comptime operation == .select) try verifySelectCondition(view);
             inline for (comptime std.enums.values(Check)) |check| {
                 if (comptime enabled.contains(check)) try run(check, operation, view);
             }
         }
+
+        fn explainRefusal(op_ptr: *const anyopaque, buffer: []u8) []const u8 {
+            const view = OperationView{ .operation = @ptrCast(@alignCast(op_ptr)) };
+            return explain(operation, view, buffer);
+        }
     };
 }
 
-/// Every declared arith operation carries these two entries: its effect declaration and the one
-/// common verifier entry. No arith operation type writes its own `verify`, which an explicit
-/// verifier entry would silently replace.
 pub fn entries(comptime operation: Operation) []const ir.interfaces.InterfaceEntry {
     return &.{
         arith.effects.entry(operation),
-        ir.VerifyOpInterface.entryFor(Verifier(operation).verify),
+        ir.VerifyOpInterface.entryWithExplain(
+            Verifier(operation).verify,
+            Verifier(operation).explainRefusal,
+        ),
     };
 }
 
-/// Fails the build when an operation type of `Dialect` declares `verify`.
 pub fn assertCommonVerifier(comptime Dialect: type) void {
     for (std.meta.declarations(Dialect)) |name| {
         const Declared = @TypeOf(@field(Dialect, name));

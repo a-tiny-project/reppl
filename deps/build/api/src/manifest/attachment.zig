@@ -1,4 +1,5 @@
 const std = @import("std");
+const build = @import("../root.zig");
 const manifest = @import("root.zig");
 const invocation = @import("../invocation/root.zig");
 
@@ -14,8 +15,6 @@ pub const Inputs = struct {
     compilation: std.Build.LazyPath,
 };
 
-/// Install the derived-input marker before any caller caches the module graph.
-/// The root lifecycle fills it after all compiler and module owners have run.
 pub fn attach(b: *std.Build, module: *std.Build.Module) void {
     std.debug.assert(!module.import_table.contains(manifest.graph.import_name));
     const marker = b.createModule(.{});
@@ -29,9 +28,6 @@ fn registerMarker(b: *std.Build, marker: *std.Build.Module) void {
     b.modules.put(b.graph.arena, b.fmt("tiny-derived-compiler-marker/v1/{d}", .{@backingInt(source.generated.index)}), marker) catch @panic("OOM");
 }
 
-/// The registered Module pointer identifies the derived marker, rather than
-/// its import name, pathname, or bytes. Every isolated copy is registered before
-/// any snapshot; derived source publication happens after all captures.
 pub fn isMarker(module: *std.Build.Module) bool {
     const source = module.root_source_file orelse return false;
     if (source != .generated) return false;
@@ -42,9 +38,28 @@ pub fn isMarker(module: *std.Build.Module) bool {
 }
 
 pub fn finalize(b: *std.Build) !void {
+    try finalizeInternal(b, null);
+}
+
+pub fn finalizeFromIndex(b: *std.Build, index: *build.step.Index) !void {
+    try finalizeInternal(b, index);
+}
+
+fn finalizeInternal(b: *std.Build, index: ?*build.step.Index) !void {
     if (!b.isRoot()) return;
-    const compilers = collectCompilers(b) catch |err| {
+    const collected = if (index) |epoch|
+        collectCompilersFromLinked(b, epoch.linkedCompiles())
+    else
+        collectCompilers(b);
+    const compilers = collected catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
+        const reason = @errorName(err);
+        manifest.binding.registration.refuseAll(b, reason);
+        const refusal_source = try refuseAttachedMarkers(b, reason);
+        if (index) |epoch| if (refusal_source) |source| if (source == .generated) {
+            const producer = b.graph.generated_files.items[@backingInt(source.generated.index)];
+            epoch.addStep(producer, .implied);
+        };
         return;
     };
     var selected_count: usize = 0;
@@ -94,10 +109,36 @@ pub fn finalize(b: *std.Build) !void {
             const source = b.addWriteFiles().add("compiler.zig", text);
             for (item.markers) |marker| marker.root_source_file = source;
         }
+        if (index) |epoch| {
+            epoch.addModule(item.compile.root_module, .implied);
+            if (manifest.binding.registration.find(item.compile)) |selected| {
+                epoch.addDependencies(&selected.step.step, .implied);
+            }
+        }
     }
 }
 
-/// A source capacity refusal names its limit, the use and the request.
+fn refuseAttachedMarkers(b: *std.Build, reason: []const u8) !?std.Build.LazyPath {
+    const marker_prefix = "tiny-derived-compiler-marker/v1/";
+    const text = try std.fmt.allocPrint(b.graph.arena, "pub const qualified = false;\npub const refusal = \"{s}\";\n" ++
+        "pub const bytes: []const u8 = &.{{}};\n", .{reason});
+    var source: ?std.Build.LazyPath = null;
+    var owners: std.AutoHashMapUnmanaged(*std.Build, void) = .empty;
+    try owners.put(b.graph.arena, b, {});
+    for (b.graph.generated_files.items) |step| {
+        try owners.put(b.graph.arena, step.owner, {});
+    }
+    var owner_it = owners.keyIterator();
+    while (owner_it.next()) |owner| {
+        for (owner.*.modules.keys(), owner.*.modules.values()) |name, module| {
+            if (!std.mem.startsWith(u8, name, marker_prefix)) continue;
+            if (source == null) source = b.addWriteFiles().add("compiler.zig", text);
+            module.root_source_file = source.?;
+        }
+    }
+    return source;
+}
+
 fn refusal(b: *std.Build, workspace: *manifest.graph.Workspace, err: anyerror) ![]const u8 {
     const walks = &workspace.walks;
     switch (err) {
@@ -141,7 +182,6 @@ fn qualify(
     const snapshot = try manifest.graph.capture(b, compile, markers, workspace);
     if (snapshot.native_discovery) return error.UnqualifiedCompilerNativeDiscovery;
     const prefix = "compilations/0";
-    // The snapshot is sorted, and one shared prefix keeps it so: one run.
     const start = try inputs.runs.begin(&inputs.files);
     for (snapshot.files) |file| {
         var scoped = file;
@@ -154,8 +194,6 @@ fn qualify(
     return .{ .manifest = captured, .invocation = invocation_path, .compilation = captured.compilation.? };
 }
 
-/// The compiler owns its derived marker. Module aliases remain shared within
-/// that compiler, while unrelated artifacts receive independent module graphs.
 pub fn isolate(
     b: *std.Build,
     compile: *std.Build.Step.Compile,
@@ -208,7 +246,48 @@ pub fn isolate(
         attach(b, compile.root_module);
         try markers.append(allocator, compile.root_module.import_table.get(manifest.graph.import_name).?);
     }
+    build.applyGeneratedInputPolicy(compile);
     return markers.items;
+}
+
+pub fn emits(compile: *const std.Build.Step.Compile) bool {
+    inline for (@typeInfo(std.Build.Step.Compile).@"struct".field_names) |name| {
+        if (@FieldType(std.Build.Step.Compile, name) ==
+            std.Build.Configuration.OptionalGeneratedFileIndex)
+        {
+            if (@field(compile, name) != .none) return true;
+        }
+    }
+    return false;
+}
+
+fn collectCompilersFromLinked(
+    b: *std.Build,
+    linked_compiles: []const *std.Build.Step.Compile,
+) ![]*std.Build.Step.Compile {
+    var result: std.ArrayList(*std.Build.Step.Compile) = .empty;
+    var checked_modules: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
+    for (linked_compiles) |compile| {
+        if (emits(compile)) {
+            if (result.items.len == maximum_compilers) return error.CompilerCountExceeded;
+            try result.append(b.graph.arena, compile);
+        }
+        const modules = compile.root_module.getGraph().modules;
+        if (modules.len > manifest.graph.maximum_modules) return error.CompilerModuleCountExceeded;
+        for (modules) |module| {
+            const entry = try checked_modules.getOrPut(b.graph.arena, module);
+            if (entry.found_existing) continue;
+            if (module.link_objects.items.len > manifest.linked.maximum_references) {
+                return error.CompilerReferenceCountExceeded;
+            }
+        }
+    }
+    std.mem.sort(*std.Build.Step.Compile, result.items, {}, compareCompileName);
+    return result.toOwnedSlice(b.graph.arena);
+}
+
+fn compareCompileName(_: void, a: *std.Build.Step.Compile, c: *std.Build.Step.Compile) bool {
+    return std.mem.lessThan(u8, a.step.name, c.step.name);
 }
 
 fn collectCompilers(b: *std.Build) ![]*std.Build.Step.Compile {
@@ -220,8 +299,10 @@ fn collectCompilers(b: *std.Build) ![]*std.Build.Step.Compile {
         const entry = try seen.getOrPut(b.graph.arena, step);
         if (entry.found_existing) continue;
         if (step.cast(std.Build.Step.Compile)) |compile| {
-            if (result.items.len == maximum_compilers) return error.CompilerCountExceeded;
-            try result.append(b.graph.arena, compile);
+            if (emits(compile)) {
+                if (result.items.len == maximum_compilers) return error.CompilerCountExceeded;
+                try result.append(b.graph.arena, compile);
+            }
             const modules = compile.root_module.getGraph().modules;
             if (modules.len > manifest.graph.maximum_modules) return error.CompilerModuleCountExceeded;
             for (modules) |module| {
@@ -233,10 +314,6 @@ fn collectCompilers(b: *std.Build) ![]*std.Build.Step.Compile {
         }
         try pending.appendSlice(b.graph.arena, step.dependencies.items);
     }
-    std.mem.sort(*std.Build.Step.Compile, result.items, {}, struct {
-        fn less(_: void, a: *std.Build.Step.Compile, c: *std.Build.Step.Compile) bool {
-            return std.mem.lessThan(u8, a.step.name, c.step.name);
-        }
-    }.less);
+    std.mem.sort(*std.Build.Step.Compile, result.items, {}, compareCompileName);
     return result.toOwnedSlice(b.graph.arena);
 }

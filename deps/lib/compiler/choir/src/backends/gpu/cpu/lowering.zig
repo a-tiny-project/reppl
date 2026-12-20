@@ -1,7 +1,10 @@
 const std = @import("std");
 const abi = @import("gpu_abi");
-const choir = @import("../../../root.zig");
-const gpu = @import("../../../dialects/gpu/root.zig");
+const choir = struct {
+    pub const dialects = @import("dialects");
+    pub const ir = @import("core");
+};
+const gpu = @import("dialects").gpu;
 
 const ir = choir.ir;
 const dialects = choir.dialects;
@@ -16,18 +19,30 @@ const Dimension = gpu.Dimension;
 pub const LowerOptions = struct {
     entry_name: []const u8,
     vector_width: ?u32 = null,
+    vector_bytes: ?u32 = null,
+    vectorization: ?*Vectorization = null,
 };
 
-/// Lowers the kernel `options.entry_name` to a host function that runs one
-/// range of its launch.
-///
-/// The launch shape trails the source arguments in the ABI's order: first,
-/// upper, grid x y z, threadgroup x y z. The function runs invocations
-/// [first, upper), and none when first >= upper, since a loop tests its bound
-/// before its first iteration. Machine code cannot assert that a caller kept
-/// first <= upper, so the vector path clamps first to upper before it takes
-/// `upper - first`, which would otherwise wrap and make the tail rerun
-/// invocations that belong to another range.
+pub const Vectorization = struct {
+    width: u32,
+    scalar_reason: ?ScalarReason,
+};
+
+pub const ScalarReason = enum {
+    not_requested,
+    width_below_two,
+    global_index_not_x,
+    gpu_operation,
+    nested_control,
+    load_index_not_global,
+    store_index_not_global,
+    store_value_not_vector,
+    element_type_not_packable,
+    operand_not_vectorizable,
+    unsupported_operation,
+    no_load_or_store,
+};
+
 pub fn lowerKernelToHostLoop(
     allocator: std.mem.Allocator,
     kernel_module: *ir.Operation,
@@ -93,7 +108,9 @@ pub fn lowerKernelToHostLoop(
     }
 
     const source_block = source_func.getEntryBlock();
-    const vectorization = try vectorizationForBlock(allocator, kernel_module.getContext(), source_block, options.vector_width);
+    const decided = try vectorizationForBlock(allocator, kernel_module.getContext(), source_block, options.vector_width, options.vector_bytes);
+    if (options.vectorization) |report| report.* = decided;
+    const vectorization: ?VectorizationPlan = if (decided.scalar_reason == null) .{ .width = decided.width } else null;
 
     const one = createIndexConstant(kernel_module.getContext(), source.location, 1) catch |err| return loweringError(err);
     entry.addOperation(one.op) catch |err| return loweringError(err);
@@ -111,6 +128,11 @@ pub fn lowerKernelToHostLoop(
         host_args[source_args.len + 7],
     };
     const gpu_usage = collectGpuIndexUsage(source_block);
+    const kernel: KernelSource = .{
+        .block = source_block,
+        .args = source_args,
+        .mapped_args = mapped_source_args,
+    };
 
     if (vectorization) |plan| {
         const start = ArithDialect.MinOp.create(kernel_module.getContext(), source.location, first, upper) catch |err| return loweringError(err);
@@ -140,64 +162,42 @@ pub fn lowerKernelToHostLoop(
         entry.addOperation(vector_loop.op) catch |err| return loweringError(err);
         try cloneKernelBlockIntoLoop(
             allocator,
-            kernel_module.getContext(),
-            source.location,
-            source_block,
-            source_args,
-            mapped_source_args,
+            kernel,
             vector_loop,
-            grid_dims,
-            threadgroup_dims,
-            gpu_usage,
-            plan,
+            .{
+                .grid = grid_dims,
+                .threadgroup = threadgroup_dims,
+                .global = .{ .x = vector_loop.getInductionVar() },
+            },
+            .{ .vector = plan },
         );
 
-        const tail_loop = ScfDialect.ForOp.create(
+        try createScalarHostLoop(
+            allocator,
             kernel_module.getContext(),
             source.location,
+            entry,
+            kernel,
             vector_upper,
             upper,
             one.getResult(),
-            &.{},
-            &.{},
-        ) catch |err| return loweringError(err);
-        entry.addOperation(tail_loop.op) catch |err| return loweringError(err);
-        try cloneKernelBlockIntoLoop(
-            allocator,
-            kernel_module.getContext(),
-            source.location,
-            source_block,
-            source_args,
-            mapped_source_args,
-            tail_loop,
             grid_dims,
             threadgroup_dims,
             gpu_usage,
-            null,
         );
     } else {
-        const loop = ScfDialect.ForOp.create(
+        try createScalarHostLoop(
+            allocator,
             kernel_module.getContext(),
             source.location,
+            entry,
+            kernel,
             first,
             upper,
             one.getResult(),
-            &.{},
-            &.{},
-        ) catch |err| return loweringError(err);
-        entry.addOperation(loop.op) catch |err| return loweringError(err);
-        try cloneKernelBlockIntoLoop(
-            allocator,
-            kernel_module.getContext(),
-            source.location,
-            source_block,
-            source_args,
-            mapped_source_args,
-            loop,
             grid_dims,
             threadgroup_dims,
             gpu_usage,
-            null,
         );
     }
 
@@ -208,16 +208,6 @@ pub fn lowerKernelToHostLoop(
     return host_module.op;
 }
 
-/// Where the vector loop over [start, upper) ends: the last multiple of the
-/// width past start that stays inside the launch's first row.
-///
-/// A VECTOR COVERS CONSECUTIVE ELEMENTS ONLY INSIDE ONE ROW. Global x is the
-/// linear index modulo the row, grid x times threadgroup x, and the vector
-/// load and store index by global x. Below the row, global x equals the
-/// linear index whatever the range's start, so the vector loop ends at
-/// min(upper, row), raised to start, and the scalar tail runs the rest. The
-/// bound needs no compare, whose predicate would register an attribute in a
-/// context a caller may have frozen.
 fn createVectorUpper(
     ctx: *ir.Context,
     loc: ir.Location,
@@ -242,52 +232,85 @@ fn createVectorUpper(
     return vector_upper.getResult();
 }
 
-fn cloneKernelBlockIntoLoop(
+const KernelSource = struct {
+    block: *ir.Block,
+    args: []*ir.Value,
+    mapped_args: []*ir.Value,
+};
+
+const LoopBody = union(enum) {
+    vector: VectorizationPlan,
+    scalar: Trip,
+};
+
+fn createScalarHostLoop(
     allocator: std.mem.Allocator,
     ctx: *ir.Context,
     loc: ir.Location,
-    source_block: *ir.Block,
-    source_args: []*ir.Value,
-    mapped_source_args: []*ir.Value,
+    entry: *ir.Block,
+    kernel: KernelSource,
+    lower: *ir.Value,
+    upper: *ir.Value,
+    one: *ir.Value,
+    grid: [3]*ir.Value,
+    threadgroup: [3]*ir.Value,
+    usage: GpuIndexUsage,
+) abi.Error!void {
+    const carried = carriedIndexUsage(usage);
+    const extents = try createLaunchExtents(ctx, loc, entry, grid, threadgroup, carried, one);
+    const first_ids = try createGpuIndexValues(ctx, loc, entry, lower, grid, threadgroup, extents, carried);
+    var init_buffer: [max_carried_ids]*ir.Value = undefined;
+    const init_args = carriedIds(first_ids, &init_buffer);
+    const index_type = ArithDialect.getIndexType(ctx) catch |err| return loweringError(err);
+    var type_buffer: [max_carried_ids]ir.Type = undefined;
+    const result_types = type_buffer[0..init_args.len];
+    @memset(result_types, index_type);
+
+    const loop = ScfDialect.ForOp.create(ctx, loc, lower, upper, one, init_args, result_types) catch |err|
+        return loweringError(err);
+    entry.addOperation(loop.op) catch |err| return loweringError(err);
+    const ids = idsFromCarried(grid, threadgroup, carried, loop.getIterArgs());
+    try cloneKernelBlockIntoLoop(allocator, kernel, loop, ids, .{ .scalar = .{
+        .ids = ids,
+        .extents = extents,
+        .one = one,
+    } });
+}
+
+fn cloneKernelBlockIntoLoop(
+    allocator: std.mem.Allocator,
+    kernel: KernelSource,
     loop: ScfDialect.ForOp,
-    grid_dims: [3]*ir.Value,
-    threadgroup_dims: [3]*ir.Value,
-    gpu_usage: GpuIndexUsage,
-    vectorization: ?VectorizationPlan,
+    gpu_values: GpuIndexValues,
+    body: LoopBody,
 ) abi.Error!void {
     var mapping = ir.Mapping.init(allocator);
     defer mapping.deinit();
-    try seedSourceArgumentMapping(&mapping, source_args, mapped_source_args);
+    try seedSourceArgumentMapping(&mapping, kernel.args, kernel.mapped_args);
 
     const loop_body = loop.getBodyBlock();
-    mapping.mapBlock(source_block, loop_body) catch return error.OutOfMemory;
-    const gpu_values = try createGpuIndexValues(
-        ctx,
-        loc,
-        loop_body,
-        loop.getInductionVar(),
-        grid_dims,
-        threadgroup_dims,
-        gpu_usage,
-    );
-    if (vectorization) |plan| {
-        try cloneBlockIntoVectorHostLoop(
-            source_block,
+    mapping.mapBlock(kernel.block, loop_body) catch return error.OutOfMemory;
+    switch (body) {
+        .vector => |plan| try cloneBlockIntoVectorHostLoop(
+            kernel.block,
             loop_body,
             &mapping,
             gpu_values,
             plan,
             true,
-        );
-    } else {
-        try cloneBlockIntoHostLoop(
-            source_block,
+        ),
+        .scalar => |trip| try cloneBlockIntoHostLoop(
+            kernel.block,
             loop_body,
             &mapping,
             gpu_values,
-            .{ .ctx = ctx, .entry = loop.op.parent_block orelse return error.InvalidArtifact, .loop = loop.op },
-            true,
-        );
+            .{
+                .ctx = loop.op.getContext(),
+                .entry = loop.op.parent_block orelse return error.InvalidArtifact,
+                .loop = loop.op,
+            },
+            trip,
+        ),
     }
 }
 
@@ -370,19 +393,59 @@ fn vectorizationForBlock(
     ctx: *ir.Context,
     block: *ir.Block,
     width: ?u32,
-) abi.Error!?VectorizationPlan {
-    const requested = width orelse return null;
-    if (requested < 2) return null;
-    if (!try canVectorizeBlock(allocator, ctx, block, requested)) return null;
-    return .{ .width = requested };
+    vector_bytes: ?u32,
+) abi.Error!Vectorization {
+    const requested = resolveRequestedWidth(block, width, vector_bytes) orelse return .{ .width = 1, .scalar_reason = .not_requested };
+    if (requested < 2) return .{ .width = 1, .scalar_reason = .width_below_two };
+    const max_bytes = vector_bytes orelse 16;
+    if (try scalarReasonForBlock(allocator, ctx, block, requested, max_bytes)) |reason| {
+        return .{ .width = 1, .scalar_reason = reason };
+    }
+    return .{ .width = requested, .scalar_reason = null };
 }
 
-fn canVectorizeBlock(
+fn resolveRequestedWidth(block: *ir.Block, width: ?u32, vector_bytes: ?u32) ?u32 {
+    const bytes = vector_bytes orelse return width;
+    const elem_bytes = blockElementBytes(block) orelse return width;
+    if (bytes < elem_bytes * 2) return if (width != null) 1 else null;
+    const native_lanes = bytes / elem_bytes;
+    if (width) |req| {
+        if (req < 2) return req;
+        const capped = @min(req, native_lanes);
+        return largestPowerOfTwoAtMost(capped);
+    }
+    return largestPowerOfTwoAtMost(native_lanes);
+}
+
+fn largestPowerOfTwoAtMost(n: u32) u32 {
+    if (n == 0) return 0;
+    return @as(u32, 1) << @intCast(31 - @clz(n));
+}
+
+fn blockElementBytes(block: *ir.Block) ?u32 {
+    var iter = block.getOperations();
+    while (iter.next()) |op| {
+        if (std.mem.eql(u8, op.name.name, MemrefDialect.LoadOp.operation_name)) {
+            const load = MemrefDialect.LoadOp{ .op = op };
+            const name = load.getResult().type.getDialectTypeName() orelse return null;
+            const kind = dialects.arith.scalarKindFromTypeName(name) orelse return null;
+            return switch (kind) {
+                .f32, .i32, .u32 => 4,
+                .f64, .i64, .u64 => 8,
+                else => null,
+            };
+        }
+    }
+    return null;
+}
+
+fn scalarReasonForBlock(
     allocator: std.mem.Allocator,
     ctx: *ir.Context,
     block: *ir.Block,
     width: u32,
-) abi.Error!bool {
+    max_vector_bytes: u32,
+) abi.Error!?ScalarReason {
     var index_values = std.AutoHashMapUnmanaged(*const ir.Value, void){};
     defer index_values.deinit(allocator);
     var vector_values = std.AutoHashMapUnmanaged(*const ir.Value, void){};
@@ -393,7 +456,7 @@ fn canVectorizeBlock(
     var saw_store = false;
 
     for (block.arguments.items) |argument| {
-        if ((try packedCpuVectorTypeForScalarType(ctx, argument.type, width)) != null) {
+        if ((try packedCpuVectorTypeForScalarType(ctx, argument.type, width, max_vector_bytes)) != null) {
             scalar_values.put(allocator, argument, {}) catch return error.OutOfMemory;
         }
     }
@@ -403,19 +466,19 @@ fn canVectorizeBlock(
         if (std.mem.eql(u8, op.name.name, FuncDialect.ReturnOp.operation_name)) continue;
 
         if (std.mem.eql(u8, op.name.name, GpuDialect.GlobalIdxOp.operation_name)) {
-            if ((gpuDimension(op) orelse return false) != .x) return false;
-            const result = op.getResult(0) orelse return false;
+            if ((gpuDimension(op) orelse return .global_index_not_x) != .x) return .global_index_not_x;
+            const result = op.getResult(0) orelse return .unsupported_operation;
             index_values.put(allocator, result, {}) catch return error.OutOfMemory;
             continue;
         }
 
-        if (std.mem.eql(u8, op.name.getDialectNamespace(), GpuDialect.name)) return false;
-        if (op.successors.items.len != 0 or op.regions.items.len != 0) return false;
+        if (std.mem.eql(u8, op.name.getDialectNamespace(), GpuDialect.name)) return .gpu_operation;
+        if (op.successors.items.len != 0 or op.regions.items.len != 0) return .nested_control;
 
         if (std.mem.eql(u8, op.name.name, MemrefDialect.LoadOp.operation_name)) {
             const load = MemrefDialect.LoadOp{ .op = op };
-            if (!index_values.contains(load.getIndex())) return false;
-            _ = try packedCpuVectorTypeForScalarType(ctx, load.getResult().type, width) orelse return false;
+            if (!index_values.contains(load.getIndex())) return .load_index_not_global;
+            _ = try packedCpuVectorTypeForScalarType(ctx, load.getResult().type, width, max_vector_bytes) orelse return .element_type_not_packable;
             vector_values.put(allocator, load.getResult(), {}) catch return error.OutOfMemory;
             saw_load = true;
             continue;
@@ -423,28 +486,28 @@ fn canVectorizeBlock(
 
         if (std.mem.eql(u8, op.name.name, MemrefDialect.StoreOp.operation_name)) {
             const store = MemrefDialect.StoreOp{ .op = op };
-            if (!index_values.contains(store.getIndex())) return false;
-            if (!vector_values.contains(store.getValue())) return false;
+            if (!index_values.contains(store.getIndex())) return .store_index_not_global;
+            if (!vector_values.contains(store.getValue())) return .store_value_not_vector;
             saw_store = true;
             continue;
         }
 
         if (std.mem.eql(u8, op.name.name, ArithDialect.ConstantOp.operation_name)) {
-            const result = op.getResult(0) orelse return false;
-            if ((try packedCpuVectorTypeForScalarType(ctx, result.type, width)) == null) return false;
+            const result = op.getResult(0) orelse return .unsupported_operation;
+            if ((try packedCpuVectorTypeForScalarType(ctx, result.type, width, max_vector_bytes)) == null) return .element_type_not_packable;
             scalar_values.put(allocator, result, {}) catch return error.OutOfMemory;
             continue;
         }
 
         if (isVectorizableBinaryOp(op)) {
-            const lhs = op.getOperand(0) orelse return false;
-            const rhs = op.getOperand(1) orelse return false;
-            const result = op.getResult(0) orelse return false;
-            _ = try packedCpuVectorTypeForScalarType(ctx, result.type, width) orelse return false;
+            const lhs = op.getOperand(0) orelse return .unsupported_operation;
+            const rhs = op.getOperand(1) orelse return .unsupported_operation;
+            const result = op.getResult(0) orelse return .unsupported_operation;
+            _ = try packedCpuVectorTypeForScalarType(ctx, result.type, width, max_vector_bytes) orelse return .element_type_not_packable;
             const lhs_vector = vector_values.contains(lhs);
             const rhs_vector = vector_values.contains(rhs);
-            if (!lhs_vector and !scalar_values.contains(lhs)) return false;
-            if (!rhs_vector and !scalar_values.contains(rhs)) return false;
+            if (!lhs_vector and !scalar_values.contains(lhs)) return .operand_not_vectorizable;
+            if (!rhs_vector and !scalar_values.contains(rhs)) return .operand_not_vectorizable;
             if (lhs_vector or rhs_vector) {
                 vector_values.put(allocator, result, {}) catch return error.OutOfMemory;
             } else {
@@ -454,41 +517,31 @@ fn canVectorizeBlock(
         }
 
         if (isVectorizableUnaryOp(op)) {
-            const input = op.getOperand(0) orelse return false;
-            const result = op.getResult(0) orelse return false;
-            _ = try packedCpuVectorTypeForScalarType(ctx, result.type, width) orelse return false;
+            const input = op.getOperand(0) orelse return .unsupported_operation;
+            const result = op.getResult(0) orelse return .unsupported_operation;
+            _ = try packedCpuVectorTypeForScalarType(ctx, result.type, width, max_vector_bytes) orelse return .element_type_not_packable;
             if (vector_values.contains(input)) {
                 vector_values.put(allocator, result, {}) catch return error.OutOfMemory;
             } else if (scalar_values.contains(input)) {
                 scalar_values.put(allocator, result, {}) catch return error.OutOfMemory;
             } else {
-                return false;
+                return .operand_not_vectorizable;
             }
             continue;
         }
 
-        return false;
+        return .unsupported_operation;
     }
 
-    return saw_load and saw_store;
+    if (!saw_load or !saw_store) return .no_load_or_store;
+    return null;
 }
 
-/// Where a kernel's private memory lands in the host function: before the
-/// loop, in the function's entry block.
-///
-/// An invocation's `.local` alloca becomes a `.host` alloca of the same size,
-/// element and attributes, as the stage twin maps it (`stage.zig`). The alloca
-/// is hoisted out of the loop, so every invocation reuses one frame slot on any
-/// backend, and the host function's allocas all stand in its entry block. The
-/// reuse is sound because an invocation writes its private memory before it
-/// reads it.
 const HostLocals = struct {
     ctx: *ir.Context,
     entry: *ir.Block,
     loop: *ir.Operation,
 
-    /// Hoists `op` when it allocates private memory, and says whether it did.
-    /// An alloca in any other address space keeps the clone path.
     fn hoist(self: HostLocals, op: *ir.Operation, mapping: *ir.Mapping) abi.Error!bool {
         const source = MemrefDialect.AllocaOp{ .op = op };
         const result = source.getResult();
@@ -515,13 +568,15 @@ fn cloneBlockIntoHostLoop(
     mapping: *ir.Mapping,
     gpu_values: GpuIndexValues,
     locals: HostLocals,
-    function_body: bool,
+    trip: ?Trip,
 ) abi.Error!void {
     var iter = source.getOperations();
     while (iter.next()) |op| {
         if (std.mem.eql(u8, op.name.name, FuncDialect.ReturnOp.operation_name)) {
-            if (!function_body) return error.UnsupportedOperation;
-            const yield_op = ScfDialect.YieldOp.create(op.getContext(), op.location, &.{}) catch |err| return loweringError(err);
+            const body_trip = trip orelse return error.UnsupportedOperation;
+            var next_buffer: [max_carried_ids]*ir.Value = undefined;
+            const next_ids = try body_trip.createNextIds(op.getContext(), op.location, dest, &next_buffer);
+            const yield_op = ScfDialect.YieldOp.create(op.getContext(), op.location, next_ids) catch |err| return loweringError(err);
             dest.addOperation(yield_op.op) catch |err| return loweringError(err);
             continue;
         }
@@ -591,7 +646,7 @@ fn cloneBlockIntoHostLoop(
             source_block = source_region.blocks.head;
             while (source_block) |block| : (source_block = block.next) {
                 const cloned_block = mapping.lookupBlock(block) orelse return error.UnsupportedOperation;
-                try cloneBlockIntoHostLoop(block, cloned_block, mapping, gpu_values, locals, false);
+                try cloneBlockIntoHostLoop(block, cloned_block, mapping, gpu_values, locals, null);
             }
         }
         if (has_regions) try replaceOperandsMapped(op, cloned, mapping);
@@ -661,7 +716,7 @@ fn cloneVectorLoad(
     const load = MemrefDialect.LoadOp{ .op = op };
     const memref = mapping.lookupValue(load.getMemref()) orelse return error.UnsupportedOperation;
     const index = mapping.lookupValue(load.getIndex()) orelse return error.UnsupportedOperation;
-    const result_type = try packedCpuVectorTypeForScalarType(op.getContext(), load.getResult().type, width) orelse return error.UnsupportedOperation;
+    const result_type = try packedCpuVectorTypeForScalarType(op.getContext(), load.getResult().type, width, 64) orelse return error.UnsupportedOperation;
     var cloned = MemrefDialect.LoadOp.create(op.getContext(), op.location, memref, index, result_type) catch |err| return loweringError(err);
     dest.addOperation(cloned.op) catch |err| return loweringError(err);
     mapping.mapValue(load.getResult(), cloned.getResult()) catch return error.OutOfMemory;
@@ -689,7 +744,7 @@ fn cloneVectorBinaryOp(
     const lhs = mapping.lookupValue(op.getOperand(0) orelse return error.UnsupportedOperation) orelse return error.UnsupportedOperation;
     const rhs = mapping.lookupValue(op.getOperand(1) orelse return error.UnsupportedOperation) orelse return error.UnsupportedOperation;
     const source_result = op.getResult(0) orelse return error.UnsupportedOperation;
-    const result_type = try packedCpuVectorTypeForScalarType(op.getContext(), source_result.type, width) orelse return error.UnsupportedOperation;
+    const result_type = try packedCpuVectorTypeForScalarType(op.getContext(), source_result.type, width, 64) orelse return error.UnsupportedOperation;
     if (!lhs.type.eql(result_type) and !rhs.type.eql(result_type)) {
         try cloneScalarOperationIntoVectorLoop(op, dest, mapping);
         return;
@@ -716,7 +771,7 @@ fn cloneVectorUnaryOp(
 ) abi.Error!void {
     const input = mapping.lookupValue(op.getOperand(0) orelse return error.UnsupportedOperation) orelse return error.UnsupportedOperation;
     const source_result = op.getResult(0) orelse return error.UnsupportedOperation;
-    const result_type = try packedCpuVectorTypeForScalarType(op.getContext(), source_result.type, width) orelse return error.UnsupportedOperation;
+    const result_type = try packedCpuVectorTypeForScalarType(op.getContext(), source_result.type, width, 64) orelse return error.UnsupportedOperation;
     if (!input.type.eql(result_type)) {
         try cloneScalarOperationIntoVectorLoop(op, dest, mapping);
         return;
@@ -750,7 +805,7 @@ fn vectorOperandForMappedValue(
     width: u32,
 ) abi.Error!*ir.Value {
     if (mapped.type.eql(result_type)) return mapped;
-    const vector_type = try packedCpuVectorTypeForScalarType(op.getContext(), mapped.type, width) orelse return error.UnsupportedOperation;
+    const vector_type = try packedCpuVectorTypeForScalarType(op.getContext(), mapped.type, width, 64) orelse return error.UnsupportedOperation;
     if (!vector_type.eql(result_type)) return error.UnsupportedOperation;
     const splat = ArithDialect.SplatOp.create(op.getContext(), op.location, mapped, result_type) catch |err| return loweringError(err);
     dest.addOperation(splat.op) catch |err| return loweringError(err);
@@ -778,14 +833,17 @@ fn isVectorizableUnaryOp(op: *const ir.Operation) bool {
         std.mem.eql(u8, op.name.name, ArithDialect.PopCountOp.operation_name);
 }
 
-fn packedCpuVectorTypeForScalarType(ctx: *ir.Context, scalar_type: ir.Type, width: u32) abi.Error!?ir.Type {
+fn packedCpuVectorTypeForScalarType(ctx: *ir.Context, scalar_type: ir.Type, width: u32, max_vector_bytes: u32) abi.Error!?ir.Type {
     const scalar_name = scalar_type.getDialectTypeName() orelse return null;
     const scalar_kind = dialects.arith.scalarKindFromTypeName(scalar_name) orelse return null;
-    switch (scalar_kind) {
-        .f32, .i32, .u32 => if (width != 4) return null,
-        .f64, .i64, .u64 => if (width != 2) return null,
+    const elem_bytes: u32 = switch (scalar_kind) {
+        .f32, .i32, .u32 => 4,
+        .f64, .i64, .u64 => 8,
         else => return null,
-    }
+    };
+    const total_bytes = std.math.mul(u32, elem_bytes, width) catch return null;
+    if (total_bytes > max_vector_bytes) return null;
+    if (total_bytes != 16 and total_bytes != 32 and total_bytes != 64) return null;
     const vector_name = dialects.arith.vectorTypeNameForElement(width, scalar_name) orelse return null;
     return ctx.getDialectTypeFromName(vector_name) catch |err| return loweringError(err);
 }
@@ -917,6 +975,46 @@ fn collectGpuIndexUsage(block: *ir.Block) GpuIndexUsage {
     return usage;
 }
 
+const max_carried_ids = 9;
+
+const dimensions = [_]Dimension{ .x, .y, .z };
+
+fn carriedIndexUsage(usage: GpuIndexUsage) GpuIndexUsage {
+    const derived = usage.derived();
+    var carried: GpuIndexUsage = .{ .global = derived, .thread = usage.thread, .block = usage.block };
+    carried.thread.addAll(usage.block);
+    if (derived.z) carried.global.y = true;
+    if (derived.y or derived.z) carried.global.x = true;
+    return carried;
+}
+
+const LaunchExtents = struct {
+    global: [2]?*ir.Value = @splat(null),
+    threadgroup: [3]?*ir.Value = @splat(null),
+};
+
+fn createLaunchExtents(
+    ctx: *ir.Context,
+    loc: ir.Location,
+    dest: *ir.Block,
+    grid: [3]*ir.Value,
+    threadgroup: [3]*ir.Value,
+    carried: GpuIndexUsage,
+    one: *ir.Value,
+) abi.Error!LaunchExtents {
+    var extents: LaunchExtents = .{};
+    for (dimensions[0..2], 0..) |dim, index| {
+        if (!carried.global.contains(dim)) break;
+        const extent = try createProduct(ctx, loc, dest, grid[index], threadgroup[index]);
+        extents.global[index] = try createAtLeastOne(ctx, loc, dest, extent, one);
+    }
+    for (dimensions, 0..) |dim, index| {
+        if (!carried.thread.contains(dim)) continue;
+        extents.threadgroup[index] = try createAtLeastOne(ctx, loc, dest, threadgroup[index], one);
+    }
+    return extents;
+}
+
 fn createGpuIndexValues(
     ctx: *ir.Context,
     loc: ir.Location,
@@ -924,6 +1022,7 @@ fn createGpuIndexValues(
     linear: *ir.Value,
     grid: [3]*ir.Value,
     threadgroup: [3]*ir.Value,
+    extents: LaunchExtents,
     usage: GpuIndexUsage,
 ) abi.Error!GpuIndexValues {
     var values = GpuIndexValues{
@@ -932,42 +1031,32 @@ fn createGpuIndexValues(
     };
     const derived = usage.derived();
     var y_linear: ?*ir.Value = null;
-    var x_extent: ?*ir.Value = null;
-    var y_extent: ?*ir.Value = null;
-
-    if (derived.x or derived.y or derived.z) {
-        x_extent = try createProduct(ctx, loc, dest, grid[0], threadgroup[0]);
-    }
-    if (derived.y or derived.z) {
-        y_extent = try createProduct(ctx, loc, dest, grid[1], threadgroup[1]);
-    }
 
     if (derived.x) {
-        const x = ArithDialect.RemOp.create(ctx, loc, linear, x_extent.?) catch |err| return loweringError(err);
+        const x = ArithDialect.RemOp.create(ctx, loc, linear, extents.global[0].?) catch |err| return loweringError(err);
         dest.addOperation(x.op) catch |err| return loweringError(err);
         values.global.x = x.getResult();
-        try createThreadBlockValues(ctx, loc, dest, &values, .x, x.getResult());
+        try createThreadBlockValues(ctx, loc, dest, &values, extents, usage, .x, x.getResult());
     }
 
     if (derived.y or derived.z) {
-        const div = ArithDialect.DivOp.create(ctx, loc, linear, x_extent.?) catch |err| return loweringError(err);
+        const div = ArithDialect.DivOp.create(ctx, loc, linear, extents.global[0].?) catch |err| return loweringError(err);
         dest.addOperation(div.op) catch |err| return loweringError(err);
         y_linear = div.getResult();
     }
 
     if (derived.y) {
-        const y = ArithDialect.RemOp.create(ctx, loc, y_linear.?, y_extent.?) catch |err| return loweringError(err);
+        const y = ArithDialect.RemOp.create(ctx, loc, y_linear.?, extents.global[1].?) catch |err| return loweringError(err);
         dest.addOperation(y.op) catch |err| return loweringError(err);
         values.global.y = y.getResult();
-        try createThreadBlockValues(ctx, loc, dest, &values, .y, y.getResult());
+        try createThreadBlockValues(ctx, loc, dest, &values, extents, usage, .y, y.getResult());
     }
 
     if (derived.z) {
-        const xy_extent = try createProduct(ctx, loc, dest, x_extent.?, y_extent.?);
-        const z = ArithDialect.DivOp.create(ctx, loc, linear, xy_extent) catch |err| return loweringError(err);
+        const z = ArithDialect.DivOp.create(ctx, loc, y_linear.?, extents.global[1].?) catch |err| return loweringError(err);
         dest.addOperation(z.op) catch |err| return loweringError(err);
         values.global.z = z.getResult();
-        try createThreadBlockValues(ctx, loc, dest, &values, .z, z.getResult());
+        try createThreadBlockValues(ctx, loc, dest, &values, extents, usage, .z, z.getResult());
     }
 
     return values;
@@ -978,17 +1067,165 @@ fn createThreadBlockValues(
     loc: ir.Location,
     dest: *ir.Block,
     values: *GpuIndexValues,
+    extents: LaunchExtents,
+    usage: GpuIndexUsage,
     dim: Dimension,
     global_value: *ir.Value,
 ) abi.Error!void {
-    const thread_extent = values.threadgroupValue(dim);
-    const thread = ArithDialect.RemOp.create(ctx, loc, global_value, thread_extent) catch |err| return loweringError(err);
-    dest.addOperation(thread.op) catch |err| return loweringError(err);
-    values.thread.set(dim, thread.getResult());
+    if (usage.thread.contains(dim)) {
+        const thread_extent = extents.threadgroup[dimensionIndex(dim)].?;
+        const thread = ArithDialect.RemOp.create(ctx, loc, global_value, thread_extent) catch |err|
+            return loweringError(err);
+        dest.addOperation(thread.op) catch |err| return loweringError(err);
+        values.thread.set(dim, thread.getResult());
+    }
 
-    const block = ArithDialect.DivOp.create(ctx, loc, global_value, thread_extent) catch |err| return loweringError(err);
-    dest.addOperation(block.op) catch |err| return loweringError(err);
-    values.block.set(dim, block.getResult());
+    if (usage.block.contains(dim)) {
+        const thread_extent = extents.threadgroup[dimensionIndex(dim)].?;
+        const block = ArithDialect.DivOp.create(ctx, loc, global_value, thread_extent) catch |err|
+            return loweringError(err);
+        dest.addOperation(block.op) catch |err| return loweringError(err);
+        values.block.set(dim, block.getResult());
+    }
+}
+
+fn carriedIds(values: GpuIndexValues, buffer: *[max_carried_ids]*ir.Value) []*ir.Value {
+    var count: usize = 0;
+    for (dimensions) |dim| {
+        for ([_]DimensionValues{ values.global, values.thread, values.block }) |ids| {
+            const id = ids.value(dim) orelse continue;
+            buffer[count] = id;
+            count += 1;
+        }
+    }
+    return buffer[0..count];
+}
+
+fn idsFromCarried(
+    grid: [3]*ir.Value,
+    threadgroup: [3]*ir.Value,
+    carried: GpuIndexUsage,
+    args: []*ir.Value,
+) GpuIndexValues {
+    var values = GpuIndexValues{ .grid = grid, .threadgroup = threadgroup };
+    var count: usize = 0;
+    for (dimensions) |dim| {
+        if (carried.global.contains(dim)) {
+            values.global.set(dim, args[count]);
+            count += 1;
+        }
+        if (carried.thread.contains(dim)) {
+            values.thread.set(dim, args[count]);
+            count += 1;
+        }
+        if (carried.block.contains(dim)) {
+            values.block.set(dim, args[count]);
+            count += 1;
+        }
+    }
+    std.debug.assert(count == args.len);
+    return values;
+}
+
+const Trip = struct {
+    ids: GpuIndexValues,
+    extents: LaunchExtents,
+    one: *ir.Value,
+
+    fn createNextIds(
+        self: Trip,
+        ctx: *ir.Context,
+        loc: ir.Location,
+        dest: *ir.Block,
+        buffer: *[max_carried_ids]*ir.Value,
+    ) abi.Error![]*ir.Value {
+        var next = GpuIndexValues{ .grid = self.ids.grid, .threadgroup = self.ids.threadgroup };
+        var carry = self.one;
+        for (dimensions, 0..) |dim, index| {
+            const global = self.ids.global.value(dim) orelse break;
+            var global_keep: ?*ir.Value = null;
+            if (index < self.extents.global.len) {
+                const step = try createWrappedStep(ctx, loc, dest, global, carry, self.extents.global[index].?, self.one);
+                next.global.set(dim, step.next);
+                global_keep = step.keep;
+            } else {
+                next.global.set(dim, try createSum(ctx, loc, dest, global, carry));
+            }
+
+            if (self.ids.thread.value(dim)) |thread| {
+                const step = try createWrappedStep(ctx, loc, dest, thread, carry, self.extents.threadgroup[index].?, self.one);
+                next.thread.set(dim, step.next);
+                if (self.ids.block.value(dim)) |block| {
+                    const block_carry = try createDifference(ctx, loc, dest, self.one, step.keep);
+                    const stepped = try createSum(ctx, loc, dest, block, block_carry);
+                    const kept = if (global_keep) |keep| try createProduct(ctx, loc, dest, stepped, keep) else stepped;
+                    next.block.set(dim, kept);
+                }
+            }
+
+            if (index + 1 == dimensions.len or self.ids.global.value(dimensions[index + 1]) == null) break;
+            carry = try createDifference(ctx, loc, dest, self.one, global_keep.?);
+        }
+        return carriedIds(next, buffer);
+    }
+};
+
+const WrappedStep = struct {
+    next: *ir.Value,
+    keep: *ir.Value,
+};
+
+fn createWrappedStep(
+    ctx: *ir.Context,
+    loc: ir.Location,
+    dest: *ir.Block,
+    id: *ir.Value,
+    carry: *ir.Value,
+    extent: *ir.Value,
+    one: *ir.Value,
+) abi.Error!WrappedStep {
+    const stepped = try createSum(ctx, loc, dest, id, carry);
+    const room = try createDifference(ctx, loc, dest, extent, stepped);
+    const keep = ArithDialect.MinOp.create(ctx, loc, room, one) catch |err| return loweringError(err);
+    dest.addOperation(keep.op) catch |err| return loweringError(err);
+    const next = try createProduct(ctx, loc, dest, stepped, keep.getResult());
+    return .{ .next = next, .keep = keep.getResult() };
+}
+
+fn createAtLeastOne(
+    ctx: *ir.Context,
+    loc: ir.Location,
+    dest: *ir.Block,
+    value: *ir.Value,
+    one: *ir.Value,
+) abi.Error!*ir.Value {
+    const raised = ArithDialect.MaxOp.create(ctx, loc, value, one) catch |err| return loweringError(err);
+    dest.addOperation(raised.op) catch |err| return loweringError(err);
+    return raised.getResult();
+}
+
+fn createSum(
+    ctx: *ir.Context,
+    loc: ir.Location,
+    dest: *ir.Block,
+    lhs: *ir.Value,
+    rhs: *ir.Value,
+) abi.Error!*ir.Value {
+    const sum = ArithDialect.AddOp.create(ctx, loc, lhs, rhs) catch |err| return loweringError(err);
+    dest.addOperation(sum.op) catch |err| return loweringError(err);
+    return sum.getResult();
+}
+
+fn createDifference(
+    ctx: *ir.Context,
+    loc: ir.Location,
+    dest: *ir.Block,
+    lhs: *ir.Value,
+    rhs: *ir.Value,
+) abi.Error!*ir.Value {
+    const difference = ArithDialect.SubOp.create(ctx, loc, lhs, rhs) catch |err| return loweringError(err);
+    dest.addOperation(difference.op) catch |err| return loweringError(err);
+    return difference.getResult();
 }
 
 fn createProduct(

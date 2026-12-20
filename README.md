@@ -15,41 +15,6 @@ specification for the model.
 
 <!-- /identified -->
 
-## Features
-
-### Program the model
-
-- Write and compose probabilistic programs in λCh, a higher-order probabilistic
-  programming language embedded in Lean 4.
-- Define models using discrete and continuous random variables, stochastic
-  functions, recursion, and conditioning.
-- Specify a model independently of the algorithms used to perform inference
-  on it.
-
-### Program the inference algorithm
-
-- Construct verified samplers, density evaluators, normalizing constant
-  estimators, and estimators of expectations.
-- Combine exact and approximate inference within a single algorithm using
-  enumeration, analytical marginalization, and Monte Carlo sampling.
-- Construct custom Markov chain Monte Carlo (MCMC) kernels using
-  Metropolis–Hastings, Gibbs updates, and involutive MCMC.
-- Program sequential Monte Carlo (SMC) algorithms by composing propagation,
-  importance sampling, resampling, and MCMC rejuvenation steps.
-- Construct unbiased gradient estimators using automatic differentiation of
-  expected values (ADEV).
-- Combine interactive tactics with automated search to specialize inference
-  algorithms to the structure of a model.
-
-### Program the inference prover
-
-- Define new inference operations by specifying their mathematical correctness
-  requirements as Lean types, called *requests*.
-- Develop reusable *inference construction rules* that compose inference
-  algorithms together with their correctness proofs.
-- Extend the library with new inference methods, register rules with the
-  automated search procedure, and write custom tactics in Lean.
-
 ## Install
 
 Clone the repository or download the
